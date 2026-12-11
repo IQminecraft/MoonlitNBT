@@ -258,6 +258,136 @@ namespace mc::game {
             .itemNodeItem       = 0x48,
         };
 
+        // ---------------------------------------------------- 1.27.0.22 (Preview)
+        //
+        // Re-measured against the Preview build (Minecraft.Windows.exe
+        // 1.27.0.22, 389,341,040 bytes, ImageBase 0x140000000):
+        //   * the Tag vtables were read out of Tag::create's jump table
+        //     (RVA 0x4AA8AA0), so these are the LIVE copy the game stores;
+        //   * tagCreate / putTag / listAdd / compoundCopy, the ItemStack
+        //     functions and GuiData::_addMessage / GuiMessage copy+dtor were
+        //     matched by instruction-level comparison with 1.26.70.03 and then
+        //     checked against their callers;
+        //   * GuiData's message vector moved +0x178 -> +0x170 (the end/capacity
+        //     pair is +0x178/+0x180; sizeof(GuiMessage) is still 0x118);
+        //   * ItemRegistry is still at registry+0x98 (head) / +0xA0 (size);
+        //     the TLS context offset moved to +0x18C0 and the default
+        //     SharedPtr to RVA 0x16581540 (integrated analysis);
+        //   * the chat text box vtable is still not pinned (0), so the text-box
+        //     hook stays off; chat SEND is pinned at 0x1610040.
+        constexpr Profile k_1_27_0_22{
+            .id = "1.27.0.22",
+
+            .compoundTagVtable  = 0x152696D40,
+            .listTagVtable      = 0x1525819C0,
+            .stringTagVtable    = 0x152647B90,
+            .intTagVtable       = 0x152647B30,
+            .byteTagVtable      = 0x152647A70,
+            .shortTagVtable     = 0x152697060,
+            .floatTagVtable     = 0x152647AD0,
+            .doubleTagVtable    = 0x152696DA0,
+            .byteArrayTagVtable = 0x152696CE0,
+            .intArrayTagVtable  = 0x152696E60,
+            .longTagVtable      = 0x152696E00,
+
+            .tagSlotGetId    = 5,
+            .tagSlotGetIdAlt = 25,
+            .tagSlotWrite    = 2,
+
+            .tagCreate       = 0x144AA8AA0,
+            .putTag          = 0x144A99F70,
+            .listAdd         = 0x144AA9CF0,
+            .compoundCopy    = 0x144A9C7A0,
+            .allocatorGlobal = 0x156472A80,
+
+            .itemStackVtable = 0x15266CAE0,
+            .itemCtor        = 0x1441534D0,
+            .itemSetUserData = 0x144128000,
+            .itemCopy        = 0x144153B30,
+            .itemSave        = 0x144161650,
+            .itemFromTag     = 0x144161B10,
+            .itemIdentifier  = 0x14413A5F0,
+
+            .localPlayerVtables = {0x15257E270, 0x15257EB40, 0x1526A4450,
+                                   0x1527ACC70, 0x1527AD450, 0},
+            .slotGetSelectedItem = 77,
+
+            .itemWeak         = 0x08,
+            .itemUserData     = 0x10,
+            .itemBlock        = 0x18,
+            .itemAux          = 0x20,
+            .itemCount        = 0x22,
+            .itemWasPickedUp  = 0x25,
+            .itemStackSize    = 0x80,
+
+            .playerInventoryProxy = 0x5F8,
+            .proxyHasInventory    = 0xB0,
+            .proxyInventory       = 0xB8,
+            .proxySelectedSlot    = 0x10,
+
+            .compoundMapHeader = 0x08,
+            .mapHeaderRoot     = 0x08,
+            .nodeLeft          = 0x00,
+            .nodeParent        = 0x08,
+            .nodeRight         = 0x10,
+            .nodeColor         = 0x19,
+            .nodeKey           = 0x20,
+            .nodeValue         = 0x40,
+            .nodeStride        = 0x60,
+
+            .listElemType = 0x20,
+            .listFirst    = 0x08,
+            .listEnd      = 0x10,
+
+            .tagPayload = 0x08,
+
+            .addMessage  = 0x141C4AB50,
+            .msgCopyCtor = 0x141C69630,
+            .msgDtor     = 0x141C4B340,
+
+            .guiScreenSize  = 0x40,
+            .guiScaledSize  = 0x50,
+            .guiScale       = 0x5C,
+            .guiMultiplier  = 0x60,
+            .guiMessages    = 0x170,
+
+            .msgSize   = 0x118,
+            .msgText   = 0x08,
+            .msgTts    = 0x50,
+            .msgAuthor = 0x70,
+            .msgFull   = 0x90,
+            .msgXuid   = 0xD8,
+            .msgOpt1    = 0x28,
+            .msgOpt1Has = 0x48,
+            .msgOpt2    = 0xB0,
+            .msgOpt2Has = 0xD0,
+
+            .chatBoxVtable = 0,              // not pinned for Preview yet
+            .packetBuilder = 0,              // only used with chatBoxVtable
+            .chatSend      = 0x141610040,
+            .slotTextOut   = 4,
+            .boxString     = 0x18,
+
+            .strItemStack      = 0,
+            .strClientInstance = 0,
+            .strCompoundTag    = 0,
+
+            // Preview 1.27.0.22:
+            //   TLS slot dword        RVA 0x1649BE30 (decoded from render)
+            //   context +0x18C0       ItemRegistry* (SharedPtr pair)
+            //   .data default SharedPtr RVA 0x16581540
+            //   map at registry+0x98 (head), +0xA0 (size)
+            //   node: _Next +0x00, name std::string +0x18, Item* (shared) +0x48
+            .tlsRegistrySlot    = 0x15649BE30,
+            .tlsContextRegistry = 0x18C0,
+            .defaultRegistry    = 0x156581540,
+            .itemMapHead        = 0x98,
+            .itemMapSize        = 0xA0,
+            .itemNodeNext       = 0x00,
+            .itemNodeName       = 0x18,
+            .itemNodeItem       = 0x48,
+        };
+
         const Profile* g_profile = &k_1_26_70_03;
         std::string   g_moduleVersion;
 
@@ -380,7 +510,8 @@ namespace mc::game {
         g_moduleVersion = readModuleVersion();
         g_profile = nullptr;
 
-        const std::array<const Profile*, 2> candidates{&k_1_26_63_01, &k_1_26_70_03};
+        const std::array<const Profile*, 3> candidates{
+            &k_1_26_63_01, &k_1_26_70_03, &k_1_27_0_22};
 
         // 1. exact version match
         if (!g_moduleVersion.empty()) {

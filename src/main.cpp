@@ -4,7 +4,8 @@
 // A Minecraft Bedrock Edition client DLL that implements only the NBT
 // functionality of Horion/Borion's `.nbt` command.
 //
-// Target builds: Minecraft.Windows.exe 1.26.63.01 / 1.26.70.03.
+// Target builds: Minecraft.Windows.exe 1.26.63.01 / 1.26.70.03 /
+// Preview 1.27.0.22.
 //
 // Inject with any standard DLL injector.
 //

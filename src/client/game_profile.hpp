@@ -4,10 +4,11 @@
 //
 // Everything the client needs from Minecraft.Windows.exe that changes when the
 // game updates lives in ONE table: function/vtable file VAs plus the byte
-// offsets inside the game's structures.  Two builds are supported today:
+// offsets inside the game's structures.  Three builds are supported today:
 //
 //     1.26.63.01
 //     1.26.70.03
+//     1.27.0.22   (Minecraft Preview)
 //
 // At startup `game::selectProfile()` reads the module's file version and picks
 // the matching table; if the version is unknown (or a patch rewrote the
