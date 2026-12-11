@@ -501,28 +501,44 @@ namespace mc::renderbridge {
             // into freed memory -- calling grab/release on it is a crash waiting
             // to happen. Validation is skipped while the pointer is unchanged, so
             // this costs nothing per frame.
-            if (clientInstance && clientInstance != g_clientInstance) {
-                void* fromCtx = nullptr;
-                mem::safeRead(static_cast<std::uint8_t*>(self) + 0x08, &fromCtx,
-                              sizeof(fromCtx));
-                g_ciFromContext = fromCtx;
-                log::info("cursor: ClientInstance が変わりました ({:p} -> {:p}, "
-                          "ctx+0x08={:p} {})",
-                          g_clientInstance, clientInstance, fromCtx,
-                          clientInstance == fromCtx ? "(同一)" : "(異なる)");
-                const bool had = g_cursorReleased.load();
-                if (validateClientInstance(clientInstance)) {
-                    g_clientInstance = clientInstance;
-                    // The new instance was never released by us; forget the old
-                    // state so the next frame re-applies release if a UI is open.
-                    g_cursorReleased.store(false);
-                    g_guiOpenLast.store(false);
-                    if (had) {
-                        log::info("cursor: ワールド切替のためカーソル状態を再適用します");
-                    }
+            const bool cursorContext = g_inGame.load(std::memory_order_relaxed) ||
+                                       screenContext == g_sceneScreenContext.load(
+                                                            std::memory_order_relaxed);
+            if (clientInstance && clientInstance != g_clientInstance && cursorContext) {
+                // GuiData is created lazily: calling slot 13 at the title screen
+                // returns null on 1.27.0.22 (and the old code retried + logged
+                // every frame). Wait until a world is actually loaded, and rate
+                // limit a failing attempt so a wrong slot cannot flood the log.
+                static void*         s_lastCi = nullptr;
+                static std::uint64_t s_lastTryMs = 0;
+                const std::uint64_t now = GetTickCount64();
+                if (clientInstance == s_lastCi && now - s_lastTryMs < 1000) {
+                    // Same instance failed a moment ago; try again later.
                 } else {
-                    log::warn("cursor: ClientInstance を検証できないため "
-                              "grab/release は行いません");
+                    s_lastCi = clientInstance;
+                    s_lastTryMs = now;
+                    void* fromCtx = nullptr;
+                    mem::safeRead(static_cast<std::uint8_t*>(self) + 0x08, &fromCtx,
+                                  sizeof(fromCtx));
+                    g_ciFromContext = fromCtx;
+                    log::info("cursor: ClientInstance が変わりました ({:p} -> {:p}, "
+                              "ctx+0x08={:p} {})",
+                              g_clientInstance, clientInstance, fromCtx,
+                              clientInstance == fromCtx ? "(同一)" : "(異なる)");
+                    const bool had = g_cursorReleased.load();
+                    if (validateClientInstance(clientInstance)) {
+                        g_clientInstance = clientInstance;
+                        // The new instance was never released by us; forget the old
+                        // state so the next frame re-applies release if a UI is open.
+                        g_cursorReleased.store(false);
+                        g_guiOpenLast.store(false);
+                        if (had) {
+                            log::info("cursor: ワールド切替のためカーソル状態を再適用します");
+                        }
+                    } else {
+                        log::warn("cursor: ClientInstance を検証できないため "
+                                  "grab/release は行いません");
+                    }
                 }
             }
             const bool ours = g_inGame.load(std::memory_order_relaxed) ||

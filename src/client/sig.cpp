@@ -5,8 +5,10 @@
 
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
+#include "game.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <format>
 #include <mutex>
@@ -16,13 +18,30 @@ namespace mc::sig {
     namespace {
 
         // ------------------------------------------------------------------
-        // THE TABLE
+        // THE TABLES
         //
-        // Every entry was verified against Minecraft.Windows.exe 1.26.70.03;
-        // the checks and hit counts are recorded in
-        // offline analysis notes and offline analysis
+        // One table per game build. The table is selected from the module's
+        // file version (1.26.x -> retail, 1.27.x -> Preview); the rest of the
+        // client only ever asks for an entry by name.
+        //
+        // Entry notes shared by every build:
+        //   * InGamePlayScreen::render / UIScene::render start with the TLS
+        //     prologue; decodeTlsSlot() reads the dword it loads.
+        //   * ChatScreen::sendChat_call is a CALL SITE, not a function start:
+        //     the E8 rel32 operand is wildcarded and chatSendTarget() follows it.
+        //   * Input::KeyStateRef / CursorRef / LeftButtonRef resolve to the
+        //     instruction, not a function; their disp offsets differ per build.
+        //   * drawItemWrapper / itemStackCtorItem are optional: if they die the
+        //     item icons stay empty but NBT save/load still works.
+        //
+        // 1.26.70.03 entries were verified against Minecraft.Windows.exe
+        // 1.26.70.3. The Preview entries were extracted from
+        // Minecraft.Windows.exe 1.27.0.22 (389,341,040 bytes) at the RVAs in
+        // the integrated re-identification report, then normalised (RIP
+        // displacements / rel32 operands wildcarded) and verified unique by a
+        // full .text scan.
         // ------------------------------------------------------------------
-        const std::vector<Entry> g_table = {
+        const std::vector<Entry> k_table_1_26_70_03 = {
             {
                 "InGamePlayScreen::render",
                 "55 41 57 41 56 41 54 56 57 53 48 81 EC C0 00 00 00 "
@@ -64,9 +83,6 @@ namespace mc::sig {
                 false, true,
             },
             {
-                // MinecraftUIRenderContext ctor (this, IClientInstance&,
-                // ScreenContext&, UIScene const&). Calls back into the client
-                // list and, during UIScene::render, owns the stack context.
                 "MinecraftUIRenderContext::ctor",
                 "55 41 57 41 56 41 54 56 57 53 48 81 EC 80 00 00 00 "
                 "48 8D AC 24 80 00 00 00 48 C7 45 F8 FE FF FF FF "
@@ -75,14 +91,6 @@ namespace mc::sig {
                 true, true,
             },
             {
-                // The chat SEND function is only reachable from a CALL SITE: its
-                // own prologue is shared with siblings, so a function signature
-                // cannot single it out. This 46-byte sequence contains the
-                // `call rel32` that targets it (verified unique, hit 0x1661323,
-                // target 0x15EA060 on 1.26.70.3).
-                //
-                // NOT required: a build where it dies must keep the rest of the
-                // client working instead of disabling the UI.
                 "ChatScreen::sendChat_call",
                 "E8 ?? ?? ?? ?? 3C 01 75 ?? 48 8B 8E 58 0D 00 00 "
                 "48 C7 45 28 00 00 00 00 48 8B 01 48 8B 40 20 48 8D 55 F0 "
@@ -90,11 +98,6 @@ namespace mc::sig {
                 false, true,
             },
             {
-                // MinecraftUIRenderContext::flushText(this, float deltaTime,
-                // std::optional<float>). Called at the END of the game's UI
-                // pass; this is where our queued primitives are submitted,
-                // with the render pass fully set up (the constructor is too
-                // early: the Tessellator/material state is not ready there).
                 "MinecraftUIRenderContext::flushText",
                 "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 98 02 00 00 "
                 "48 8D AC 24 80 00 00 00 "
@@ -107,36 +110,21 @@ namespace mc::sig {
                 true, true,
             },
             {
-                // The write site of the game's per-VK key state array. The
-                // resolved address is the LEA instruction; its disp32 is
-                // decoded into the global's address.
                 "Input::KeyStateRef",
                 "48 8D 15 ?? ?? ?? ?? 83 3C 8A 01",
                 false, true,
             },
             {
-                // The store of the WM_MOUSEMOVE cursor position
-                // (mov dword [rip+d], eax).
                 "Input::CursorRef",
                 "89 05 ?? ?? ?? ?? 80 7B 78 01",
                 false, true,
             },
             {
-                // The store of the left-button state
-                // (mov byte [rip+d], bl).
                 "Input::LeftButtonRef",
                 "41 FE CE 0F 85 ?? ?? ?? ?? 88 1D ?? ?? ?? ??",
                 false, true,
             },
             {
-                // GameMode attack common implementation (slot 15 of both vtables
-                // funnels here). It builds the ItemUseOnActor transaction and sends
-                // it through LocalPlayer::sendComplexInventoryTransaction, so
-                // returning false while our UI owns the mouse means no attack
-                // packet at all.
-                //
-                //   RVA 0x3a75300 on 1.26.70.3, 64-byte prologue, unique.
-                //   ABI (approx): bool(GameMode*, Actor* target, bool, Vec3* pos)
                 "GameMode::attack",
                 "55 41 57 41 56 41 54 56 57 53 48 81 EC F0 01 00 00 "
                 "48 8D AC 24 80 00 00 00 48 C7 85 68 01 00 00 FE FF FF FF "
@@ -145,11 +133,6 @@ namespace mc::sig {
                 false, true,
             },
             {
-                // GameMode slot 14 implementation (the other attack/interact body;
-                // both send the same kind of transaction, and the naming is still
-                // undecided -- see the analysis).
-                //
-                //   RVA 0x3a745f0 on 1.26.70.3, 64-byte prologue, unique.
                 "GameMode::slot14",
                 "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 78 06 00 00 "
                 "48 8D AC 24 80 00 00 00 48 C7 85 F0 05 00 00 FE FF FF FF "
@@ -158,10 +141,6 @@ namespace mc::sig {
                 false, true,
             },
             {
-                // Player::swing(this, source, hand) -- the arm animation and the
-                // swing event, which the attack hooks above do NOT cover.
-                //
-                //   RVA 0x35adf30 on 1.26.70.3, 64-byte prologue, unique.
                 "Player::swing",
                 "56 57 55 53 48 81 EC 88 00 00 00 44 89 C7 89 D3 48 89 CE "
                 "80 B9 75 04 00 00 01 ?? ?? 8B AE 48 04 00 00 "
@@ -170,27 +149,12 @@ namespace mc::sig {
                 false, true,
             },
             {
-                // moveHotbarSelection(this, delta) -- the wheel's own hotbar step
-                // (+/-1 modulo 9). The game reads the wheel from its GameInput
-                // device poll, NOT from window messages, which is why swallowing
-                // WM_MOUSEWHEEL never stopped it.
-                //
-                //   RVA 0x20df970 on 1.26.70.3, 36-byte prologue, unique.
                 "moveHotbarSelection",
                 "41 56 56 57 53 48 83 EC 38 89 D7 48 89 CE 48 8B 01 "
                 "48 8B 40 68 FF 15 ?? ?? ?? ?? 48 85 C0 0F 84 3B 01 00 00",
                 false, true,
             },
             {
-                // setSelectedSlot(proxy, slot, force) -- the FINAL writer of the
-                // hotbar selection (proxy+0x10) and the MobEquipment sender. The
-                // wheel normally arrives through moveHotbarSelection above, but the
-                // live test showed the ClickGui still scrolling the hotbar, so this
-                // is the catch-all for every remaining path while a UI is open.
-                // Blocking it is safe here because our UI also swallows the number
-                // keys, so nothing legitimate changes the slot while it is enabled.
-                //
-                //   RVA 0x355a5f0 on 1.26.70.3, 64-byte prologue, unique.
                 "setSelectedSlot",
                 "55 41 57 41 56 41 54 56 57 53 48 81 EC 80 02 00 00 "
                 "48 8D AC 24 80 00 00 00 48 C7 85 F8 01 00 00 FE FF FF FF "
@@ -199,22 +163,6 @@ namespace mc::sig {
                 false, true,
             },
             {
-                // The game's own HUD item renderer (the one the "item flying to
-                // the hotbar" effect uses). It decides internally whether an item
-                // is a block (isometric) or flat, so the caller does not branch
-                // on the type.
-                //
-                //   RVA 0xe63c0e0 on 1.26.70.3, prologue-only signature verified
-                //   unique by walking .text.
-                //
-                // ABI: void drawItem(void* ctx, void* clientInstance,
-                //                    ItemStack* stack, float x, float y,
-                //                    float scaleY, int unknown)
-                // (`scaleY` is 1.0 and `unknown` is 0 in Horion's ArmorHud and
-                // InventoryViewer.)
-                //
-                // NOT required: without it the item cells stay empty and the name
-                // tooltip + click-to-give keep working.
                 "drawItemWrapper",
                 "55 41 57 41 56 41 54 56 57 53 48 81 EC 60 01 00 00 "
                 "48 8D AC 24 80 00 00 00 44 0F 29 85 D0 00 00 00 "
@@ -223,15 +171,6 @@ namespace mc::sig {
                 false, true,
             },
             {
-                // ItemStack constructor taking (Item const&, count, aux, tag):
-                //
-                //   RVA 0x324a480 on 1.26.70.3 (prologue-only, unique).
-                //
-                // ABI: void* ItemStack(void* self, const Item* item, int count,
-                //                      int aux, const CompoundTag* tagOrNull)
-                // `self` is 0x80 bytes, 16-byte aligned.
-                //
-                // NOT required, for the same reason as drawItemWrapper.
                 "itemStackCtorItem",
                 "55 56 48 83 EC 58 48 8D 6C 24 50 48 C7 45 00 FE FF FF FF "
                 "49 89 CA 48 8B 45 40 48 8D 0D ?? ?? ?? ?? 49 89 0A "
@@ -240,15 +179,216 @@ namespace mc::sig {
             },
         };
 
+        const std::vector<Entry> k_table_1_27_0_22 = {
+            {
+                "InGamePlayScreen::render",
+                "55 41 57 41 56 41 54 56 57 53 48 81 EC D0 00 00 00 "
+                "48 8D AC 24 ?? ?? ?? ?? 48 C7 45 ?? FE FF FF FF "
+                "4C 89 C3 48 89 D6 48 89 CF 8B 05 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? "
+                "65 48 8B 14 25 ?? ?? ?? ?? 48 8B 0C CA",
+                true, true,
+            },
+            {
+                "UIScene::render",
+                "55 56 57 53 48 81 EC 18 02 00 00 48 8D AC 24 ?? ?? ?? ?? "
+                "48 C7 85 ?? ?? ?? ?? FE FF FF FF 48 89 D7 48 89 CB "
+                "8B 05 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? "
+                "65 48 8B 14 25 ?? ?? ?? ?? 48 8B 0C CA 3B 81 ?? ?? ?? ?? "
+                "0F 8F ?? ?? ?? ??",
+                false, true,
+            },
+            {
+                "ItemRegistry::find",
+                "55 41 57 41 56 41 54 56 57 53 48 83 EC 70 48 8D 6C 24 ?? "
+                "48 C7 45 ?? FE FF FF FF 4D 89 CE 4D 89 C7 48 89 D6 48 89 CF "
+                "41 0F B6 49 ?? B8 18 00 00 00 85 C9 74 ?? 83 F9 01 "
+                "0F 85 ?? ?? ?? ?? B8 10",
+                false, true,
+            },
+            {
+                "ItemRegistryRef::wrapper",
+                "55 56 57 53 48 83 EC 68 48 8D 6C 24 ?? 48 C7 45 ?? FE FF FF FF "
+                "4C 89 CF 48 89 D6 0F 57 C0 0F 29 45 ?? 48 8B 51 ?? 48 85 D2 74 ?? "
+                "8B 42 ?? 66 90 85 C0 74 ?? 44 8D 48 ?? F0 44 0F B1 4A ?? 75 ?? "
+                "0F 10 01 48 8B 09 0F 29 45 ?? 48 85 C9 75 ?? EB ?? 48 8B 4D ?? "
+                "48 85 C9 75 ?? 4C 89 C3 48 8D 05 ?? ?? ?? ?? 48 89 45 ?? "
+                "48 C7 45 ?? 7C 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 45 ?? "
+                "48 C7 45 E8 08",
+                false, true,
+            },
+            {
+                "Item::getItem",
+                "55 56 57 48 81 EC 20 01 00 00 48 8D AC 24 ?? ?? ?? ?? "
+                "48 C7 85 ?? ?? ?? ?? FE FF FF FF 44 89 C6 48 89 D7 "
+                "44 89 8D ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 01 "
+                "0F 57 C0 0F 11 41 ?? 0F 11 41 ?? 66",
+                false, true,
+            },
+            {
+                "MinecraftUIRenderContext::ctor",
+                "55 56 57 53 48 81 EC 88 00 00 00 48 8D AC 24 ?? ?? ?? ?? "
+                "48 C7 45 ?? FE FF FF FF 4C 89 CE 48 89 D7 48 89 CB "
+                "48 8D 05 ?? ?? ?? ?? 48 89 01 48 89 51 ?? 4C 89 41 ?? "
+                "48 8B 02 48 8B 80 ?? ?? ?? ?? 48 8D 55 ?? 48 89 F9 FF",
+                true, true,
+            },
+            {
+                "ChatScreen::sendChat_call",
+                "E8 ?? ?? ?? ?? 3C 01 75 ?? 48 8B 8E ?? ?? ?? ?? "
+                "48 C7 45 ?? 00 00 00 00 48 8B 01 48 8B 40 ?? 48 8D 55 ?? "
+                "FF 15 ?? ?? ?? ?? 90 48 8B 4D ??",
+                false, true,
+            },
+            {
+                "MinecraftUIRenderContext::flushText",
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC C8 02 00 00 "
+                "48 8D AC 24 ?? ?? ?? ?? "
+                "44 0F 29 BD ?? ?? ?? ?? 44 0F 29 B5 ?? ?? ?? ?? "
+                "44 0F 29 AD ?? ?? ?? ?? 44 0F 29 A5 ?? ?? ?? ?? "
+                "44 0F 29 9D ?? ?? ?? ?? 44 0F 29 95 ?? ?? ?? ?? "
+                "44 0F 29 8D ?? ?? ?? ?? 44 0F 29 85 ?? ?? ?? ?? "
+                "0F 29 BD ?? ?? ?? ?? 0F 29 B5 ?? ?? ?? ?? "
+                "48 C7 85 ?? ?? ?? ?? FE FF FF FF 4C 89 C7 0F 28 F1 "
+                "48 89 8D ?? ?? ?? ??",
+                true, true,
+            },
+            {
+                "Input::KeyStateRef",
+                "48 8D 0D ?? ?? ?? ?? 44 39 04 81 41 0F 94 C1 44 89 04 81",
+                false, true,
+            },
+            {
+                "Input::CursorRef",
+                "89 05 ?? ?? ?? ?? 80 7B 78 01",
+                false, true,
+            },
+            {
+                "Input::LeftButtonRef",
+                "80 FB 01 0F 85 ?? ?? ?? ?? 40 88 3D ?? ?? ?? ??",
+                false, true,
+            },
+            {
+                "GameMode::attack",
+                "55 41 57 41 56 41 54 56 57 53 48 81 EC B0 01 00 00 "
+                "48 8D AC 24 ?? ?? ?? ?? 48 C7 85 ?? ?? ?? ?? FE FF FF FF "
+                "4C 89 CB 45 89 C6 49 89 D7 48 89 CF 48 8B 41 ?? "
+                "48 8B 88 ?? ?? ?? ?? 48 85 C9 74 ??",
+                false, true,
+            },
+            {
+                "GameMode::slot14",
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 88 06 00 00 "
+                "48 8D AC 24 ?? ?? ?? ?? 48 C7 85 ?? ?? ?? ?? FE FF FF FF "
+                "44 89 CB 4C 89 85 ?? ?? ?? ?? 49 89 D4 48 89 CE "
+                "C6 85 ?? ?? ?? ?? 00 48 8B 0D",
+                false, true,
+            },
+            {
+                "Player::swing",
+                "41 56 56 57 55 53 48 81 EC 80 00 00 00 44 89 C3 89 D7 48 89 CE "
+                "80 B9 ?? ?? ?? ?? 01 75 ?? 8B AE ?? ?? ?? ?? "
+                "0F B6 96 ?? ?? ?? ?? 48 89 F1 E8 ?? ?? ?? ?? "
+                "89 C1 C1 E9 1F 01 C1 D1 F9 39 CD 7D ??",
+                false, true,
+            },
+            {
+                "moveHotbarSelection",
+                "55 56 57 53 48 81 EC 88 00 00 00 48 8D AC 24 ?? ?? ?? ?? "
+                "48 C7 45 ?? FE FF FF FF 89 D7 48 89 CE 48 8B 01 "
+                "48 8B 40 ?? FF 15 ?? ?? ?? ?? 48 85 C0 0F 84 ?? ?? ?? ?? "
+                "48 89 C3 48 8B 06 48 8B 80 30",
+                false, true,
+            },
+            {
+                "setSelectedSlot",
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC A8 02 00 00 "
+                "48 8D AC 24 ?? ?? ?? ?? 48 C7 85 ?? ?? ?? ?? FE FF FF FF "
+                "45 84 C0 75 ?? 83 FA 08 77 ?? 8B 59 ?? 89 51 ?? "
+                "C6 81 ?? ?? ?? ?? 00 40 B6 01",
+                false, true,
+            },
+            {
+                "drawItemWrapper",
+                "55 41 57 41 56 41 54 56 57 53 48 81 EC 60 01 00 00 "
+                "48 8D AC 24 80 00 00 00 44 0F 29 85 D0 00 00 00 "
+                "0F 29 BD C0 00 00 00 0F 29 B5 B0 00 00 00 "
+                "48 C7 85 A8 00 00 00 FE FF FF FF",
+                false, true,
+            },
+            {
+                "itemStackCtorItem",
+                "55 56 48 83 EC 58 48 8D 6C 24 50 48 C7 45 00 FE FF FF FF "
+                "49 89 CA 48 8B 45 40 48 8D 0D ?? ?? ?? ?? 49 89 0A "
+                "49 8D 4A 08 48 89 4D E0 0F 57 C0 41 0F 11 42 08 41 0F 11 42 13",
+                false, true,
+            },
+        };
+
+        // Per-build decoding rules. The names/entries are shared; only the
+        // operand position of a decoded global and the guarded call-site pair
+        // differ.
+        struct BuildParams {
+            std::string_view          id;
+            const std::vector<Entry>* table;
+            std::size_t               leftButtonDisp;
+            std::size_t               leftButtonEnd;
+            std::uintptr_t            chatSite;
+            std::uintptr_t            chatTarget;
+            bool                      wideItemMap;
+        };
+
+        const BuildParams k_1_26_70_03_params{
+            "1.26.70.03", &k_table_1_26_70_03,
+            11, 15,                    // 41 FE CE (3) / 0F 85 rel32 (6) / 88 1D disp32
+            0x1661323, 0x15EA060,      // verified pair for 1.26.70.3
+            false,                     // 48 8B 81 / 48 8B 89 in the first 0x80 bytes
+        };
+
+        const BuildParams k_1_27_0_22_params{
+            "1.27.0.22", &k_table_1_27_0_22,
+            12, 16,                    // 80 FB 01 / 0F 85 rel32 / 40 88 3D disp32
+            0x1684993, 0x1610040,      // verified pair for 1.27.0.22
+            true,                      // 48 8B 87 / 48 8B 8F at ~+0x13e
+        };
+
         std::mutex                                    g_mutex;
         std::unordered_map<std::string, Resolved>     g_results;
         bool                                          g_initialized = false;
         bool                                          g_ok = false;
+        const BuildParams*                            g_params = &k_1_26_70_03_params;
         void*                                         g_tlsSlot = nullptr;
         ItemMapOffsets                                g_itemMap{};
         void*                                         g_inputKeys = nullptr;
         void*                                         g_inputCursor = nullptr;
         void*                                         g_inputLeft = nullptr;
+
+        // Reads the first three numeric components of a version string.
+        [[nodiscard]] std::array<int, 3> versionParts(std::string_view s) {
+            std::array<int, 3> out{};
+            int n = 0;
+            std::size_t i = 0;
+            while (i < s.size() && n < 3) {
+                while (i < s.size() && (s[i] < '0' || s[i] > '9')) ++i;
+                int v = 0;
+                bool any = false;
+                while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+                    v = v * 10 + (s[i] - '0');
+                    ++i;
+                    any = true;
+                }
+                if (!any) break;
+                out[n++] = v;
+            }
+            return out;
+        }
+
+        [[nodiscard]] const BuildParams& selectParams() {
+            std::string_view version = mc::game::moduleVersion();
+            if (version.empty()) version = mc::game::P().id;
+            const auto p = versionParts(version);
+            if (p[0] == 1 && p[1] == 27) return k_1_27_0_22_params;
+            return k_1_26_70_03_params;
+        }
 
         // Decodes a RIP-relative displacement inside a resolved instruction.
         [[nodiscard]] void* decodeRip(const std::uint8_t* match, std::size_t dispOffset,
@@ -368,35 +508,58 @@ namespace mc::sig {
             return nullptr;
         }
 
-        [[nodiscard]] std::ptrdiff_t imm32At(const std::uint8_t* fn, std::size_t max,
-                                             const std::uint8_t (&op)[3],
-                                             std::size_t* from = nullptr) {
-            for (std::size_t i = from ? *from : 0; i + 7 <= max; ++i) {
-                if (fn[i] != op[0] || fn[i + 1] != op[1] || fn[i + 2] != op[2]) continue;
-                std::int32_t imm{};
-                std::memcpy(&imm, fn + i + 3, sizeof(imm));
-                if (from) *from = i + 7;
-                return static_cast<std::ptrdiff_t>(imm);
-            }
-            return 0;
-        }
+        // Decodes the item map layout from the integrated ItemRegistry::find.
+        //
+        // 1.26.70.3 (single +0x98 map):
+        //   48 8B 81 A8 00 00 00   mov rax,[rcx+0xa8]  (buckets)
+        //   48 8B 89 C0 00 00 00   mov rcx,[rcx+0xc0]  (mask)
+        //   4C 3B B7 98 00 00 00   cmp r14,[rdi+0x98]  (head)
+        //
+        // 1.27.0.22 (integrated find, +0x98 map is the SECOND lookup, ~+0x13e):
+        //   48 8B 87 A8 00 00 00   mov rax,[rdi+0xa8]
+        //   48 8B 8F C0 00 00 00   mov rcx,[rdi+0xc0]
+        //   4C 3B B7 98 00 00 00   cmp r14,[rdi+0x98]
+        //
+        // The buckets/mask instructions are adjacent in both builds, so we look
+        // for the pair instead of the first `48 8B 8x` in the prologue.
+        bool decodeItemMap(const std::uint8_t* findFn, std::size_t max, bool wide) {
+            const std::uint8_t bucketsOp = wide ? 0x87 : 0x81;
+            const std::uint8_t maskOp    = wide ? 0x8F : 0x89;
 
-        void decodeItemMap(const std::uint8_t* findFn) {
-            // The find body embeds the unordered_map layout:
-            //   48 8B 81 A8 00 00 00   mov rax,[rcx+0xa8]  (bucket array)
-            //   48 8B 89 C0 00 00 00   mov rcx,[rcx+0xc0]  (mask)
-            //   4C 3B B7 98 00 00 00   cmp r14,[rdi+0x98]  (sentinel)
-            const std::uint8_t buckets[3] = {0x48, 0x8B, 0x81};
-            const std::uint8_t mask[3]    = {0x48, 0x8B, 0x89};
-            const std::uint8_t head[3]    = {0x4C, 0x3B, 0xB7};
-            g_itemMap.buckets = imm32At(findFn, 0x80, buckets);
-            g_itemMap.mask    = imm32At(findFn, 0x80, mask);
-            g_itemMap.head    = imm32At(findFn, 0x80, head);
+            for (std::size_t i = 0; i + 14 <= max; ++i) {
+                if (findFn[i] != 0x48 || findFn[i + 1] != 0x8B ||
+                    findFn[i + 2] != bucketsOp) {
+                    continue;
+                }
+                if (findFn[i + 7] != 0x48 || findFn[i + 8] != 0x8B ||
+                    findFn[i + 9] != maskOp) {
+                    continue;
+                }
+                std::int32_t buckets = 0;
+                std::int32_t mask = 0;
+                std::memcpy(&buckets, findFn + i + 3, sizeof(buckets));
+                std::memcpy(&mask, findFn + i + 10, sizeof(mask));
+
+                const std::size_t headEnd = std::min(max, i + 0x40);
+                for (std::size_t j = i; j + 7 <= headEnd; ++j) {
+                    if (findFn[j] != 0x4C || findFn[j + 1] != 0x3B ||
+                        findFn[j + 2] != 0xB7) {
+                        continue;
+                    }
+                    std::int32_t head = 0;
+                    std::memcpy(&head, findFn + j + 3, sizeof(head));
+                    g_itemMap.buckets = buckets;
+                    g_itemMap.mask = mask;
+                    g_itemMap.head = head;
+                    return true;
+                }
+            }
+            return false;
         }
 
     } // namespace
 
-    const std::vector<Entry>& table() { return g_table; }
+    const std::vector<Entry>& table() { return *g_params->table; }
 
     bool initialize() {
         std::scoped_lock lock(g_mutex);
@@ -410,8 +573,12 @@ namespace mc::sig {
             return false;
         }
 
+        g_params = &selectParams();
+        const auto& entries = *g_params->table;
+        log::info("sig: シグネチャ表 {} ({} 件) を使用", g_params->id, entries.size());
+
         bool allRequired = true;
-        for (const auto& e : g_table) {
+        for (const auto& e : entries) {
             std::size_t hits = 0;
             std::string why;
             std::uint8_t* addr = scanOne(e, &hits, &why);
@@ -457,15 +624,20 @@ namespace mc::sig {
 
         if (auto it = g_results.find("ItemRegistry::find");
             it != g_results.end() && it->second.ok) {
-            decodeItemMap(it->second.address);
-            log::info("sig: ItemRegistry map offsets decoded: head={:#x} buckets={:#x} mask={:#x}",
-                      g_itemMap.head, g_itemMap.buckets, g_itemMap.mask);
+            const std::size_t max = g_params->wideItemMap ? 0x200 : 0x80;
+            if (decodeItemMap(it->second.address, max, g_params->wideItemMap)) {
+                log::info("sig: ItemRegistry map offsets decoded: head={:#x} buckets={:#x} mask={:#x}",
+                          g_itemMap.head, g_itemMap.buckets, g_itemMap.mask);
+            } else {
+                log::warn("sig: ItemRegistry map offsets を復号できません "
+                          "(build={} wide={})", g_params->id, g_params->wideItemMap);
+            }
         }
 
         // ---- input globals (game-owned .data, no OS polling) ------------
         if (auto it = g_results.find("Input::KeyStateRef");
             it != g_results.end() && it->second.ok) {
-            g_inputKeys = decodeRip(it->second.address, 3, 7);  // lea rdx,[rip+d]
+            g_inputKeys = decodeRip(it->second.address, 3, 7);  // lea rdx/rcx,[rip+d]
         }
         if (auto it = g_results.find("Input::CursorRef");
             it != g_results.end() && it->second.ok) {
@@ -473,8 +645,10 @@ namespace mc::sig {
         }
         if (auto it = g_results.find("Input::LeftButtonRef");
             it != g_results.end() && it->second.ok) {
-            // 41 FE CE (3) / 0F 85 rel32 (6) / 88 1D disp32 (6) -> disp at +11
-            g_inputLeft = decodeRip(it->second.address, 11, 15);
+            // 80 FB 01 (3) / 0F 85 rel32 (6) / 40 88 3D disp32 (7) -> disp at +12
+            // 1.26: 41 FE CE (3) / 0F 85 rel32 (6) / 88 1D disp32 (6) -> disp at +11
+            g_inputLeft = decodeRip(it->second.address, g_params->leftButtonDisp,
+                                    g_params->leftButtonEnd);
         }
         if (g_inputKeys && g_inputCursor && g_inputLeft) {
             const auto rvaOf = [&](void* p) {
@@ -487,7 +661,7 @@ namespace mc::sig {
         }
 
         g_ok = allRequired;
-        log::info("sig: {} 件中 {} 件を解決 (required {})", g_table.size(),
+        log::info("sig: {} 件中 {} 件を解決 (required {})", entries.size(),
                   g_results.size(), g_ok ? "OK" : "FAILED");
         return g_ok;
     }
@@ -506,7 +680,7 @@ namespace mc::sig {
     std::string report() {
         std::scoped_lock lock(g_mutex);
         std::string out;
-        for (const auto& e : g_table) {
+        for (const auto& e : *g_params->table) {
             auto it = g_results.find(std::string(e.name));
             if (it == g_results.end()) {
                 out += std::format("  {:<32} (未スキャン)\n", e.name);
@@ -559,8 +733,10 @@ namespace mc::sig {
         const auto hitRva = rvaOf(p);
         const auto targetRva = rvaOf(target);
         log::info("sig: チャット送信 call サイト {:#x} -> 送信関数 {:#x} "
-                  "(期待値 0x1661323 / 0x15ea060)", hitRva, targetRva);
-        if (hitRva != 0x1661323 || targetRva != 0x15ea060) {
+                  "(期待値 {:#x} / {:#x}, build {})",
+                  hitRva, targetRva, g_params->chatSite, g_params->chatTarget,
+                  g_params->id);
+        if (hitRva != g_params->chatSite || targetRva != g_params->chatTarget) {
             // A different build: the call site matched but the addresses are not
             // the verified pair. Report and refuse to hook.
             log::warn("sig: 送信関数の解決結果が期待値と違うためフックしません");
@@ -574,6 +750,7 @@ namespace mc::sig {
         g_results.clear();
         g_initialized = false;
         g_ok = false;
+        g_params = &k_1_26_70_03_params;
         g_tlsSlot = nullptr;
         g_itemMap = {};
     }
