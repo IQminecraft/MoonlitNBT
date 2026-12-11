@@ -324,31 +324,207 @@ namespace mc::sig {
             },
         };
 
+        // ---------------------------------------------------- Education 1.26.34
+        //
+        // Education is an older branch with a different UI vtable and a smaller
+        // TextItem. Its 15 zero-hit entries were re-identified from the RVAs in
+        // the Education report; UIScene::render / drawItemWrapper /
+        // itemStackCtorItem reuse the retail patterns unchanged.
+        const std::vector<Entry> k_table_1_26_34_00 = {
+            {
+                "InGamePlayScreen::render",
+                "41 56 56 57 53 48 83 EC 28 4C 89 C3 48 89 D6 48 89 CF "
+                "E8 ?? ?? ?? ?? 84 C0 74 ?? 48 83 C4 28 5B 5F 5E 41 5E C3 "
+                "48 83 BF 78 01 00 00 00 75 ?? 48 8D 05 ?? ?? ?? ?? "
+                "48 89 44 24 20 48 8D 0D ?? ?? ?? ??",
+                true, true,
+            },
+            {
+                "UIScene::render",
+                "55 56 57 53 48 81 EC D8 01 00 00 48 8D AC 24 80 00 00 00 "
+                "48 C7 85 50 01 00 00 FE FF FF FF 48 89 D7 48 89 CB "
+                "8B 05 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? "
+                "65 48 8B 14 25 58 00 00 00 48 8B 0C CA 3B 81 04 00 00 00",
+                false, true,
+            },
+            {
+                "ItemRegistry::find",
+                "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 78 48 89 D6 "
+                "4D 8B 79 18 4D 85 FF 74 ?? 4C 89 CB 4D 89 C6 48 89 CF "
+                "48 89 74 24 30 49 8B 29 48 8B 81 00 01 00 00 48 21 E8 "
+                "48 8B 89 E8 00 00 00 48 89",
+                false, true,
+            },
+            {
+                "ItemRegistryRef::wrapper",
+                "55 41 56 56 57 53 48 83 EC 60 48 8D 6C 24 60 "
+                "48 C7 45 F8 FE FF FF FF 4C 89 CB 4C 89 C7 48 89 D6 "
+                "0F 57 C0 0F 29 45 E0 48 8B 51 08 48 85 D2 74 ?? 8B 42 08 "
+                "66 66 66 66 2E 0F 1F 84 00 00 00 00 00 85 C0 74 ?? "
+                "44 8D 40 01 F0 44 0F B1 42 08 75 ?? 48 8B 01 48 89 45 E0 "
+                "48 8B 49 08 48 89 4D E8 48",
+                false, true,
+            },
+            {
+                "Item::getItem",
+                "55 56 57 53 48 81 EC C8 00 00 00 48 8D AC 24 80 00 00 00 "
+                "48 C7 45 40 FE FF FF FF 44 89 C6 48 89 D7 48 89 CB "
+                "44 89 4D 34 48 8D 05 ?? ?? ?? ?? 48 89 01 0F 57 C0 "
+                "0F 11 41 08 0F 11 41 13 66",
+                false, true,
+            },
+            {
+                "MinecraftUIRenderContext::ctor",
+                "55 41 56 56 57 53 48 81 EC 80 00 00 00 "
+                "48 8D AC 24 80 00 00 00 48 C7 45 F8 FE FF FF FF "
+                "4C 89 CE 48 89 D7 49 89 CE 48 8D 05 ?? ?? ?? ?? "
+                "48 89 01 48 89 51 08 4C 89 41 10 48 8B 02 "
+                "48 8B 80 38 0B 00 00",
+                true, true,
+            },
+            {
+                "ChatScreen::sendChat_call",
+                "E8 ?? ?? ?? ?? 3C 01 75 ?? 48 8B 8E 58 0C 00 00 "
+                "48 C7 45 28 00 00 00 00 48 8B 01 48 8B 40 20 48 8D 55 F0 "
+                "FF 15 ?? ?? ?? ?? 48 8B 4D 28",
+                false, true,
+            },
+            {
+                "MinecraftUIRenderContext::flushText",
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC A8 02 00 00 "
+                "48 8D AC 24 80 00 00 00 "
+                "44 0F 29 BD 10 02 00 00 44 0F 29 B5 00 02 00 00 "
+                "44 0F 29 AD F0 01 00 00 44 0F 29 A5 E0 01 00 00 "
+                "44 0F 29 9D D0 01 00 00 44 0F 29 95 C0 01 00 00 "
+                "44 0F 29 8D B0 01 00 00 44 0F 29 85 A0 01 00 00 "
+                "0F 29 BD 90 01 00 00 0F 29 B5 80 01 00 00 "
+                "48 C7 85 78 01 00 00 FE FF FF FF 4C 89 85 A0 00 00 00 "
+                "F3 0F 11 8D EC 00 00 00 48 89 8D 60 01 00 00 "
+                "48 8B 41 10 0F 57 C0 0F 29 85 B0 00 00 00 "
+                "48 8B 88 A0 00 00 00",
+                true, true,
+            },
+            {
+                "Input::KeyStateRef",
+                "4C 8D 05 ?? ?? ?? ?? 41 83 3C 80 01 0F 94 C1 "
+                "0F 94 44 24 67 C7 44 24 60 01 00 00 00",
+                false, true,
+            },
+            {
+                "Input::CursorRef",
+                "0F BF 05 ?? ?? ?? ?? F3 0F 2A C0 F3 0F 11 02 "
+                "0F BF 05 ?? ?? ?? ?? 0F 57 C0 F3 0F 2A C0 F3 41 0F 11 00",
+                false, true,
+            },
+            {
+                "Input::LeftButtonRef",
+                "C6 05 ?? ?? ?? ?? 01 48 8B 05 ?? ?? ?? ?? 48 85 C0 "
+                "0F 84 ?? ?? ?? ?? 80 B8 78 07 00 00 01 0F 85 ?? ?? ?? ??",
+                false, true,
+            },
+            {
+                "GameMode::attack",
+                "55 41 57 41 56 41 54 56 57 53 48 81 EC D0 01 00 00 "
+                "48 8D AC 24 80 00 00 00 48 C7 85 48 01 00 00 FE FF FF FF "
+                "4C 89 CB 45 89 C6 49 89 D7 48 89 CF 48 8B 41 08 "
+                "48 8B 88 D8 01 00 00 48 85 C9 74 ??",
+                false, true,
+            },
+            {
+                "GameMode::slot14",
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC A8 06 00 00 "
+                "48 8D AC 24 80 00 00 00 48 C7 85 20 06 00 00 FE FF FF FF "
+                "4C 89 C3 49 89 D6 48 89 CE C6 85 1F 06 00 00 00 "
+                "48 8B 0D ?? ?? ?? ?? 48 8B 01",
+                false, true,
+            },
+            {
+                "Player::swing",
+                "56 57 53 48 81 EC 90 00 00 00 89 D3 48 89 CE "
+                "80 B9 34 04 00 00 01 75 ?? 8B BE 10 04 00 00 48 89 F1 "
+                "E8 ?? ?? ?? ?? 89 C1 C1 E9 1F 01 C1 D1 F9 39 CF 7D ?? "
+                "83 BE 10 04 00 00 00 78 ?? 31 C0 E9 ?? ?? ?? ??",
+                false, true,
+            },
+            {
+                "moveHotbarSelection",
+                "55 41 56 56 57 53 48 83 EC 50 48 8D 6C 24 50 "
+                "48 C7 45 F8 FE FF FF FF 89 D7 48 89 CE 48 8B 01 "
+                "48 8B 80 F8 00 00 00 FF 15 ?? ?? ?? ?? 48 85 C0 "
+                "0F 84 ?? ?? ?? ?? 48 89 C3 48 8B 06 48 8B 80 18 07 00 00",
+                false, true,
+            },
+            {
+                "setSelectedSlot",
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 88 02 00 00 "
+                "48 8D AC 24 80 00 00 00 48 C7 85 00 02 00 00 FE FF FF FF "
+                "89 D6 83 FA 08 0F 87 ?? ?? ?? ?? 44 8B 71 10 89 71 10 "
+                "44 88 81 B0 00 00 00 45 84 C0",
+                false, true,
+            },
+            {
+                "drawItemWrapper",
+                "55 41 57 41 56 41 54 56 57 53 48 81 EC 60 01 00 00 "
+                "48 8D AC 24 80 00 00 00 44 0F 29 85 D0 00 00 00 "
+                "0F 29 BD C0 00 00 00 0F 29 B5 B0 00 00 00 "
+                "48 C7 85 A8 00 00 00 FE FF FF FF",
+                false, true,
+            },
+            {
+                "itemStackCtorItem",
+                "55 56 48 83 EC 58 48 8D 6C 24 50 48 C7 45 00 FE FF FF FF "
+                "49 89 CA 48 8B 45 40 48 8D 0D ?? ?? ?? ?? 49 89 0A "
+                "49 8D 4A 08 48 89 4D E0 0F 57 C0 41 0F 11 42 08 41 0F 11 42 13",
+                false, true,
+            },
+        };
+
         // Per-build decoding rules. The names/entries are shared; only the
         // operand position of a decoded global and the guarded call-site pair
         // differ.
+        enum class ItemMapForm {
+            BucketsFirst,   // 1.26.70.3 / 1.27.0.22: mov [buckets], then [mask]
+            MaskFirst,      // 1.26.34.0 Education: mov [mask], then [buckets]
+        };
+
         struct BuildParams {
             std::string_view          id;
             const std::vector<Entry>* table;
             std::size_t               leftButtonDisp;
             std::size_t               leftButtonEnd;
+            std::size_t               cursorDisp;
+            std::size_t               cursorEnd;
             std::uintptr_t            chatSite;
             std::uintptr_t            chatTarget;
-            bool                      wideItemMap;
+            ItemMapForm               itemMapForm;
+            std::uint8_t              itemMapFirstOp;
+            std::uint8_t              itemMapSecondOp;
+            std::uint8_t              itemMapHeadOp;
+            std::size_t               itemMapRange;
         };
 
         const BuildParams k_1_26_70_03_params{
             "1.26.70.03", &k_table_1_26_70_03,
             11, 15,                    // 41 FE CE (3) / 0F 85 rel32 (6) / 88 1D disp32
+            2, 6,                      // 89 05 disp32
             0x1661323, 0x15EA060,      // verified pair for 1.26.70.3
-            false,                     // 48 8B 81 / 48 8B 89 in the first 0x80 bytes
+            ItemMapForm::BucketsFirst, 0x81, 0x89, 0xB7, 0x80,
         };
 
         const BuildParams k_1_27_0_22_params{
             "1.27.0.22", &k_table_1_27_0_22,
             12, 16,                    // 80 FB 01 / 0F 85 rel32 / 40 88 3D disp32
+            2, 6,                      // 89 05 disp32
             0x1684993, 0x1610040,      // verified pair for 1.27.0.22
-            true,                      // 48 8B 87 / 48 8B 8F at ~+0x13e
+            ItemMapForm::BucketsFirst, 0x87, 0x8F, 0xB7, 0x200,
+        };
+
+        const BuildParams k_1_26_34_00_params{
+            "1.26.34.00", &k_table_1_26_34_00,
+            2, 7,                      // C6 05 disp32 01
+            3, 7,                      // 0F BF 05 disp32
+            0x9814FC6, 0x2CF41C0,      // Education call site -> send function
+            ItemMapForm::MaskFirst, 0x87, 0x8F, 0xBF, 0x200,
         };
 
         std::mutex                                    g_mutex;
@@ -387,6 +563,7 @@ namespace mc::sig {
             if (version.empty()) version = mc::game::P().id;
             const auto p = versionParts(version);
             if (p[0] == 1 && p[1] == 27) return k_1_27_0_22_params;
+            if (p[0] == 1 && p[1] == 26 && p[2] == 34) return k_1_26_34_00_params;
             return k_1_26_70_03_params;
         }
 
@@ -522,32 +699,44 @@ namespace mc::sig {
         //
         // The buckets/mask instructions are adjacent in both builds, so we look
         // for the pair instead of the first `48 8B 8x` in the prologue.
-        bool decodeItemMap(const std::uint8_t* findFn, std::size_t max, bool wide) {
-            const std::uint8_t bucketsOp = wide ? 0x87 : 0x81;
-            const std::uint8_t maskOp    = wide ? 0x8F : 0x89;
-
+        bool decodeItemMap(const std::uint8_t* findFn, std::size_t max,
+                           const BuildParams& params) {
             for (std::size_t i = 0; i + 14 <= max; ++i) {
                 if (findFn[i] != 0x48 || findFn[i + 1] != 0x8B ||
-                    findFn[i + 2] != bucketsOp) {
+                    findFn[i + 2] != params.itemMapFirstOp) {
                     continue;
                 }
-                if (findFn[i + 7] != 0x48 || findFn[i + 8] != 0x8B ||
-                    findFn[i + 9] != maskOp) {
-                    continue;
+                // The two loads are within a few instructions of each other:
+                // 0x80 (retail), 0x13e (Preview), 0x19e (Education).
+                std::size_t j = i + 7;
+                const std::size_t pairEnd = std::min(max, i + 0x20);
+                for (; j + 7 <= pairEnd; ++j) {
+                    if (findFn[j] == 0x48 && findFn[j + 1] == 0x8B &&
+                        findFn[j + 2] == params.itemMapSecondOp) {
+                        break;
+                    }
                 }
-                std::int32_t buckets = 0;
-                std::int32_t mask = 0;
-                std::memcpy(&buckets, findFn + i + 3, sizeof(buckets));
-                std::memcpy(&mask, findFn + i + 10, sizeof(mask));
+                if (j + 7 > pairEnd) continue;
 
-                const std::size_t headEnd = std::min(max, i + 0x40);
-                for (std::size_t j = i; j + 7 <= headEnd; ++j) {
-                    if (findFn[j] != 0x4C || findFn[j + 1] != 0x3B ||
-                        findFn[j + 2] != 0xB7) {
+                std::int32_t first = 0;
+                std::int32_t second = 0;
+                std::memcpy(&first, findFn + i + 3, sizeof(first));
+                std::memcpy(&second, findFn + j + 3, sizeof(second));
+                const bool bucketsFirst =
+                    params.itemMapForm == ItemMapForm::BucketsFirst;
+                const std::int32_t buckets = bucketsFirst ? first : second;
+                const std::int32_t mask = bucketsFirst ? second : first;
+
+                // The head/sentinel compare follows the bucket lookup. Its
+                // opcode is 4C 3B B7 on retail/Preview and 4C 3B BF on Education.
+                const std::size_t headEnd = std::min(max, j + 0x40);
+                for (std::size_t k = j; k + 7 <= headEnd; ++k) {
+                    if (findFn[k] != 0x4C || findFn[k + 1] != 0x3B ||
+                        findFn[k + 2] != params.itemMapHeadOp) {
                         continue;
                     }
                     std::int32_t head = 0;
-                    std::memcpy(&head, findFn + j + 3, sizeof(head));
+                    std::memcpy(&head, findFn + k + 3, sizeof(head));
                     g_itemMap.buckets = buckets;
                     g_itemMap.mask = mask;
                     g_itemMap.head = head;
@@ -624,13 +813,17 @@ namespace mc::sig {
 
         if (auto it = g_results.find("ItemRegistry::find");
             it != g_results.end() && it->second.ok) {
-            const std::size_t max = g_params->wideItemMap ? 0x200 : 0x80;
-            if (decodeItemMap(it->second.address, max, g_params->wideItemMap)) {
+            if (decodeItemMap(it->second.address, g_params->itemMapRange, *g_params)) {
                 log::info("sig: ItemRegistry map offsets decoded: head={:#x} buckets={:#x} mask={:#x}",
                           g_itemMap.head, g_itemMap.buckets, g_itemMap.mask);
             } else {
                 log::warn("sig: ItemRegistry map offsets を復号できません "
-                          "(build={} wide={})", g_params->id, g_params->wideItemMap);
+                          "(build={} form={} ops={:02X}/{:02X}/{:02X})",
+                          g_params->id,
+                          g_params->itemMapForm == ItemMapForm::BucketsFirst
+                              ? "buckets-first" : "mask-first",
+                          g_params->itemMapFirstOp, g_params->itemMapSecondOp,
+                          g_params->itemMapHeadOp);
             }
         }
 
@@ -641,7 +834,8 @@ namespace mc::sig {
         }
         if (auto it = g_results.find("Input::CursorRef");
             it != g_results.end() && it->second.ok) {
-            g_inputCursor = decodeRip(it->second.address, 2, 6);  // mov [rip+d],eax
+            g_inputCursor = decodeRip(it->second.address, g_params->cursorDisp,
+                                      g_params->cursorEnd);
         }
         if (auto it = g_results.find("Input::LeftButtonRef");
             it != g_results.end() && it->second.ok) {

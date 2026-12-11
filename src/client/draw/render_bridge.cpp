@@ -12,6 +12,7 @@
 #include "../modules/itemlist_module.hpp"
 #include "../modules/module.hpp"
 #include "../flags.hpp"
+#include "../game.hpp"
 #include "../hotkeys.hpp"
 #include "../inputhook.hpp"
 #include "../sig.hpp"
@@ -223,6 +224,10 @@ namespace mc::renderbridge {
         using GuiDataGetterFn = void* (*)(void* self);
 
         [[nodiscard]] bool validateClientInstance(void* ci) {
+            const auto& p = game::P();
+            if (p.ciSlotGuiData <= 0 || p.ciSlotGrab <= 0 || p.ciSlotRelease <= 0) {
+                return false;   // CI vtable slots not pinned for this build
+            }
             if (!ci || mem::inMainModule(ci)) return false;
             void* vt = nullptr;
             if (!mem::safeRead(ci, &vt, sizeof(vt)) || !vt || !mem::inMainModule(vt)) {
@@ -231,9 +236,11 @@ namespace mc::renderbridge {
             void* release = nullptr;
             void* grab = nullptr;
             void* guiDataFn = nullptr;
-            if (!mem::safeRead(static_cast<void**>(vt) + 281, &release, sizeof(release)) ||
-                !mem::safeRead(static_cast<void**>(vt) + 280, &grab, sizeof(grab)) ||
-                !mem::safeRead(static_cast<void**>(vt) + 13, &guiDataFn,
+            if (!mem::safeRead(static_cast<void**>(vt) + p.ciSlotRelease, &release,
+                               sizeof(release)) ||
+                !mem::safeRead(static_cast<void**>(vt) + p.ciSlotGrab, &grab,
+                               sizeof(grab)) ||
+                !mem::safeRead(static_cast<void**>(vt) + p.ciSlotGuiData, &guiDataFn,
                                sizeof(guiDataFn))) {
                 return false;
             }
@@ -504,7 +511,8 @@ namespace mc::renderbridge {
             const bool cursorContext = g_inGame.load(std::memory_order_relaxed) ||
                                        screenContext == g_sceneScreenContext.load(
                                                             std::memory_order_relaxed);
-            if (clientInstance && clientInstance != g_clientInstance && cursorContext) {
+            if (clientInstance && clientInstance != g_clientInstance && cursorContext &&
+                game::P().ciSlotGuiData > 0) {
                 // GuiData is created lazily: calling slot 13 at the title screen
                 // returns null on 1.27.0.22 (and the old code retried + logged
                 // every frame). Wait until a world is actually loaded, and rate
@@ -597,26 +605,32 @@ namespace mc::renderbridge {
             }
             const auto bytes = static_cast<std::size_t>(
                 static_cast<std::uint8_t*>(end) - static_cast<std::uint8_t*>(begin));
-            log::info("flushText: {} bytes / {} items queued (stride 0x68)", bytes, bytes / 0x68);
-            const std::size_t n = std::min<std::size_t>(bytes / 0x68, 12);
+            const auto& p = game::P();
+            const std::size_t stride = p.textItemStride;
+            log::info("flushText: {} bytes / {} items queued (stride 0x{:X}, build {})",
+                      bytes, stride ? bytes / stride : 0, stride, p.id);
+            if (!stride) return;
+            const std::size_t n = std::min<std::size_t>(bytes / stride, 12);
             for (std::size_t i = 0; i < n; ++i) {
                 std::uint8_t item[0x68]{};
-                if (!mem::safeRead(static_cast<std::uint8_t*>(begin) + i * 0x68, item,
-                                   sizeof(item))) {
+                if (!mem::safeRead(static_cast<std::uint8_t*>(begin) + i * stride, item,
+                                   std::min<std::size_t>(stride, sizeof(item)))) {
                     break;
                 }
                 float rect[4]{};
                 std::memcpy(rect, item + 0x08, sizeof(rect));
                 float rgba[4]{};
-                std::memcpy(rgba, item + 0x40, sizeof(rgba));
+                std::memcpy(rgba, item + p.textItemColor, sizeof(rgba));
                 std::uint64_t font = 0, s0 = 0, s1 = 0, size = 0, cap = 0, tm = 0;
                 std::memcpy(&font, item + 0x00, 8);
                 std::memcpy(&s0, item + 0x18, 8);
                 std::memcpy(&s1, item + 0x20, 8);
                 std::memcpy(&size, item + 0x28, 8);
                 std::memcpy(&cap, item + 0x30, 8);
-                std::memcpy(&tm, item + 0x54, 8);
-                const int variant = static_cast<int>(item[0x38]);
+                std::memcpy(&tm, item + p.textItemMeasure, 8);
+                const int variant = p.textItemVariant > 0
+                                        ? static_cast<int>(item[p.textItemVariant])
+                                        : 0;
                 std::string shown;
                 if (variant == 1) {
                     // string_view: {data, size}. Safe-read the characters.
@@ -635,8 +649,9 @@ namespace mc::renderbridge {
                           "{:.2f},{:.2f}) align={} tm={:#x} flags={:#x} str='{}'",
                           i, font, rect[0], rect[1], rect[2], rect[3], variant, s0, s1,
                           size, rgba[0], rgba[1], rgba[2], rgba[3],
-                          *reinterpret_cast<int*>(item + 0x50), tm,
-                          *reinterpret_cast<std::uint16_t*>(item + 0x60), shown);
+                          *reinterpret_cast<int*>(item + p.textItemAlignment), tm,
+                          *reinterpret_cast<std::uint16_t*>(item + p.textItemFlags),
+                          shown);
             }
         }
 

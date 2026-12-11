@@ -5,7 +5,7 @@
 // functionality of Horion/Borion's `.nbt` command.
 //
 // Target builds: Minecraft.Windows.exe 1.26.63.01 / 1.26.70.03 /
-// Preview 1.27.0.22.
+// Preview 1.27.0.22 / Education 1.26.34.0.
 //
 // Inject with any standard DLL injector.
 //

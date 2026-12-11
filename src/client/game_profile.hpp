@@ -4,11 +4,12 @@
 //
 // Everything the client needs from Minecraft.Windows.exe that changes when the
 // game updates lives in ONE table: function/vtable file VAs plus the byte
-// offsets inside the game's structures.  Three builds are supported today:
+// offsets inside the game's structures.  Four builds are supported today:
 //
 //     1.26.63.01
 //     1.26.70.03
 //     1.27.0.22   (Minecraft Preview)
+//     1.26.34.00  (Minecraft Education)
 //
 // At startup `game::selectProfile()` reads the module's file version and picks
 // the matching table; if the version is unknown (or a patch rewrote the
@@ -168,6 +169,32 @@ namespace mc::game {
         std::ptrdiff_t itemNodeNext;       // node + this = _Next
         std::ptrdiff_t itemNodeName;       // node + this = MSVC std::string name
         std::ptrdiff_t itemNodeItem;       // node + this = shared_ptr<Item>
+
+        // ---------------------------------------- render-context layout
+        //
+        // The UI vtable slots and TextItem layout moved between the retail
+        // branch and Education. Everything the drawing backend needs to know
+        // is here; the normal build uses the values measured on 1.26.70.03.
+        int ctxSlotGetLineLength;     // 1
+        int ctxSlotDrawDebugText;     // 4
+        int ctxSlotFillRectangle;     // 16 on retail, 15 on Education
+        int ctxSlotDrawText;          // 5 on retail (string_view overload)
+        int textApi;                  // preferred API: 5 = drawText, 4 = drawDebugText
+        std::size_t    textItemStride;    // 0x68 retail, 0x60 Education
+        std::ptrdiff_t textItemColor;     // 0x40 retail, 0x38 Education
+        std::ptrdiff_t textItemAlignment; // 0x50 / 0x48
+        std::ptrdiff_t textItemMeasure;   // 0x54 / 0x4C
+        std::ptrdiff_t textItemCaret;     // 0x5C / 0x54
+        std::ptrdiff_t textItemFlags;     // 0x60 / 0x58
+        std::ptrdiff_t textItemVariant;   // 0x38 retail, 0 = no variant field
+
+        // ------------------------------------------- ClientInstance slots
+        //
+        // 0 means "not pinned for this build": the render bridge then skips
+        // that operation instead of calling a guessed function.
+        int ciSlotGuiData;   // 13 on retail/Preview
+        int ciSlotGrab;      // 280 on retail/Preview
+        int ciSlotRelease;   // 281 on retail/Preview
     };
 
     // Converts a file VA to a runtime pointer (defined in game.cpp).

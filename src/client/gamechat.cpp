@@ -82,32 +82,44 @@ namespace mc::chat {
         // 2.4 GB.
         bool looksLikeGuiData(const void* p) {
             if (!p || !mem::isReadable(p, 0x200)) return false;
+            const auto& prof = game::P();
             const auto* b = static_cast<const std::uint8_t*>(p);
-            float w{}, h{}, sx{}, sy{}, gs{}, sm{};
-            std::memcpy(&w, b + game::P().guiScreenSize, 4);
-            std::memcpy(&h, b + game::P().guiScreenSize + 4, 4);
-            std::memcpy(&sx, b + game::P().guiScaledSize, 4);
-            std::memcpy(&sy, b + game::P().guiScaledSize + 4, 4);
-            std::memcpy(&gs, b + game::P().guiScale, 4);
-            std::memcpy(&sm, b + game::P().guiMultiplier, 4);
-            if (!(w >= 320.f && w <= 16384.f && h >= 200.f && h <= 16384.f)) return false;
-            if (!(gs >= 0.4f && gs <= 16.f && sm >= 0.1f && sm <= 16.f)) return false;
-            if (sx <= 0.f || sy <= 0.f) return false;
-            const float dw = sx * gs - w;
-            const float dh = sy * gs - h;
-            if (dw > 1.5f || dw < -1.5f || dh > 1.5f || dh < -1.5f) return false;
+            // Education's screen-size fields were not pinned; the message
+            // vector at +0x168 (stride 0x110) is measured from _addMessage.
+            // Use it as the identity check for that build instead of guessing
+            // float offsets that may belong to another member.
+            const bool education = prof.id == "1.26.34.00";
+            if (!education) {
+                float w{}, h{}, sx{}, sy{}, gs{}, sm{};
+                std::memcpy(&w, b + prof.guiScreenSize, 4);
+                std::memcpy(&h, b + prof.guiScreenSize + 4, 4);
+                std::memcpy(&sx, b + prof.guiScaledSize, 4);
+                std::memcpy(&sy, b + prof.guiScaledSize + 4, 4);
+                std::memcpy(&gs, b + prof.guiScale, 4);
+                std::memcpy(&sm, b + prof.guiMultiplier, 4);
+                if (!(w >= 320.f && w <= 16384.f && h >= 200.f && h <= 16384.f)) return false;
+                if (!(gs >= 0.4f && gs <= 16.f && sm >= 0.1f && sm <= 16.f)) return false;
+                if (sx <= 0.f || sy <= 0.f) return false;
+                const float dw = sx * gs - w;
+                const float dh = sy * gs - h;
+                if (dw > 1.5f || dw < -1.5f || dh > 1.5f || dh < -1.5f) return false;
+            }
 
             // The message vector must be self-consistent too; this is what
             // rejects a screen-sized struct that is not GuiData.
             const auto* first = *reinterpret_cast<std::uint8_t* const*>(
-                b + game::P().guiMessages);
+                b + prof.guiMessages);
             const auto* last = *reinterpret_cast<std::uint8_t* const*>(
-                b + game::P().guiMessages + 8);
+                b + prof.guiMessages + 8);
             const auto* end = *reinterpret_cast<std::uint8_t* const*>(
-                b + game::P().guiMessages + 0x10);
+                b + prof.guiMessages + 0x10);
             if (first > last || last > end) return false;
             const auto bytes = static_cast<std::size_t>(last - first);
-            if (bytes % game::P().msgSize != 0) return false;
+            if (prof.msgSize == 0 || bytes % prof.msgSize != 0) return false;
+            if (education && !(first && last && end && last > first &&
+                               bytes / prof.msgSize < 1000)) {
+                return false;
+            }
             return true;
         }
 

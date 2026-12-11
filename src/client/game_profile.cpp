@@ -130,6 +130,22 @@ namespace mc::game {
             .itemNodeNext       = 0,
             .itemNodeName       = 0,
             .itemNodeItem       = 0,
+
+            .ctxSlotGetLineLength = 1,
+            .ctxSlotDrawDebugText = 4,
+            .ctxSlotFillRectangle = 16,
+            .ctxSlotDrawText = 5,
+            .textApi = 5,
+            .textItemStride = 0x68,
+            .textItemColor = 0x40,
+            .textItemAlignment = 0x50,
+            .textItemMeasure = 0x54,
+            .textItemCaret = 0x5C,
+            .textItemFlags = 0x60,
+            .textItemVariant = 0x38,
+            .ciSlotGuiData = 13,
+            .ciSlotGrab = 280,
+            .ciSlotRelease = 281,
         };
 
         // ---------------------------------------------------- 1.26.70.03
@@ -256,6 +272,22 @@ namespace mc::game {
             .itemNodeNext       = 0x00,
             .itemNodeName       = 0x18,
             .itemNodeItem       = 0x48,
+
+            .ctxSlotGetLineLength = 1,
+            .ctxSlotDrawDebugText = 4,
+            .ctxSlotFillRectangle = 16,
+            .ctxSlotDrawText = 5,
+            .textApi = 5,
+            .textItemStride = 0x68,
+            .textItemColor = 0x40,
+            .textItemAlignment = 0x50,
+            .textItemMeasure = 0x54,
+            .textItemCaret = 0x5C,
+            .textItemFlags = 0x60,
+            .textItemVariant = 0x38,
+            .ciSlotGuiData = 13,
+            .ciSlotGrab = 280,
+            .ciSlotRelease = 281,
         };
 
         // ---------------------------------------------------- 1.27.0.22 (Preview)
@@ -386,6 +418,161 @@ namespace mc::game {
             .itemNodeNext       = 0x00,
             .itemNodeName       = 0x18,
             .itemNodeItem       = 0x48,
+
+            .ctxSlotGetLineLength = 1,
+            .ctxSlotDrawDebugText = 4,
+            .ctxSlotFillRectangle = 16,
+            .ctxSlotDrawText = 5,
+            .textApi = 5,
+            .textItemStride = 0x68,
+            .textItemColor = 0x40,
+            .textItemAlignment = 0x50,
+            .textItemMeasure = 0x54,
+            .textItemCaret = 0x5C,
+            .textItemFlags = 0x60,
+            .textItemVariant = 0x38,
+            .ciSlotGuiData = 13,
+            .ciSlotGrab = 280,
+            .ciSlotRelease = 281,
+        };
+
+        // ---------------------------------------------------- 1.26.34.00 (Education)
+        //
+        // Measured against Minecraft.Windows.exe 1.26.34.0 (package
+        // 1.26.3400.0, 273,927,168 bytes). Education is an older branch, not a
+        // near relative of 1.26.70.03:
+        //   * Tag vtables were read out of Tag::create's jump table
+        //     (RVA 0xB938B0);
+        //   * ctx vtable slots moved (fillRectangle 16 -> 15, flushText 7 -> 6),
+        //     TextItem is 0x60 bytes with the colour at +0x38 and no variant byte;
+        //   * the item registry node stores Item* at +0x40 (not +0x48) and
+        //     _Next at +0x08; the +0x98 map itself is unchanged;
+        //   * TLS is a different chain: slot 0xF5ABF90, context+0x2800, default
+        //     SharedPtr 0xF63A860; render has no TLS prologue, so the UIScene
+        //     fallback is required;
+        //   * the ClientInstance grab/release and GuiData slots are NOT pinned
+        //     statically, so they are left 0 (no guessed call).
+        constexpr Profile k_1_26_34_00{
+            .id = "1.26.34.00",
+
+            .compoundTagVtable  = 0x14CA1DFB0,
+            .listTagVtable      = 0x14CA00990,
+            .stringTagVtable    = 0x14C9FF710,
+            .intTagVtable       = 0x14C9FF6B0,
+            .byteTagVtable      = 0x14C9FF5F0,
+            .shortTagVtable     = 0x14CA1E2C0,
+            .floatTagVtable     = 0x14C9FF650,
+            .doubleTagVtable    = 0x14CA1E010,
+            .byteArrayTagVtable = 0x14CA1DF50,
+            .intArrayTagVtable  = 0x14CA1E0D0,
+            .longTagVtable      = 0x14CA1E070,
+
+            .tagSlotGetId    = 5,
+            .tagSlotGetIdAlt = 25,
+            .tagSlotWrite    = 2,
+
+            .tagCreate       = 0x140B938B0,
+            .putTag          = 0x140B8C040,
+            .listAdd         = 0x140B94C40,
+            .compoundCopy    = 0x140B8E900,
+            .allocatorGlobal = 0x14F134EC0,
+
+            .itemStackVtable = 0x14CA19F40,
+            .itemCtor        = 0x140B58AD0,
+            .itemSetUserData = 0x140B5DA90,
+            .itemCopy        = 0x140B5B730,
+            .itemSave        = 0x140B64FD0,
+            .itemFromTag     = 0x140B654C0,
+            .itemIdentifier  = 0x140EBF140,
+
+            .localPlayerVtables = {0x14CA327C0, 0x14CA746E0, 0x14CA74EE0,
+                                   0x14CBBC000, 0x14CBC3C60, 0},
+            .slotGetSelectedItem = 77,
+
+            .itemWeak         = 0x08,
+            .itemUserData     = 0x10,
+            .itemBlock        = 0x18,
+            .itemAux          = 0x20,
+            .itemCount        = 0x22,
+            .itemWasPickedUp  = 0x25,
+            .itemStackSize    = 0x80,
+
+            .playerInventoryProxy = 0x5B8,
+            .proxyHasInventory    = 0xB0,
+            .proxyInventory       = 0xB8,
+            .proxySelectedSlot    = 0x10,
+
+            .compoundMapHeader = 0x08,
+            .mapHeaderRoot     = 0x08,
+            .nodeLeft          = 0x00,
+            .nodeParent        = 0x08,
+            .nodeRight         = 0x10,
+            .nodeColor         = 0x19,
+            .nodeKey           = 0x20,
+            .nodeValue         = 0x40,
+            .nodeStride        = 0x60,
+
+            .listElemType = 0x20,
+            .listFirst    = 0x08,
+            .listEnd      = 0x10,
+
+            .tagPayload = 0x08,
+
+            .addMessage  = 0x141BD2250,
+            .msgCopyCtor = 0x141BDFA90,
+            .msgDtor     = 0x141BD1FA0,
+
+            .guiScreenSize  = 0x40,
+            .guiScaledSize  = 0x50,
+            .guiScale       = 0x5C,
+            .guiMultiplier  = 0x60,
+            .guiMessages    = 0x168,
+
+            .msgSize   = 0x110,
+            .msgText   = 0x08,
+            .msgTts    = 0x50,
+            .msgAuthor = 0x70,
+            .msgFull   = 0x90,
+            .msgXuid   = 0xD8,
+            .msgOpt1    = 0x28,
+            .msgOpt1Has = 0x48,
+            .msgOpt2    = 0xB0,
+            .msgOpt2Has = 0xD0,
+
+            .chatBoxVtable = 0,              // not pinned for Education
+            .packetBuilder = 0,              // only used with chatBoxVtable
+            .chatSend      = 0x142CF41C0,
+            .slotTextOut   = 4,
+            .boxString     = 0x18,
+
+            .strItemStack      = 0,
+            .strClientInstance = 0,
+            .strCompoundTag    = 0,
+
+            .tlsRegistrySlot    = 0x14F5ABF90,
+            .tlsContextRegistry = 0x2800,
+            .defaultRegistry    = 0x14F63A860,
+            .itemMapHead        = 0x98,
+            .itemMapSize        = 0xA0,
+            .itemNodeNext       = 0x08,
+            .itemNodeName       = 0x18,
+            .itemNodeItem       = 0x40,
+
+            .ctxSlotGetLineLength = 1,
+            .ctxSlotDrawDebugText = 4,
+            .ctxSlotFillRectangle = 15,
+            .ctxSlotDrawText = 5,      // not used when textApi=4
+            .textApi = 4,              // drawDebugText is slot 4 in Education too
+            .textItemStride = 0x60,
+            .textItemColor = 0x38,
+            .textItemAlignment = 0x48,
+            .textItemMeasure = 0x4C,
+            .textItemCaret = 0x54,
+            .textItemFlags = 0x58,
+            .textItemVariant = 0,      // no variant byte in the older TextItem
+            .ciSlotGuiData = 0,        // not pinned: do not guess
+            .ciSlotGrab = 0,
+            .ciSlotRelease = 0,
         };
 
         const Profile* g_profile = &k_1_26_70_03;
@@ -510,8 +697,8 @@ namespace mc::game {
         g_moduleVersion = readModuleVersion();
         g_profile = nullptr;
 
-        const std::array<const Profile*, 3> candidates{
-            &k_1_26_63_01, &k_1_26_70_03, &k_1_27_0_22};
+        const std::array<const Profile*, 4> candidates{
+            &k_1_26_63_01, &k_1_26_70_03, &k_1_27_0_22, &k_1_26_34_00};
 
         // 1. exact version match
         if (!g_moduleVersion.empty()) {

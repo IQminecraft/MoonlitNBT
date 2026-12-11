@@ -1,18 +1,23 @@
 # Moonlit NBT Client
 
-Minecraft Bedrock **1.26.63.01 / 1.26.70.03 / Preview 1.27.0.22** 用の注入型 DLL。
+Minecraft Bedrock **1.26.63.01 / 1.26.70.03 / Preview 1.27.0.22 / Education 1.26.34.0** 用の注入型 DLL。
 チャットから `.nbt` でアイテムの NBT を保存・適用し、**ITEM LIST**（クリエイティブ
 一覧の全バリアントを並べ、クリックで空きスロットへ付与）と **ClickGui** を
 ゲーム自身の UI レンダラに描く。
 
-- 対象: `Minecraft.Windows.exe` 1.26.63.01 / 1.26.70.03 / Preview 1.27.0.22
-  （RenderDragon / D3D12）
+- 対象: `Minecraft.Windows.exe` 1.26.63.01 / 1.26.70.03 / Preview 1.27.0.22 /
+  Education 1.26.34.0（RenderDragon / D3D12）
 - 成果物: `build/Release/MoonlitNBT.dll`（**DLL 1 個だけ**。アイコン画像もロゴ PNG も同梱しない）
 - **バージョンは exe から自動検出**して、内部のプロファイル表を切り替える
   （`src/client/game_profile.cpp` / `src/client/sig.cpp`）
 - Preview 1.27.0.22 はタイトル画面で **プロファイル検証・18 シグネチャ解決・
   render / ctx ctor / flushText フック設置・チャット送信デツアー**まで実機確認済み。
   ワールド内の保存/読込と GuiData 取得（slot 13）はワールド読込後の確認が必要
+- Education 1.26.34.0 は **プロファイル検証・18 シグネチャ解決・全フック設置・
+  入力/TLS/アイテムマップ復号**まで実機確認済み。Education は別ブランチのため
+  ctx vtable slot（fillRectangle 15 / flushText 6）、TextItem stride 0x60、
+  TLS context +0x2800、item node +0x40 を個別に切り替える。CI grab/release と
+  GuiData の画面オフセットは未確定のため、cursor 連動は無効（0）にしてある
 - UI は**ゲーム自身の UI レンダラ**に描く（ImGui / DirectX フックなし）:
   ClickGui・ウォーターマーク・アイテム一覧パネルはすべて
   `MinecraftUIRenderContext` 経由（`src/client/draw/render_bridge.cpp`）

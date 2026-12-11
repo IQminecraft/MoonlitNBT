@@ -59,6 +59,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstring>
 #include <deque>
 #include <new>
@@ -84,7 +85,9 @@ namespace mc::draw::backend {
         };
         static_assert(sizeof(Color4) == 16);
 
-        constexpr std::size_t kTextItemSize = 0x68;
+        // Largest known TextItem (retail 0x68, Education 0x60). The actual
+        // stride is read from the active profile at runtime.
+        constexpr std::size_t kMaxTextItemSize = 0x68;
 
         // MSVC std::string (x64): 16-byte SSO buffer, size +0x10, capacity +0x18.
         struct MsvcString {
@@ -459,7 +462,7 @@ namespace mc::draw::backend {
 
         // First font captured from the game, used as the font for our text
         // (the "default font" at ctx+0x100 renders nothing).
-        std::uint8_t g_textTemplate[kTextItemSize]{};
+        std::uint8_t g_textTemplate[kMaxTextItemSize]{};
         bool         g_haveTemplate{false};
         bool         g_textVisibleLogged{false};
         int          g_measureLogs{0};
@@ -507,8 +510,10 @@ namespace mc::draw::backend {
             if (!vt) {
                 ok = false;
             } else {
-                // 1 = getLineLength, 4 = drawDebugText, 16 = fillRectangle
-                for (int slot : {1, 4, 16}) {
+                const auto& p = game::P();
+                // getLineLength / drawDebugText / fillRectangle
+                for (int slot : {p.ctxSlotGetLineLength, p.ctxSlotDrawDebugText,
+                                 p.ctxSlotFillRectangle}) {
                     void* fn = nullptr;
                     if (!mem::safeRead(vt + slot, &fn, sizeof(fn)) ||
                         !executableInModule(fn)) {
@@ -820,9 +825,12 @@ namespace mc::draw::backend {
         void** vt = vtableOf(uiContext);
         void* textFnRaw = nullptr;
         void* fillFnRaw = nullptr;
-        if (!vt || !mem::safeRead(vt + 4, &textFnRaw, sizeof(textFnRaw)) ||
+        const auto& p = game::P();
+        if (!vt || !mem::safeRead(vt + p.ctxSlotDrawDebugText, &textFnRaw,
+                                  sizeof(textFnRaw)) ||
             !executableInModule(textFnRaw) ||
-            !mem::safeRead(vt + 16, &fillFnRaw, sizeof(fillFnRaw)) ||
+            !mem::safeRead(vt + p.ctxSlotFillRectangle, &fillFnRaw,
+                           sizeof(fillFnRaw)) ||
             !executableInModule(fillFnRaw)) {
             return;
         }
@@ -834,9 +842,11 @@ namespace mc::draw::backend {
         // answers "did our text render" unambiguously.
         const Color4 magenta{1.0f, 0.0f, 1.0f, 1.0f};
         void* slot5 = nullptr;
-        const bool haveSlot5 = mem::safeRead(vt + 5, &slot5, sizeof(slot5)) &&
+        const bool haveSlot5 = mem::safeRead(vt + p.ctxSlotDrawText, &slot5,
+                                             sizeof(slot5)) &&
                                executableInModule(slot5);
-        if (flags.textApi == 5 && haveSlot5) {
+        const int textApi = p.textApi == 4 ? 4 : flags.textApi;
+        if (textApi == 5 && haveSlot5) {
             (void)appendTextSlot5(uiContext, mark, "MARKER-OK", magenta, 1.0f, 0, false,
                                   reinterpret_cast<DrawTextFn>(slot5));
         } else {
@@ -859,6 +869,7 @@ namespace mc::draw::backend {
         if (!contextUsable(uiContext)) return false;
         const std::uint64_t perfCtx = perfOn ? mc::perf::nowUs() : 0;
         const auto& flags = mc::flags::get();
+        const auto& p = game::P();
         void** vt = vtableOf(uiContext);
         const std::uint64_t perfVtable = perfOn ? mc::perf::nowUs() : 0;
         // The context's vtable is a module CONSTANT, so its slot functions are
@@ -883,15 +894,18 @@ namespace mc::draw::backend {
             DrawTextFn text5Raw = nullptr;
             resolved.valid =
                 vt != nullptr &&
-                mem::safeRead(vt + 4, &textFnRaw, sizeof(textFnRaw)) &&
+                mem::safeRead(vt + p.ctxSlotDrawDebugText, &textFnRaw,
+                              sizeof(textFnRaw)) &&
                 executableInModule(textFnRaw) &&
-                mem::safeRead(vt + 16, &fillFnRaw, sizeof(fillFnRaw)) &&
+                mem::safeRead(vt + p.ctxSlotFillRectangle, &fillFnRaw,
+                              sizeof(fillFnRaw)) &&
                 executableInModule(fillFnRaw);
             if (resolved.valid) {
                 resolved.textFn = reinterpret_cast<DrawDebugTextFn>(textFnRaw);
                 resolved.fillFn = reinterpret_cast<FillRectangleFn>(fillFnRaw);
                 void* raw = nullptr;
-                if (mem::safeRead(vt + 5, &raw, sizeof(raw)) && executableInModule(raw)) {
+                if (mem::safeRead(vt + p.ctxSlotDrawText, &raw, sizeof(raw)) &&
+                    executableInModule(raw)) {
                     text5Raw = reinterpret_cast<DrawTextFn>(raw);
                 }
                 resolved.text5Fn = text5Raw;
@@ -951,13 +965,15 @@ namespace mc::draw::backend {
                 std::uint8_t* begin = nullptr;
                 std::uint8_t* end = nullptr;
                 std::uint8_t* cap = nullptr;
+                const std::size_t itemSize = std::min(p.textItemStride,
+                                                      sizeof(g_textTemplate));
                 if (vectorPointers(uiContext, begin, end, cap) &&
-                    static_cast<std::size_t>(end - begin) >= kTextItemSize) {
+                    static_cast<std::size_t>(end - begin) >= itemSize) {
                     (void)cap;
                     void* font = nullptr;
                     std::memcpy(&font, begin, sizeof(font));
                     if (plausibleFont(font)) {
-                        std::memcpy(g_textTemplate, begin, kTextItemSize);
+                        std::memcpy(g_textTemplate, begin, itemSize);
                         g_haveTemplate = true;
                         log::info("draw: ゲーム自身のテキスト項目からテンプレートを取得 "
                                   "(font={:p})", font);
@@ -1080,7 +1096,7 @@ namespace mc::draw::backend {
                 // convert instead of passing pixels -- passing 10/22 made the
                 // glyphs enormous and pushed them off screen.
                 const float scale = cmd.size / 9.0f;
-                if (flags.textApi == 4 || !text5Fn) {
+                if (p.textApi == 4 || flags.textApi == 4 || !text5Fn) {
                     (void)appendText(uiContext, area, cmd.text, color, scale,
                                      static_cast<int>(cmd.align), cmd.shadow, textFn);
                 } else {
