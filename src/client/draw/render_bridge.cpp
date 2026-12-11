@@ -1,0 +1,758 @@
+//
+// Moonlit Client - render bridge implementation
+//
+#include "render_bridge.hpp"
+
+#include "../../core/funchook.hpp"
+#include "../../core/heap.hpp"
+#include "../../core/log.hpp"
+#include "../../core/memory.hpp"
+#include "../../core/perf.hpp"
+#include "../modules/clickgui.hpp"
+#include "../modules/itemlist_module.hpp"
+#include "../modules/module.hpp"
+#include "../flags.hpp"
+#include "../hotkeys.hpp"
+#include "../inputhook.hpp"
+#include "../sig.hpp"
+#include "../suppress.hpp"
+#include "draw.hpp"
+#include "input.hpp"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <format>
+
+namespace mc::renderbridge {
+    namespace {
+
+        using RenderSceneFn = void (*)(void* self, void* screenContext, void* frameObject);
+        using UiContextCtorFn = void (*)(void* self, void* clientInstance,
+                                         void* screenContext, void* currentScene);
+        using FlushTextFn = void (*)(void* self, float deltaTime, std::uint64_t optional);
+
+        RenderSceneFn   g_originalRender{};
+        UiContextCtorFn g_originalCtor{};
+        FlushTextFn     g_originalFlushText{};
+        hook::FuncHook* g_renderHook{};
+        hook::FuncHook* g_ctorHook{};
+        hook::FuncHook* g_flushHook{};
+
+        std::atomic<bool>          g_active{false};
+        std::atomic<bool>          g_inGame{false};
+        std::atomic<std::uint64_t> g_frames{0};
+        std::atomic<std::uint64_t> g_flushes{0};
+        std::atomic<std::uint64_t> g_ctorCalls{0};
+        std::atomic<void*>         g_context{nullptr};
+        std::atomic<void*>         g_sceneScreenContext{nullptr};
+        std::atomic<bool>          g_ctorLogged{false};
+
+        // ------------------------------------------------------- cursor grab
+        //
+        // The game keeps the mouse captured for camera look while a world is
+        // running, so an in-game UI is unusable without releasing it. Horion does
+        // this through the ClientInstance vtable:
+        //     slot 281 (+0x8C8) = release  (called when the GUI OPENS)
+        //     slot 280 (+0x8C0) = grab     (called when the GUI CLOSES)
+        // Both take only `this`. We never call a slot we have not validated.
+        void*                     g_clientInstance{nullptr};
+        void*                     g_ciFromContext{nullptr};
+        void*                     g_ciRelease{nullptr};   // slot 281
+        void*                     g_ciGrab{nullptr};      // slot 280
+        std::atomic<bool>         g_guiOpenLast{false};
+        std::atomic<bool>         g_cursorReleased{false};
+
+        // ------------------------------------------------- grab suppression
+        //
+        // Releasing the mouse once is not enough: the game calls its own grab
+        // again while a world runs, which is why the OS cursor still did not
+        // appear on 2026-12-11 even though slot 281 had been called. Horion's
+        // answer (and now ours) is to detour the grab function and DROP the call
+        // while one of our UIs is open.
+        //
+        // Defined below; the suppression is installed before the first UI opens.
+        [[nodiscard]] bool executableInModule(const void* p);
+
+        hook::FuncHook*           g_grabHook{nullptr};
+        void*                     g_grabOriginal{nullptr};   // trampoline
+        std::atomic<bool>         g_grabSuppress{false};
+        std::atomic<std::uint64_t> g_grabSuppressedCount{0};
+
+        void detourGrab(void* self) {
+            if (g_grabSuppress.load(std::memory_order_relaxed)) {
+                g_grabSuppressedCount.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            if (g_grabOriginal) {
+                reinterpret_cast<void (*)(void*)>(g_grabOriginal)(self);
+            }
+        }
+
+        // ------------------------------------------------- raw input off/on
+        //
+        // MEASURED (2026-12-11): swallowing WM_LBUTTONDOWN in the low-level hook
+        // did NOT stop the player attacking, and swallowing WM_MOUSEWHEEL did not
+        // stop the hotbar scrolling. Both events still reached the game, and the
+        // GetRawInputData detour below was never observed to run -- i.e. the game
+        // consumes the mouse through RAW INPUT, which no message hook can filter.
+        //
+        // The reliable switch is to unregister the raw mouse device while one of
+        // our windows is open and register it again when the last one closes. The
+        // game then receives no WM_INPUT at all: no attacks, no hotbar scroll.
+        [[nodiscard]] bool setRawMouseEnabled(bool enabled) {
+            RAWINPUTDEVICE dev{};
+            dev.usUsagePage = 0x01;   // Generic Desktop
+            dev.usUsage = 0x02;       // Mouse
+            dev.dwFlags = enabled ? 0u : static_cast<USHORT>(RIDEV_REMOVE);
+            dev.hwndTarget = nullptr; // keyboard focus window, like the game does
+            if (!RegisterRawInputDevices(&dev, 1, sizeof(dev))) {
+                log::warn("input: Raw Input の{}に失敗しました ({})",
+                          enabled ? "再登録" : "解除", GetLastError());
+                return false;
+            }
+            log::info("input: マウスの Raw Input を{}しました", enabled ? "再登録" : "解除");
+            return true;
+        }
+        // The GetRawInputData detour is kept as a second line of defence (it also
+        // blanks the raw deltas while a window is open). It was NOT observed to
+        // run in the live test, so the device switch above is the one that must
+        // work; this one costs nothing when it does not fire.
+        using GetRawInputDataFn = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+        hook::FuncHook*      g_rawHook{nullptr};
+        GetRawInputDataFn    g_rawOriginal{nullptr};
+        std::atomic<std::uint64_t> g_rawSuppressedCount{0};
+        int                  g_rawLogs{0};
+
+        UINT WINAPI detourGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data,
+                                          PUINT size, UINT headerSize) {
+            const UINT got = g_rawOriginal
+                                 ? g_rawOriginal(rawInput, command, data, size, headerSize)
+                                 : 0;
+            if (data && command == RID_INPUT && got != static_cast<UINT>(-1) &&
+                gameinput::hookInputActive()) {
+                auto* raw = static_cast<RAWINPUT*>(data);
+                if (raw->header.dwType == RIM_TYPEMOUSE) {
+                    const USHORT flags = raw->data.mouse.usButtonFlags;
+                    if (flags != 0 && g_rawLogs < 5) {
+                        ++g_rawLogs;
+                        log::info("input: Raw Input のボタン {:#x} を落としました "
+                                  "(lLast={},{})", flags, raw->data.mouse.lLastX,
+                                  raw->data.mouse.lLastY);
+                    }
+                    // No attack, no camera movement: our UI owns the mouse.
+                    raw->data.mouse.usButtonFlags = 0;
+                    raw->data.mouse.lLastX = 0;
+                    raw->data.mouse.lLastY = 0;
+                    g_rawSuppressedCount.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            return got;
+        }
+
+        [[nodiscard]] bool installRawInputSuppression() {
+            if (g_rawHook) return true;
+            HMODULE user32 = GetModuleHandleW(L"user32.dll");
+            if (!user32) return false;
+            void* target = reinterpret_cast<void*>(
+                GetProcAddress(user32, "GetRawInputData"));
+            if (!target) {
+                log::warn("input: GetRawInputData が解決できません");
+                return false;
+            }
+            g_rawHook = hook::HookRegistry::get().add(
+                "user32::GetRawInputData", target,
+                reinterpret_cast<void*>(&detourGetRawInputData));
+            if (!g_rawHook) {
+                log::warn("input: Raw Input 抑制フックを作成できません");
+                return false;
+            }
+            g_rawOriginal = g_rawHook->original<GetRawInputDataFn>();
+            if (!g_rawHook->enable()) {
+                log::warn("input: Raw Input 抑制フックを有効化できません ({})",
+                          g_rawHook->lastError());
+                g_rawHook->remove();
+                g_rawHook = nullptr;
+                g_rawOriginal = nullptr;
+                return false;
+            }
+            log::info("input: Raw Input 抑制フックを設置しました "
+                      "(UI表示中はマウスボタン/移動量を落とします)");
+            return true;
+        }
+
+        [[nodiscard]] bool installGrabSuppression(void* grabFn) {
+            if (!executableInModule(grabFn)) return false;
+            if (g_grabHook) {
+                if (g_grabHook->target() == grabFn) return true;
+                g_grabHook->remove();
+                g_grabHook = nullptr;
+            }
+            g_grabHook = hook::HookRegistry::get().add(
+                "ClientInstance::grabMouse", grabFn, reinterpret_cast<void*>(&detourGrab));
+            if (!g_grabHook) {
+                log::warn("cursor: grab 抑制フックを作成できません");
+                return false;
+            }
+            g_grabHook->setMaySkipOriginal(true);
+            if (!g_grabHook->enable()) {
+                log::warn("cursor: grab 抑制フックを有効化できません ({})",
+                          g_grabHook->lastError());
+                g_grabHook->remove();
+                g_grabHook = nullptr;
+                return false;
+            }
+            const auto& mod = mem::mainModule();
+            g_grabOriginal = g_grabHook->originalAddress();
+            log::info("cursor: grab 抑制フックを設置しました (slot280={:#x})",
+                      reinterpret_cast<std::uintptr_t>(grabFn) -
+                          reinterpret_cast<std::uintptr_t>(mod.base));
+            return true;
+        }
+
+        [[nodiscard]] bool executableInModule(const void* p) {
+            return p && mem::inMainModule(p) && mem::isExecutable(p);
+        }
+
+        // Slot 13 (+0x68) is the GuiData getter. It is used as an IDENTITY CHECK,
+        // not as a feature: if the object at the ctor argument answers that call
+        // with a real (heap) GuiData, it really is the ClientInstance, so calling
+        // grab/release on it is justified rather than guessed.
+        using GuiDataGetterFn = void* (*)(void* self);
+
+        [[nodiscard]] bool validateClientInstance(void* ci) {
+            if (!ci || mem::inMainModule(ci)) return false;
+            void* vt = nullptr;
+            if (!mem::safeRead(ci, &vt, sizeof(vt)) || !vt || !mem::inMainModule(vt)) {
+                return false;
+            }
+            void* release = nullptr;
+            void* grab = nullptr;
+            void* guiDataFn = nullptr;
+            if (!mem::safeRead(static_cast<void**>(vt) + 281, &release, sizeof(release)) ||
+                !mem::safeRead(static_cast<void**>(vt) + 280, &grab, sizeof(grab)) ||
+                !mem::safeRead(static_cast<void**>(vt) + 13, &guiDataFn,
+                               sizeof(guiDataFn))) {
+                return false;
+            }
+            if (!executableInModule(release) || !executableInModule(grab) ||
+                release == grab) {
+                return false;
+            }
+            const auto& mod = mem::mainModule();
+            const auto rva = [&](const void* p) {
+                return reinterpret_cast<std::uintptr_t>(p) -
+                       reinterpret_cast<std::uintptr_t>(mod.base);
+            };
+            if (!executableInModule(guiDataFn)) {
+                log::warn("cursor: slot13(GuiData) の実体 {:p} が実行領域でないため "
+                          "ClientInstance の照合に失敗しました -> grab/release は行いません",
+                          guiDataFn);
+                return false;
+            }
+            void* guiData = reinterpret_cast<GuiDataGetterFn>(guiDataFn)(ci);
+            const bool guiOk = guiData != nullptr && !mem::inMainModule(guiData) &&
+                               mem::isReadable(guiData, 0x40);
+            log::info("cursor: 照合 ci={:p} slot13(GuiData)={:#x} -> {:p} ({}) / "
+                      "slot280(grab)={:#x} slot281(release)={:#x}",
+                      ci, rva(guiDataFn), guiData, guiOk ? "OK" : "NG", rva(grab),
+                      rva(release));
+            if (!guiOk) {
+                log::warn("cursor: slot13 の戻り値が GuiData として妥当でないため、"
+                          "この ClientInstance への grab/release は行いません");
+                return false;
+            }
+            g_ciRelease = release;
+            g_ciGrab = grab;
+            // Have the suppression ready before the first UI opens.
+            (void)installGrabSuppression(grab);
+            return true;
+        }
+
+        // Applies the cursor state for "one of our UIs is open". Called on
+        // transitions only.
+        void applyCursor(bool uiOpen) {
+            if (!g_clientInstance) return;
+            if (uiOpen) {
+                // Arm the suppression BEFORE releasing, otherwise the game grabs
+                // again in the same frame and the cursor never appears.
+                (void)installGrabSuppression(g_ciGrab);
+                g_grabSuppress.store(true, std::memory_order_relaxed);
+                // No raw mouse at all while the UI owns it: this is what stops
+                // the attack and the hotbar scroll, which no message hook could.
+                (void)setRawMouseEnabled(false);
+                if (g_ciRelease) {
+                    reinterpret_cast<void (*)(void*)>(g_ciRelease)(g_clientInstance);
+                }
+            } else {
+                g_grabSuppress.store(false, std::memory_order_relaxed);
+                // Restore the game's raw mouse BEFORE the grab, so it is fully
+                // functional the moment the window closes.
+                (void)setRawMouseEnabled(true);
+                // Our OWN grab must go through the trampoline: the detour above
+                // would otherwise drop it.
+                if (g_grabOriginal && g_grabHook && g_grabHook->target() == g_ciGrab) {
+                    reinterpret_cast<void (*)(void*)>(g_grabOriginal)(g_clientInstance);
+                } else if (g_ciGrab) {
+                    reinterpret_cast<void (*)(void*)>(g_ciGrab)(g_clientInstance);
+                }
+                const auto suppressed =
+                    g_grabSuppressedCount.exchange(0, std::memory_order_relaxed);
+                if (suppressed != 0) {
+                    log::info("cursor: ゲームの grab を {} 回抑止しました", suppressed);
+                }
+            }
+            g_cursorReleased.store(uiOpen, std::memory_order_relaxed);
+            log::info("cursor: {} を呼びました (uiOpen={})",
+                      uiOpen ? "release(slot281)" : "grab(slot280)", uiOpen);
+        }
+
+        [[nodiscard]] bool anyUiOpen() {
+            auto* gui = modules::ClickGui::instance();
+            if (gui && gui->isOpen()) return true;
+            auto* list = modules::ItemList::instance();
+            return list && list->isOpen();
+        }
+
+        // Is OUR process the foreground window? The overlay is a no-activate
+        // window, so it can never be, which is what makes this a reliable test.
+        [[nodiscard]] bool gameIsForeground() {
+            const HWND fg = GetForegroundWindow();
+            if (!fg) return false;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(fg, &pid);
+            return pid == GetCurrentProcessId();
+        }
+
+        // Key priority, highest first:
+        //   1. the ClickGui's keybind CAPTURE (so Insert can be re-assigned while
+        //      a keybind capture is listening; it is a normal key then),
+        //   2. the Items UI (search box editing, scrolling, Esc),
+        //   3. the module keybinds (Insert = ClickGui toggle by default).
+        //
+        // There is deliberately NO key that opens an old "item panel": F4 was
+        // removed. `.items` / `.item` and the ClickGui row are the only item
+        // entry points, and they open the separate Items window -- which is why
+        // Insert closing/opening the ClickGui cannot be shadowed here.
+        void drainKeyEvents() {
+            int vk = 0;
+            bool down = false;
+            while (gameinput::popKey(vk, down)) {
+                if (!down) continue;  // only act on the transition to down
+
+                bool consumed = false;
+                if (auto* gui = modules::ClickGui::instance();
+                    gui && gui->isOpen() && gui->handleKey(vk)) {
+                    consumed = true;
+                }
+                if (!consumed) {
+                    if (auto* list = modules::ItemList::instance(); list &&
+                        list->handleKey(vk)) {
+                        consumed = true;
+                    }
+                }
+                if (!consumed) modules::ModuleMgr::get().keyPressed(vk);
+            }
+        }
+
+        // Typed CHARACTERS for the item search box.
+        //
+        // The key array gives virtual keys only, so the character queue is fed by
+        // the keyboard hook (which sees the layout and Shift). Nothing is consumed
+        // unless the search box has focus, and when nothing consumes the queue its
+        // entries are simply dropped -- so a closed GUI cannot accumulate stale
+        // characters.
+        void drainCharEvents() {
+            std::uint32_t cp = 0;
+            while (gameinput::popChar(cp)) {
+                if (auto* list = modules::ItemList::instance(); list && list->enabled()) {
+                    (void)list->handleChar(cp);
+                }
+            }
+        }
+
+        // ---------------------------------------------------- detours
+        void detourSceneRender(void* self, void* screenContext, void* frameObject) {
+            ++g_frames;
+            g_inGame.store(true, std::memory_order_relaxed);
+            const bool perfOn = mc::perf::enabled();
+            const std::uint64_t perfStart = perfOn ? mc::perf::nowUs() : 0;
+
+            // Refresh the game's UI metrics FIRST: the input bridge divides the
+            // cursor pixels by the GUI scale.
+            draw::refreshMetrics();
+            // "Open" = ClickGui OR the Items window (they are separate windows and
+            // either one needs the mouse). It is read here so the input bridges can
+            // be told BEFORE this frame's input snapshot: while a window is open
+            // the mouse hook owns the left button (and swallows the click), and the
+            // game's own grab is suppressed.
+            bool uiOpen = anyUiOpen();
+
+            // MODAL: the windows belong to the GAME, so when the game loses the
+            // foreground (the player alt-tabs, clicks another app, opens the
+            // launcher, ...) they close themselves. Otherwise every input bridge
+            // would keep running -- keyboard swallowed, cursor released, game-side
+            // suppression active -- for a window nobody is looking at.
+            if (uiOpen && !gameIsForeground()) {
+                auto* gui = modules::ClickGui::instance();
+                auto* list = modules::ItemList::instance();
+                const bool guiWasOpen = gui && gui->isOpen();
+                const bool listWasOpen = list && list->isOpen();
+                if (guiWasOpen) gui->setEnabled(false);
+                if (listWasOpen) list->requestClose();
+                log::info("ui: ゲームが前面でなくなったため UI を閉じます "
+                          "(ClickGui={}, Items={})", guiWasOpen, listWasOpen);
+                uiOpen = anyUiOpen();
+            }
+
+            gameinput::useHookInput(uiOpen);
+            gameinput::pollGameSource();
+            gameinput::beginFrame();
+            draw::beginFrame();
+            g_sceneScreenContext.store(screenContext, std::memory_order_relaxed);
+
+            drainKeyEvents();
+            drainCharEvents();
+
+            // The wheel / right / left button are only needed while one of our UIs
+            // is open; the mouse hook is installed on demand from the worker thread.
+            inputhook::setMouseCapture(uiOpen);
+            // The window subclass is what actually keeps the click and the wheel
+            // away from the world (no hook and no raw-device switch managed that).
+            inputhook::setUiWindowOwned(uiOpen);
+            // GAME-SIDE suppression: attacks, the arm swing and the hotbar wheel are
+            // driven by the game's own input path, so the only reliable switch is to
+            // disable the functions themselves while our UI owns the mouse.
+            suppress::setActive(uiOpen);
+
+            // Cursor grab/release follows the UI state. Without this the game
+            // keeps the mouse captured for camera look, so a panel is unusable:
+            // "the cursor is not visible and the view turns slowly".
+            if (g_clientInstance) {
+                if (uiOpen != g_guiOpenLast.load(std::memory_order_relaxed)) {
+                    g_guiOpenLast.store(uiOpen, std::memory_order_relaxed);
+                    applyCursor(uiOpen);
+                }
+            }
+
+            auto& mgr = modules::ModuleMgr::get();
+            mgr.renderPre();
+
+            const std::uint64_t preDone = perfOn ? mc::perf::nowUs() : 0;
+            if (g_originalRender) g_originalRender(self, screenContext, frameObject);
+            const std::uint64_t renderDone = perfOn ? mc::perf::nowUs() : 0;
+
+            mgr.renderPost();
+            // No dedicated game-tick hook is pinned for this build. The scene
+            // render is a stable 60 Hz game-thread callback, so it also drives
+            // onTick; the distinction only matters for timer work, which is out
+            // of scope.
+            mgr.tick();
+
+            if (perfOn) {
+                const std::uint64_t postDone = mc::perf::nowUs();
+                // "own" = everything this client does around the game's render.
+                mc::perf::ownTime((preDone - perfStart) + (postDone - renderDone));
+                auto* gui = modules::ClickGui::instance();
+                auto* list = modules::ItemList::instance();
+                const bool guiOpen = gui && gui->isOpen();
+                const bool listOpen = list && list->isOpen();
+                mc::perf::tick(!guiOpen && !listOpen ? "none" : (guiOpen ? "clickgui" : "items"));
+            }
+
+            // `.bind` toggles are requested by the worker (the thread that polls
+            // the keyboard) but applied HERE, where module state is read.
+            hotkeys::applyPendingBinds();
+
+            g_inGame.store(false, std::memory_order_relaxed);
+        }
+
+        void detourUiContextCtor(void* self, void* clientInstance, void* screenContext,
+                                 void* currentScene) {
+            if (g_originalCtor) g_originalCtor(self, clientInstance, screenContext, currentScene);
+
+            const auto n = ++g_ctorCalls;
+            g_context.store(self, std::memory_order_relaxed);
+
+            if (n <= 2) {
+                void** vt = nullptr;
+                void* fontCandidate = nullptr;
+                std::uint8_t* ctxBytes = static_cast<std::uint8_t*>(self);
+                mem::safeRead(self, &vt, sizeof(vt));
+                mem::safeRead(ctxBytes + 0x100, &fontCandidate, sizeof(fontCandidate));
+                log::info("renderbridge: UI context ctor #{} self={:p} client={:p} screen={:p} "
+                          "vt={:p} ctx+0x100={:p} inGame={}",
+                          n, self, clientInstance, screenContext, static_cast<void*>(vt),
+                          fontCandidate, g_inGame.load());
+            }
+
+            // The context constructor is only used to observe the context; the
+            // actual drawing happens in flushText (see detourFlushText). It is
+            // also the earliest point at which a real Font* can be captured, which
+            // removes the old dependency on the game queueing text in the same
+            // frame.
+            draw::backend::observeContext(self);
+
+            // ClientInstance: the ctor argument is the authoritative one, but it
+            // is RE-CHECKED whenever it changes. A world switch destroys and
+            // rebuilds the client instance, and the old pointer would then point
+            // into freed memory -- calling grab/release on it is a crash waiting
+            // to happen. Validation is skipped while the pointer is unchanged, so
+            // this costs nothing per frame.
+            if (clientInstance && clientInstance != g_clientInstance) {
+                void* fromCtx = nullptr;
+                mem::safeRead(static_cast<std::uint8_t*>(self) + 0x08, &fromCtx,
+                              sizeof(fromCtx));
+                g_ciFromContext = fromCtx;
+                log::info("cursor: ClientInstance が変わりました ({:p} -> {:p}, "
+                          "ctx+0x08={:p} {})",
+                          g_clientInstance, clientInstance, fromCtx,
+                          clientInstance == fromCtx ? "(同一)" : "(異なる)");
+                const bool had = g_cursorReleased.load();
+                if (validateClientInstance(clientInstance)) {
+                    g_clientInstance = clientInstance;
+                    // The new instance was never released by us; forget the old
+                    // state so the next frame re-applies release if a UI is open.
+                    g_cursorReleased.store(false);
+                    g_guiOpenLast.store(false);
+                    if (had) {
+                        log::info("cursor: ワールド切替のためカーソル状態を再適用します");
+                    }
+                } else {
+                    log::warn("cursor: ClientInstance を検証できないため "
+                              "grab/release は行いません");
+                }
+            }
+            const bool ours = g_inGame.load(std::memory_order_relaxed) ||
+                              screenContext == g_sceneScreenContext.load(
+                                                   std::memory_order_relaxed);
+            if (!ours) return;
+
+            // fillmode=2: the rectangles are painted HERE, at the start of the UI
+            // pass, instead of inside flushText. This is a diagnostic path: the
+            // in-game test of 2026-12-10 showed the game dying during the first
+            // fill executed from flushText, so the two halves of the queue can be
+            // separated to find out which call is responsible.
+            const auto& flags = mc::flags::get();
+            if (flags.fill && flags.fillMode == 2) {
+                if (draw::flushFills(self)) {
+                    log::info("draw: fillmode=2 で UI パス先頭に矩形を描きました");
+                }
+            }
+        }
+
+        // Flush our commands at the START of the game's own flushText: the UI
+        // pass is fully set up and the context is alive. The game then renders
+        // its text and ours in the same batch.
+        void dumpTextQueue(void* self);
+
+        void detourFlushText(void* self, float deltaTime, std::uint64_t optional) {
+            void* screen = nullptr;
+            mem::safeRead(static_cast<std::uint8_t*>(self) + 0x10, &screen, sizeof(screen));
+            const bool ours = g_inGame.load(std::memory_order_relaxed) ||
+                              (screen != nullptr &&
+                               screen == g_sceneScreenContext.load(std::memory_order_relaxed));
+            const std::uint64_t flushStart =
+                (ours && mc::perf::enabled()) ? mc::perf::nowUs() : 0;
+            const bool flushed = ours && draw::flush(self);
+            if (flushStart != 0) mc::perf::flushTime(mc::perf::nowUs() - flushStart);
+            if (flushed) {
+                ++g_flushes;
+                const auto n = g_flushes.load();
+                if (n == 1) {
+                    log::info("renderbridge: ゲーム UI レンダラへ初回描画に成功しました "
+                              "(commands={})", draw::lastCommandCount());
+                }
+                if (n <= 3) dumpTextQueue(self);
+            }
+            if (g_originalFlushText) g_originalFlushText(self, deltaTime, optional);
+        }
+
+        void dumpTextQueue(void* self) {
+            void* begin = nullptr;
+            void* end = nullptr;
+            mem::safeRead(static_cast<std::uint8_t*>(self) + 0x80, &begin, sizeof(begin));
+            mem::safeRead(static_cast<std::uint8_t*>(self) + 0x88, &end, sizeof(end));
+            if (!begin || !end || end < begin) {
+                log::warn("flushText: text vector unreadable (begin={:p} end={:p})", begin, end);
+                return;
+            }
+            const auto bytes = static_cast<std::size_t>(
+                static_cast<std::uint8_t*>(end) - static_cast<std::uint8_t*>(begin));
+            log::info("flushText: {} bytes / {} items queued (stride 0x68)", bytes, bytes / 0x68);
+            const std::size_t n = std::min<std::size_t>(bytes / 0x68, 12);
+            for (std::size_t i = 0; i < n; ++i) {
+                std::uint8_t item[0x68]{};
+                if (!mem::safeRead(static_cast<std::uint8_t*>(begin) + i * 0x68, item,
+                                   sizeof(item))) {
+                    break;
+                }
+                float rect[4]{};
+                std::memcpy(rect, item + 0x08, sizeof(rect));
+                float rgba[4]{};
+                std::memcpy(rgba, item + 0x40, sizeof(rgba));
+                std::uint64_t font = 0, s0 = 0, s1 = 0, size = 0, cap = 0, tm = 0;
+                std::memcpy(&font, item + 0x00, 8);
+                std::memcpy(&s0, item + 0x18, 8);
+                std::memcpy(&s1, item + 0x20, 8);
+                std::memcpy(&size, item + 0x28, 8);
+                std::memcpy(&cap, item + 0x30, 8);
+                std::memcpy(&tm, item + 0x54, 8);
+                const int variant = static_cast<int>(item[0x38]);
+                std::string shown;
+                if (variant == 1) {
+                    // string_view: {data, size}. Safe-read the characters.
+                    const auto* data = reinterpret_cast<const char*>(
+                        static_cast<std::uintptr_t>(s0));
+                    const std::size_t len = static_cast<std::size_t>(s1);
+                    if (data && len <= 96 && mem::isReadable(data, len)) {
+                        shown.assign(data, len);
+                    }
+                } else {
+                    std::string inl(item + 0x18, item + 0x28);
+                    shown = inl.c_str();
+                }
+                log::info("  text[{}] font={:#x} rect=({:.1f},{:.1f},{:.1f},{:.1f}) "
+                          "variant={} data={:#x} len={} size={} color=({:.2f},{:.2f},"
+                          "{:.2f},{:.2f}) align={} tm={:#x} flags={:#x} str='{}'",
+                          i, font, rect[0], rect[1], rect[2], rect[3], variant, s0, s1,
+                          size, rgba[0], rgba[1], rgba[2], rgba[3],
+                          *reinterpret_cast<int*>(item + 0x50), tm,
+                          *reinterpret_cast<std::uint16_t*>(item + 0x60), shown);
+            }
+        }
+
+        // ---------------------------------------------------- input source
+        bool installInputSource() {
+            // The game's own .data input globals (keys / cursor / left button).
+            // No GetAsyncKeyState / GetCursorPos, no WH_*_LL hook.
+            return gameinput::initializeGameSource();
+        }
+
+    } // namespace
+
+    bool initialize() {
+        if (g_active.load()) return true;
+
+        void* renderTarget = sig::address("InGamePlayScreen::render");
+        if (!renderTarget) {
+            log::warn("renderbridge: InGamePlayScreen::render が未解決のため描画を無効化します");
+            return false;
+        }
+        void* ctorTarget = sig::address("MinecraftUIRenderContext::ctor");
+        if (!ctorTarget) {
+            log::warn("renderbridge: MinecraftUIRenderContext::ctor が未解決のため描画を無効化します");
+            return false;
+        }
+        void* flushTarget = sig::address("MinecraftUIRenderContext::flushText");
+        if (!flushTarget) {
+            log::warn("renderbridge: MinecraftUIRenderContext::flushText が未解決のため描画を無効化します");
+            return false;
+        }
+
+        if (!hook::initialize()) return false;
+
+        g_renderHook = hook::HookRegistry::get().add(
+            "InGamePlayScreen::render", renderTarget,
+            reinterpret_cast<void*>(&detourSceneRender));
+        if (!g_renderHook) return false;
+        g_originalRender = g_renderHook->original<RenderSceneFn>();
+        g_renderHook->setMaySkipOriginal(false);
+
+        g_ctorHook = hook::HookRegistry::get().add(
+            "MinecraftUIRenderContext::ctor", ctorTarget,
+            reinterpret_cast<void*>(&detourUiContextCtor));
+        if (!g_ctorHook) {
+            hook::HookRegistry::get().removeAll();
+            return false;
+        }
+        g_originalCtor = g_ctorHook->original<UiContextCtorFn>();
+
+        g_flushHook = hook::HookRegistry::get().add(
+            "MinecraftUIRenderContext::flushText", flushTarget,
+            reinterpret_cast<void*>(&detourFlushText));
+        if (!g_flushHook) {
+            hook::HookRegistry::get().removeAll();
+            return false;
+        }
+        g_originalFlushText = g_flushHook->original<FlushTextFn>();
+        g_flushHook->setMaySkipOriginal(false);
+
+        if (!g_renderHook->enable() || !g_ctorHook->enable() || !g_flushHook->enable()) {
+            hook::HookRegistry::get().removeAll();
+            return false;
+        }
+
+        installInputSource();
+        // UI表示中の Raw Input（マウスボタン/移動量）を落とす。LLフックでは
+        // 止められない経路で、これが「殴っちゃう」の原因だった。
+        (void)installRawInputSuppression();
+        // ゲーム側の攻撃/スイング/ホットバーホイールを止めるフック（設置時は無効。
+        // UI表示中だけ setActive(true) で有効になる）。
+        (void)suppress::install();
+
+        g_active.store(true);
+        log::info("renderbridge: 描画フック有効 (scene={:p} ctx.ctor={:p} flushText={:p} input={})",
+                  renderTarget, ctorTarget, flushTarget, gameinput::sourceName());
+        log::info("renderbridge: 描画フラグ {}", mc::flags::describe());
+        return true;
+    }
+
+    void shutdown() {
+        if (!g_active.exchange(false)) return;
+        // Give the mouse back before the hooks go: a released cursor that stays
+        // released makes the game unplayable. applyCursor(false) goes through the
+        // grab trampoline, so the suppression must still be installed here.
+        g_grabSuppress.store(false, std::memory_order_relaxed);
+        // Never leave the game without its mouse device, whatever happened.
+        (void)setRawMouseEnabled(true);
+        // The subclass must be gone before the module is freed: it is a callback
+        // into this DLL.
+        inputhook::setUiWindowOwned(false);
+        // Game-side suppression hooks are our code too.
+        suppress::setActive(false);
+        suppress::remove();
+        if (g_clientInstance && g_cursorReleased.load()) {
+            applyCursor(false);
+        }
+        // Remove the grab hook BEFORE anything else: it must never outlive us.
+        if (g_grabHook) {
+            g_grabHook->remove();
+            g_grabHook = nullptr;
+        }
+        if (g_rawHook) {
+            g_rawHook->remove();
+            g_rawHook = nullptr;
+            g_rawOriginal = nullptr;
+        }
+        if (g_flushHook) g_flushHook->remove();
+        if (g_renderHook) g_renderHook->remove();
+        if (g_ctorHook) g_ctorHook->remove();
+        g_renderHook = nullptr;
+        g_ctorHook = nullptr;
+        g_flushHook = nullptr;
+        g_originalRender = nullptr;
+        g_originalCtor = nullptr;
+        g_originalFlushText = nullptr;
+        g_context.store(nullptr);
+        draw::shutdown();
+        log::info("renderbridge: フック解除 (frames={} flushes={})",
+                  g_frames.load(), g_flushes.load());
+    }
+
+    bool active() { return g_active.load(); }
+    std::uint64_t frameCount() { return g_frames.load(); }
+    std::uint64_t flushCount() { return g_flushes.load(); }
+    void* currentContext() { return g_context.load(); }
+    bool inGameRenderActive() { return g_inGame.load(); }
+    bool cursorReleased() { return g_cursorReleased.load(); }
+
+    std::string status() {
+        return std::format("render={} frames={} flushes={} input={}",
+                           g_active.load() ? "on" : "off", g_frames.load(),
+                           g_flushes.load(), gameinput::sourceName());
+    }
+
+} // namespace mc::renderbridge

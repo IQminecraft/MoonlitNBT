@@ -1,0 +1,428 @@
+//
+// Moonlit NBT Client - per-build game profiles (1.26.63.01 / 1.26.70.03)
+//
+// Evidence for every value is in offline analysis notes,
+// offline analysis notes and offline analysis notes.  The 1.26.70.03 table was
+// derived by matching each pinned function of the old build into the new binary
+// (`offline analysis`, `offline analysis`) and then verifying the match
+// by reading the function body, exactly like the old values were obtained.
+//
+#include "game_profile.hpp"
+
+#include "../core/log.hpp"
+#include "../core/memory.hpp"
+
+#include <windows.h>
+
+#include <format>
+#include <string>
+
+namespace mc::game {
+    namespace {
+
+        // ---------------------------------------------------- 1.26.63.01
+        constexpr Profile k_1_26_63_01{
+            .id = "1.26.63.01",
+
+            // Tag family vtables (LIVE copy; verified by Tag::create's jump table).
+            .compoundTagVtable  = 0x14F153D80,
+            .listTagVtable      = 0x14F0AF120,
+            .stringTagVtable    = 0x14F1541C0,
+            .intTagVtable       = 0x14F153F60,
+            .byteTagVtable      = 0x14F153D20,
+            .shortTagVtable     = 0x14F154160,
+            .floatTagVtable     = 0x14F153E40,
+            .doubleTagVtable    = 0x14F153DE0,
+            .byteArrayTagVtable = 0x14F153CC0,
+            .intArrayTagVtable  = 0x14F153F00,
+            .longTagVtable      = 0x14F153EA0,
+
+            .tagSlotGetId    = 5,
+            .tagSlotGetIdAlt = 25,
+            .tagSlotWrite    = 2,
+
+            .tagCreate       = 0x14296BEF0,
+            .putTag          = 0x142964440,
+            .listAdd         = 0x14296D120,
+            .compoundCopy    = 0x142966BC0,
+            .allocatorGlobal = 0x15233E1A8,
+
+            .itemStackVtable   = 0x14F106910,
+            .itemCtor          = 0x141ACBF40,
+            .itemSetUserData   = 0x141ACC130,
+            .itemCopy          = 0x141ACE520,
+            .itemSave          = 0x141AD59E0,
+            .itemFromTag       = 0x141AD5E80,
+            .itemIdentifier    = 0x141A5EF00,
+
+            .localPlayerVtables = {0x14F0C57D0, 0x14EFF8DD0, 0, 0, 0, 0},
+            .slotGetSelectedItem = 77,
+
+            .itemWeak         = 0x08,
+            .itemUserData     = 0x10,
+            .itemBlock        = 0x18,
+            .itemAux          = 0x20,
+            .itemCount        = 0x22,
+            .itemWasPickedUp  = 0x25,
+            .itemStackSize    = 0x80,
+
+            .playerInventoryProxy = 0x5E0,
+            .proxyHasInventory    = 0xB0,
+            .proxyInventory       = 0xB8,
+            .proxySelectedSlot    = 0x10,
+
+            .compoundMapHeader = 0x08,
+            .mapHeaderRoot     = 0x08,
+            .nodeLeft          = 0x00,
+            .nodeParent        = 0x08,
+            .nodeRight         = 0x10,
+            .nodeColor         = 0x19,
+            .nodeKey           = 0x20,
+            .nodeValue         = 0x40,
+            .nodeStride        = 0x60,
+
+            .listElemType = 0x20,
+            .listFirst    = 0x08,   // live copy; the dead copy uses 0x28/0x30
+            .listEnd      = 0x10,
+
+            .tagPayload = 0x08,
+
+            .addMessage  = 0x140E8BFF0,
+            .msgCopyCtor = 0x140E990F0,
+            .msgDtor     = 0x140E8C810,
+
+            .guiScreenSize  = 0x40,
+            .guiScaledSize  = 0x50,
+            .guiScale       = 0x5C,
+            .guiMultiplier  = 0x60,
+            .guiMessages    = 0x150,
+
+            .msgSize   = 0x110,
+            .msgText   = 0x08,
+            .msgTts    = 0x50,
+            .msgAuthor = 0x70,
+            .msgFull   = 0x90,
+            .msgXuid   = 0xD8,
+            .msgOpt1    = 0x28,
+            .msgOpt1Has = 0x48,
+            .msgOpt2    = 0xB0,
+            .msgOpt2Has = 0xD0,
+
+            .chatBoxVtable = 0x14F090F40,
+            .packetBuilder = 0x140E8D040,
+            .chatSend      = 0x140E8CAC0,
+            .slotTextOut   = 4,
+            .boxString     = 0x18,
+
+            .strItemStack      = 0x14F5AB335,
+            .strClientInstance = 0x14F5E6E19,
+            .strCompoundTag    = 0x14F5B9EB8,
+
+            // The item registry was only pinned for 1.26.70.03 (the code that
+            // walks the map is different enough in this build that the pattern
+            // used to find it there does not match). The item list reports
+            // itself unavailable here rather than walking a guessed offset.
+            .tlsRegistrySlot    = 0,
+            .tlsContextRegistry = 0,
+            .defaultRegistry    = 0,
+            .itemMapHead        = 0,
+            .itemMapSize        = 0,
+            .itemNodeNext       = 0,
+            .itemNodeName       = 0,
+            .itemNodeItem       = 0,
+        };
+
+        // ---------------------------------------------------- 1.26.70.03
+        //
+        // Measured on the 1.26.70.03 instance.  Notable differences from the old
+        // build, each verified against the code that uses it:
+        //   * Tag::create's jump table now stores the vtables below (types 1..11).
+        //   * allocator global moved to 0x1538E3BF8 (the mov rcx,[rip+..] in
+        //     Tag::create).
+        //   * LocalPlayer is 0x18 bytes further into the object AND the inventory
+        //     proxy moved 0x5E0 -> 0x5F8 (measured in getSelectedItem itself).
+        //   * GuiData's message vector moved 0x150 -> 0x178 and
+        //     sizeof(GuiMessage) grew 0x110 -> 0x118 (measured in _addMessage and
+        //     GuiMessage's copy constructor).
+        constexpr Profile k_1_26_70_03{
+            .id = "1.26.70.03",
+
+            .compoundTagVtable  = 0x15044F710,
+            .listTagVtable      = 0x15036C480,
+            .stringTagVtable    = 0x150376ED0,
+            .intTagVtable       = 0x150376E70,
+            .byteTagVtable      = 0x150376DB0,
+            .shortTagVtable     = 0x15044FA30,
+            .floatTagVtable     = 0x150376E10,
+            .doubleTagVtable    = 0x15044F770,
+            .byteArrayTagVtable = 0x15044F6B0,
+            .intArrayTagVtable  = 0x15044F830,
+            .longTagVtable      = 0x15044F7D0,
+
+            .tagSlotGetId    = 5,
+            .tagSlotGetIdAlt = 25,
+            .tagSlotWrite    = 2,
+
+            .tagCreate       = 0x143C80690,
+            .putTag          = 0x143C78BF0,
+            .listAdd         = 0x143C818B0,
+            .compoundCopy    = 0x143C7B370,
+            .allocatorGlobal = 0x1538E3BF8,
+
+            .itemStackVtable = 0x1503DE200,
+            .itemCtor        = 0x14324A350,
+            .itemSetUserData = 0x14321DED0,
+            .itemCopy        = 0x14324A930,
+            .itemSave        = 0x143257F60,
+            .itemFromTag     = 0x143258420,
+            .itemIdentifier  = 0x14322EFD0,
+
+            .localPlayerVtables = {0x150381900, 0x1503A3F00, 0x1503E6280,
+                                   0x150428D40, 0x1505B9170, 0},
+            .slotGetSelectedItem = 77,
+
+            .itemWeak         = 0x08,
+            .itemUserData     = 0x10,
+            .itemBlock        = 0x18,
+            .itemAux          = 0x20,
+            .itemCount        = 0x22,
+            .itemWasPickedUp  = 0x25,
+            .itemStackSize    = 0x80,
+
+            .playerInventoryProxy = 0x5F8,
+            .proxyHasInventory    = 0xB0,
+            .proxyInventory       = 0xB8,
+            .proxySelectedSlot    = 0x10,
+
+            .compoundMapHeader = 0x08,
+            .mapHeaderRoot     = 0x08,
+            .nodeLeft          = 0x00,
+            .nodeParent        = 0x08,
+            .nodeRight         = 0x10,
+            .nodeColor         = 0x19,
+            .nodeKey           = 0x20,
+            .nodeValue         = 0x40,
+            .nodeStride        = 0x60,
+
+            .listElemType = 0x20,
+            .listFirst    = 0x08,
+            .listEnd      = 0x10,
+
+            .tagPayload = 0x08,
+
+            .addMessage  = 0x141C0C0C0,
+            .msgCopyCtor = 0x141C1B0C0,
+            .msgDtor     = 0x141C0C940,
+
+            .guiScreenSize  = 0x40,
+            .guiScaledSize  = 0x50,
+            .guiScale       = 0x5C,
+            .guiMultiplier  = 0x60,
+            .guiMessages    = 0x178,
+
+            .msgSize   = 0x118,
+            .msgText   = 0x08,
+            .msgTts    = 0x50,
+            .msgAuthor = 0x70,
+            .msgFull   = 0x90,
+            .msgXuid   = 0xD8,
+            .msgOpt1    = 0x28,
+            .msgOpt1Has = 0x48,
+            .msgOpt2    = 0xB0,
+            .msgOpt2Has = 0xD0,
+
+            .chatBoxVtable = 0,              // filled in once located live
+            .packetBuilder = 0x141C0D190,
+            .chatSend      = 0x141C0CBF0,
+            .slotTextOut   = 4,
+            .boxString     = 0x18,
+
+            .strItemStack      = 0,
+            .strClientInstance = 0,
+            .strCompoundTag    = 0,
+
+            // Item registry, measured with offline analysis and the
+            // item-map finder signature from the 1.26.70.3 analysis notes.
+            //   TLS slot dword        RVA 0x13910EE8
+            //   context +0x28F8       ItemRegistry*
+            //   .data default SharedPtr<RVA 0x139E3AD8>
+            //   map at registry+0x98 (head), +0xA0 (size)
+            //   node: _Next +0x00, name std::string +0x18, Item* (shared) +0x48
+            .tlsRegistrySlot    = 0x153910EE8,
+            .tlsContextRegistry = 0x28F8,
+            .defaultRegistry    = 0x1539E3AD8,
+            .itemMapHead        = 0x98,
+            .itemMapSize        = 0xA0,
+            .itemNodeNext       = 0x00,
+            .itemNodeName       = 0x18,
+            .itemNodeItem       = 0x48,
+        };
+
+        const Profile* g_profile = &k_1_26_70_03;
+        std::string   g_moduleVersion;
+
+        std::string readModuleVersion() {
+            const auto& m = mem::mainModule();
+            if (!m.valid()) return {};
+
+            wchar_t path[MAX_PATH]{};
+            const DWORD n = GetModuleFileNameW(
+                reinterpret_cast<HMODULE>(m.base), path, MAX_PATH);
+            if (n == 0 || n >= MAX_PATH) return {};
+
+            DWORD handle = 0;
+            const DWORD size = GetFileVersionInfoSizeW(path, &handle);
+            if (size == 0) return {};
+
+            std::string out;
+            std::vector<std::uint8_t> buf(size);
+            if (!GetFileVersionInfoW(path, 0, size, buf.data())) return out;
+
+            VS_FIXEDFILEINFO* ffi = nullptr;
+            UINT len = 0;
+            if (VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&ffi), &len) &&
+                ffi && len >= sizeof(VS_FIXEDFILEINFO)) {
+                out = std::format("{}.{}.{}.{}",
+                                  HIWORD(ffi->dwFileVersionMS),
+                                  LOWORD(ffi->dwFileVersionMS),
+                                  HIWORD(ffi->dwFileVersionLS),
+                                  LOWORD(ffi->dwFileVersionLS));
+            }
+            return out;
+        }
+
+        bool versionMatches(const std::string& version, std::string_view id) {
+            // "1.26.70.3" vs "1.26.70.03": compare the numeric components.
+            auto parts = [](std::string_view s) {
+                std::array<int, 4> out{};
+                int n = 0;
+                std::size_t i = 0;
+                while (i < s.size() && n < 4) {
+                    while (i < s.size() && (s[i] < '0' || s[i] > '9')) ++i;
+                    int v = 0;
+                    bool any = false;
+                    while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+                        v = v * 10 + (s[i] - '0');
+                        ++i;
+                        any = true;
+                    }
+                    if (!any) break;
+                    out[n++] = v;
+                }
+                return out;
+            };
+            const auto a = parts(version);
+            const auto b = parts(id);
+            // Compare major.minor.build (the last component is the patch build
+            // that the launcher shows as .01 / .03).
+            return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+        }
+
+    } // namespace
+
+    const Profile& profile() { return *g_profile; }
+
+    std::string_view moduleVersion() { return g_moduleVersion; }
+
+    bool validateProfile(const Profile& p, std::string* why) {
+        const auto& m = mem::mainModule();
+        if (!m.valid()) {
+            if (why) *why = "main module not found";
+            return false;
+        }
+
+        struct Entry { const char* name; std::uintptr_t fileVa; int expected; };
+        const Entry tagVtables[] = {
+            {"CompoundTag",  p.compoundTagVtable,  10},
+            {"ListTag",      p.listTagVtable,       9},
+            {"StringTag",    p.stringTagVtable,     8},
+            {"IntTag",       p.intTagVtable,        3},
+            {"ShortTag",     p.shortTagVtable,      2},
+            {"FloatTag",     p.floatTagVtable,      5},
+            {"DoubleTag",    p.doubleTagVtable,     6},
+            {"ByteArrayTag", p.byteArrayTagVtable,  7},
+            {"IntArrayTag",  p.intArrayTagVtable,  11},
+            {"LongTag",      p.longTagVtable,       4},
+            {"ByteTag",      p.byteTagVtable,       1},
+        };
+
+        for (const auto& e : tagVtables) {
+            if (!e.fileVa) continue;
+            void* runtime = va(e.fileVa);
+            const auto* rp = static_cast<const std::uint8_t*>(runtime);
+            if (rp < m.begin() || rp >= m.end()) {
+                if (why) *why = std::format("{} vtable ({:#x}) outside module", e.name, e.fileVa);
+                return false;
+            }
+            auto** vtbl = static_cast<void**>(runtime);
+            if (!mem::isReadable(vtbl + p.tagSlotGetId, 8)) {
+                if (why) *why = std::format("{} vtable unreadable", e.name);
+                return false;
+            }
+            void* fn = vtbl[p.tagSlotGetId];
+            if (!fn || !mem::inMainModule(fn) || !mem::isReadable(fn, 3)) {
+                if (why) *why = std::format("{} getId slot invalid", e.name);
+                return false;
+            }
+            const auto* b = static_cast<const std::uint8_t*>(fn);
+            if (b[0] != 0xB0 || b[2] != 0xC3 || b[1] != e.expected) {
+                if (why) {
+                    *why = std::format("{} getId thunk is {:02X} {:02X} {:02X} (expected {})",
+                                       e.name, b[0], b[1], b[2], e.expected);
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool selectProfile() {
+        g_moduleVersion = readModuleVersion();
+        g_profile = nullptr;
+
+        const std::array<const Profile*, 2> candidates{&k_1_26_63_01, &k_1_26_70_03};
+
+        // 1. exact version match
+        if (!g_moduleVersion.empty()) {
+            for (const Profile* p : candidates) {
+                if (versionMatches(g_moduleVersion, p->id)) {
+                    std::string why;
+                    if (validateProfile(*p, &why)) {
+                        g_profile = p;
+                        log::info("game: バージョン {} -> プロファイル {}",
+                                  g_moduleVersion, p->id);
+                        return true;
+                    }
+                    log::warn("game: バージョン {} は {} に一致しますが検証に失敗しました ({})",
+                              g_moduleVersion, p->id, why);
+                }
+            }
+        } else {
+            log::warn("game: モジュールのバージョンを読めませんでした。"
+                      "vtable 検証でプロファイルを選びます");
+        }
+
+        // 2. fallback: whichever table validates against the live module.
+        for (const Profile* p : candidates) {
+            if (!g_moduleVersion.empty() && versionMatches(g_moduleVersion, p->id)) {
+                continue;   // already rejected above
+            }
+            std::string why;
+            if (validateProfile(*p, &why)) {
+                g_profile = p;
+                log::warn("game: バージョン不明 ({} の vtable が一致) のため "
+                          "プロファイル {} を使用します",
+                          p->id, p->id);
+                return true;
+            }
+        }
+
+        // 3. nothing matched: keep a default so callers can still inspect it,
+        //    and report failure. Every caller validates addresses before use.
+        g_profile = &k_1_26_70_03;
+        log::error("game: 対応しているプロファイルがありません "
+                   "(version={})", g_moduleVersion.empty() ? "?" : g_moduleVersion);
+        return false;
+    }
+
+} // namespace mc::game

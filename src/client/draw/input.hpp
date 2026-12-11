@@ -1,0 +1,103 @@
+#pragma once
+//
+// Moonlit Client - game input bridge
+// ---------------------------------
+// The UI never calls GetAsyncKeyState / GetCursorPos. Game input is delivered
+// to this bridge by the game-internal input hook (see render_bridge.cpp and
+// offline analysis notes); the bridge only stores the latest state
+// and a queue of edge events.
+//
+// Mouse position is in GUI-scaled UI units, the same space DrawUtils uses.
+//
+#include <cstdint>
+#include <string>
+
+namespace mc::gameinput {
+
+    struct State {
+        float mouseX{0.0f};
+        float mouseY{0.0f};
+        bool  leftDown{false};
+        bool  rightDown{false};
+        bool  leftPressed{false};   // edge, this frame
+        bool  rightPressed{false};  // edge, this frame
+        float wheel{0.0f};          // accumulated this frame
+        bool  valid{false};         // true once the game reported real input
+    };
+
+    // Clears the per-frame edges/wheel. Called at the start of the scene render.
+    void beginFrame();
+
+    [[nodiscard]] const State& state();
+
+    // A click edge is offered to the UI front-to-back. The first consumer takes
+    // it; later ones (e.g. the Items window under a ClickGui window) see false.
+    [[nodiscard]] bool leftClickAvailable();
+    void consumeLeftClick();
+    [[nodiscard]] bool rightClickAvailable();
+    void consumeRightClick();
+
+    // Wheel delta is likewise consumable once per frame.
+    [[nodiscard]] float wheelAvailable();
+    void consumeWheel();
+
+    // ---- feeders. Called from the game input hook. Thread-safe.
+    void setMouse(float guiX, float guiY);
+    void setButtons(bool left, bool right);
+    // Single-button setters: the game's .data globals only carry the LEFT button,
+    // while the right button comes from the mouse hook. Using `setButtons` from
+    // both feeders would let the per-frame left-button read clear the right one.
+    void setLeftButton(bool down);
+    void setRightButton(bool down);
+    void addWheel(float delta);
+    void setValid(bool v);
+
+    // ------------------------------------------------- our-UI input source
+    //
+    // While one of our windows is open the GAME's input globals are no longer a
+    // usable source: the hook swallows the left click so the player does not
+    // punch the world through the UI, and it feeds the cursor + button here
+    // instead. Turn this on for the whole time a window is open (render bridge,
+    // once per frame). `setMousePixels` takes CLIENT pixels, exactly like the
+    // game's own cursor global.
+    void useHookInput(bool on);
+    [[nodiscard]] bool hookInputActive();
+    void setMousePixels(int clientX, int clientY);
+    // The two scale factors the conversion needs. Fed once per frame by the game
+    // input source (which reads them from the draw metrics), so this bridge does
+    // not have to link against the draw backend.
+    void setScaleFactors(float guiScale, float uiScale);
+
+    // ---- key events. Queued from the input hook and drained on the game thread.
+    void pushKey(int vk, bool down);
+    bool popKey(int& vk, bool& down);
+
+    // ---- typed characters (for the item search box). Queued like keys.
+    void pushChar(std::uint32_t codepoint);
+    bool popChar(std::uint32_t& codepoint);
+
+    // ---- diagnostics
+    [[nodiscard]] const char* sourceName();
+    void setSourceName(const char* name);
+    [[nodiscard]] std::uint64_t keyEventCount();
+    [[nodiscard]] std::uint64_t mouseEventCount();
+    // Monotonic click counters (never reset), for the CPS readout.
+    [[nodiscard]] std::uint64_t leftPressTotal();
+    [[nodiscard]] std::uint64_t rightPressTotal();
+
+    // Human-readable key name for the ClickGui ("Insert", "F6", "A", ...).
+    [[nodiscard]] std::string keyName(int vk);
+
+    // ------------------------------------------------------- game source
+    //
+    // Reads the game's OWN input globals (resolved by signature in sig.cpp):
+    //   * per-VK key state array (uint32[256], 1 = down)
+    //   * cursor position in client pixels (int16 x, int16 y)
+    //   * left mouse button (uint8)
+    // Polling them from the render detour is "the game's input path"; this is
+    // NOT GetAsyncKeyState / GetCursorPos.
+    bool initializeGameSource();
+    void pollGameSource();
+    [[nodiscard]] bool gameSourceActive();
+
+} // namespace mc::gameinput

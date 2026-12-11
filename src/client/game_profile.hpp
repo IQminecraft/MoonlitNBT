@@ -1,0 +1,191 @@
+#pragma once
+//
+// Moonlit NBT Client - per-build game profile
+//
+// Everything the client needs from Minecraft.Windows.exe that changes when the
+// game updates lives in ONE table: function/vtable file VAs plus the byte
+// offsets inside the game's structures.  Two builds are supported today:
+//
+//     1.26.63.01
+//     1.26.70.03
+//
+// At startup `game::selectProfile()` reads the module's file version and picks
+// the matching table; if the version is unknown (or a patch rewrote the
+// resource) each table is validated against the live module and the first one
+// that checks out is used.  All addresses are FILE VAs with the preferred
+// ImageBase 0x140000000, converted at runtime by `game::va()`.
+//
+// Offsets are only listed separately per build when they were MEASURED to
+// differ; each field carries the evidence in game_profile.cpp.
+//
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include <string_view>
+#include <array>
+
+namespace mc::game {
+
+    struct Profile {
+        std::string_view id;              // e.g. "1.26.70.03"
+
+        // ------------------------------------------------- NBT tag family
+        //
+        // The vtables that `Tag::create` stores, i.e. the LIVE copy of the NBT
+        // library. Verified per build by decoding Tag::create's jump table.
+        std::uintptr_t compoundTagVtable;
+        std::uintptr_t listTagVtable;
+        std::uintptr_t stringTagVtable;
+        std::uintptr_t intTagVtable;
+        std::uintptr_t byteTagVtable;
+        std::uintptr_t shortTagVtable;
+        std::uintptr_t floatTagVtable;
+        std::uintptr_t doubleTagVtable;
+        std::uintptr_t byteArrayTagVtable;
+        std::uintptr_t intArrayTagVtable;
+        std::uintptr_t longTagVtable;
+
+        // Tag::getId is slot 5 in the live library. The dead duplicate that also
+        // exists in the image resolves it at slot 25, so both are probed.
+        int tagSlotGetId;
+        int tagSlotGetIdAlt;
+        int tagSlotWrite;
+
+        // ------------------------------------------------- tag construction
+        std::uintptr_t tagCreate;        // Tag* create(void** out, char type)  type in DL
+        std::uintptr_t putTag;           // void* putTag(self, std::string* key, Tag* value) MOVE
+        std::uintptr_t listAdd;          // void  listAdd(self, std::unique_ptr<Tag>* slot)
+        std::uintptr_t compoundCopy;     // void  copy(src, void** out)
+        std::uintptr_t allocatorGlobal;  // .data global holding the game allocator object
+
+        // ------------------------------------------------------- ItemStack
+        std::uintptr_t itemStackVtable;
+        std::uintptr_t itemCtor;
+        std::uintptr_t itemSetUserData;
+        std::uintptr_t itemCopy;
+        std::uintptr_t itemSave;
+        std::uintptr_t itemFromTag;
+        std::uintptr_t itemIdentifier;
+
+        // ------------------------------------------------------ LocalPlayer
+        //
+        // Every vtable that carries getSelectedItem at slot 77. The first one is
+        // the concrete table seen on a live player in 1.26.63.01; the rest are
+        // accepted too and are filtered by the structural chain before a call.
+        std::array<std::uintptr_t, 6> localPlayerVtables;
+        int slotGetSelectedItem;
+
+        // --------------------------------------------------- struct layouts
+        // ItemStack
+        std::ptrdiff_t itemWeak;          // +0x08 WeakPtr<Item*> (Item* at +0x00, refs +0x0C)
+        std::ptrdiff_t itemUserData;      // +0x10 CompoundTag*
+        std::ptrdiff_t itemBlock;         // +0x18
+        std::ptrdiff_t itemAux;           // +0x20 short (Damage)
+        std::ptrdiff_t itemCount;         // +0x22 uint8
+        std::ptrdiff_t itemWasPickedUp;   // +0x25 uint8
+        std::size_t    itemStackSize;     // sizeof(ItemStack)
+
+        // LocalPlayer -> inventory proxy -> inventory
+        std::ptrdiff_t playerInventoryProxy;
+        std::ptrdiff_t proxyHasInventory;
+        std::ptrdiff_t proxyInventory;
+        std::ptrdiff_t proxySelectedSlot;
+
+        // CompoundTag: vtable + pointer to the std::map header
+        std::ptrdiff_t compoundMapHeader;
+        std::ptrdiff_t mapHeaderRoot;
+        // RB node (stride nodeStride)
+        std::ptrdiff_t nodeLeft;
+        std::ptrdiff_t nodeParent;
+        std::ptrdiff_t nodeRight;
+        std::ptrdiff_t nodeColor;
+        std::ptrdiff_t nodeKey;           // MSVC std::string at this offset
+        std::ptrdiff_t nodeValue;         // child Tag object is INLINE here
+        std::ptrdiff_t nodeStride;
+
+        // ListTag (live layout; the dead copy uses 0x28/0x30 and is probed too)
+        std::ptrdiff_t listElemType;
+        std::ptrdiff_t listFirst;
+        std::ptrdiff_t listEnd;
+
+        // scalar payload inside a Tag (right after the vtable)
+        std::ptrdiff_t tagPayload;
+
+        // ------------------------------------------------- chat output
+        std::uintptr_t addMessage;        // GuiData::_addMessage(gui, GuiMessage*, int flags)
+        std::uintptr_t msgCopyCtor;       // GuiMessage::GuiMessage(GuiMessage const&)
+        std::uintptr_t msgDtor;           // GuiMessage::~GuiMessage()
+
+        // GuiData
+        std::ptrdiff_t guiScreenSize;     // Vec2<float>
+        std::ptrdiff_t guiScaledSize;     // Vec2<float>
+        std::ptrdiff_t guiScale;          // float
+        std::ptrdiff_t guiMultiplier;     // float
+        std::ptrdiff_t guiMessages;       // std::vector<GuiMessage>
+
+        std::size_t msgSize;              // sizeof(GuiMessage)
+        std::ptrdiff_t msgText;           // std::string msg
+        std::ptrdiff_t msgTts;            // std::string ttsMsg
+        std::ptrdiff_t msgAuthor;         // std::string author
+        std::ptrdiff_t msgFull;           // std::string fullMsg  (what is drawn)
+        std::ptrdiff_t msgXuid;           // std::string xuid
+        std::ptrdiff_t msgOpt1;           // std::optional<std::string>
+        std::ptrdiff_t msgOpt1Has;
+        std::ptrdiff_t msgOpt2;
+        std::ptrdiff_t msgOpt2Has;
+
+        // ------------------------------------------------- chat input
+        std::uintptr_t chatBoxVtable;     // 0 = not pinned for this build
+        std::uintptr_t packetBuilder;
+        std::uintptr_t chatSend;
+        int slotTextOut;
+        std::ptrdiff_t boxString;         // std::string inside the text box object
+
+        // ------------------------------------------------- diagnostics only
+        std::uintptr_t strItemStack;
+        std::uintptr_t strClientInstance;
+        std::uintptr_t strCompoundTag;
+
+        // ------------------------------------------- item registry (item list)
+        //
+        // Needed by the item browser: the registry holds every registered item
+        // identifier, and the client enumerates it to build the list.
+        //
+        // Resolution (offline analysis notes §5):
+        //   * gs:[0x58] -> the thread's TLS slot array; the module's slot index
+        //     is the dword at `tlsRegistrySlot`. The registry lives at
+        //     `context + tlsContextRegistry` (a SharedPtr pair).
+        //   * when that is empty on our thread, `defaultRegistry` is a
+        //     SharedPtr<ItemRegistry> in .data that the game itself falls back to.
+        // Every field is 0 when the layout was not pinned for the build, and the
+        // item list is then reported as unavailable instead of guessing.
+        std::uintptr_t tlsRegistrySlot;    // file VA of the u32 TLS slot index
+        std::ptrdiff_t tlsContextRegistry; // context + this = ItemRegistry*
+        std::uintptr_t defaultRegistry;    // file VA of SharedPtr<ItemRegistry>
+        std::ptrdiff_t itemMapHead;        // registry + this = _Myhead sentinel
+        std::ptrdiff_t itemMapSize;        // registry + this = _Mysize
+        std::ptrdiff_t itemNodeNext;       // node + this = _Next
+        std::ptrdiff_t itemNodeName;       // node + this = MSVC std::string name
+        std::ptrdiff_t itemNodeItem;       // node + this = shared_ptr<Item>
+    };
+
+    // Converts a file VA to a runtime pointer (defined in game.cpp).
+    [[nodiscard]] void* va(std::uintptr_t fileVa) noexcept;
+
+    // The profile chosen for the running module. Never null.
+    [[nodiscard]] const Profile& profile();
+
+    // Detects the module version and selects a profile. Returns false when no
+    // profile validates against the live module (the client then stays inert
+    // instead of calling wrong addresses).
+    bool selectProfile();
+
+    // The raw version string read from the module's VS_VERSIONINFO, e.g.
+    // "1.26.70.3". Empty when it could not be read.
+    [[nodiscard]] std::string_view moduleVersion();
+
+    // Runs the pure-read validation for one profile (Tag vtables + getId thunk
+    // shape). Used both for the initial choice and for --version fallbacks.
+    [[nodiscard]] bool validateProfile(const Profile& p, std::string* why);
+
+} // namespace mc::game

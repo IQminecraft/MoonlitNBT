@@ -1,0 +1,57 @@
+#pragma once
+//
+// Moonlit Client - render bridge (Horion style)
+// --------------------------------------------
+// ONE render hook drives the whole client:
+//
+//   InGamePlayScreen::render(this, ScreenContext&, FrameRenderObject const&)
+//
+// Its detour does, in this exact order:
+//   1. snapshot this frame's game input / UI metrics
+//   2. dispatch key events (ClickGui capture -> Items UI -> keybinds)
+//   3. onRenderPre  to every module
+//   4. call the game's original render
+//   5. onRenderPost to every module  (HUD, ClickGui, Items window)
+//
+// The UI render context is a stack object created INSIDE UIScene::render, so it
+// never reaches this hook. A second, small hook on the context's constructor
+// captures it while it is alive; DrawUtils flushes the queued commands there.
+// That is the only reason the constructor is hooked, and it draws nothing on
+// its own.
+//
+#include <cstdint>
+#include <string>
+
+namespace mc::renderbridge {
+
+    // Resolves the signatures, installs and enables the hooks. Requires
+    // sig::initialize() to have run. Returns false when the render hook could
+    // not be installed (the UI then stays disabled; the rest of the client is
+    // unaffected).
+    bool initialize();
+
+    // Removes every hook. MUST run before the DLL is unloaded.
+    void shutdown();
+
+    [[nodiscard]] bool active();
+
+    // Frames rendered since injection / flushes performed. Diagnostics for the
+    // on-screen report and the log.
+    [[nodiscard]] std::uint64_t frameCount();
+    [[nodiscard]] std::uint64_t flushCount();
+
+    // Last context captured by the constructor hook, or nullptr.
+    [[nodiscard]] void* currentContext();
+
+    [[nodiscard]] std::string status();
+
+    // The game scene render is currently on the stack (true inside the detour).
+    [[nodiscard]] bool inGameRenderActive();
+
+    // True while the game's mouse is RELEASED for one of our UIs (the OS cursor
+    // is visible and usable). The self-drawn crosshair is a fallback for the
+    // case where the release did not happen: drawing it next to a visible OS
+    // cursor shows two cursors.
+    [[nodiscard]] bool cursorReleased();
+
+} // namespace mc::renderbridge

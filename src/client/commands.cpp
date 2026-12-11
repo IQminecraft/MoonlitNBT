@@ -1,0 +1,565 @@
+//
+// Moonlit NBT Client - the `.nbt` / `.eject` command layer (see commands.hpp)
+//
+#include "commands.hpp"
+
+#include "../core/log.hpp"
+#include "binds.hpp"
+#include "clipboard.hpp"
+#include "creative_label.hpp"
+#include "diagout.hpp"
+#include "eject.hpp"
+#include "gamechat.hpp"
+#include "game.hpp"
+#include "hotkeys.hpp"
+#include "item_finder.hpp"
+#include "itemreg.hpp"
+
+#include "overlay.hpp"
+#include "player.hpp"
+#include "transfer.hpp"
+#include "uilink.hpp"
+
+#include <windows.h>
+
+#include <cctype>
+#include <format>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace mc::commands {
+    namespace {
+
+        std::mutex               g_queueMutex;
+        std::vector<std::string> g_queue;
+
+        // Installed by the client (see commands.hpp): the parser itself must not
+        // link the module system, because the tests link this file without it.
+        std::function<bool(const std::string&)> g_moduleChecker;
+
+        // Trim ASCII whitespace from both ends.
+        std::string trim(std::string s) {
+            const auto notSpace = [](unsigned char c) { return c != ' ' && c != '\t' && c != '\r' && c != '\n'; };
+            while (!s.empty() && !notSpace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+            while (!s.empty() && !notSpace(static_cast<unsigned char>(s.back()))) s.pop_back();
+            return s;
+        }
+
+        std::string lower(std::string s) {
+            for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return s;
+        }
+
+        // --------------------------------------------------------------- item
+        // Shared precondition for save/load/snbt: the player must be holding a
+        // REAL inventory stack.
+        //
+        // Two distinct mistakes are caught, and both used to be silent: a pointer
+        // that is not an ItemStack at all (this crashed the game once), and the
+        // game's STATIC empty stack, which an empty hand returns and which must
+        // never be written to.
+        void* requireHeldItem(const char* what) {
+            void* item = player::selectedItem();
+            if (!item) {
+                sayFail(std::format("{}: 手持ちアイテムを取得できません "
+                                    "(ワールドに入っていますか?)", what));
+                return nullptr;
+            }
+            if (!player::isHeapItemStack(item)) {
+                sayFail(std::format("{}: 手にアイテムを持っていません", what));
+                return nullptr;
+            }
+            log::info("[cmd] {}: selectedItem={:p}", what, item);
+            return item;
+        }
+
+        // Splits "a b c" into {"a","b","c"}.
+        std::vector<std::string> words(const std::string& s) {
+            std::vector<std::string> out;
+            std::string cur;
+            for (char c : s) {
+                if (c == ' ' || c == '\t') {
+                    if (!cur.empty()) { out.push_back(cur); cur.clear(); }
+                } else {
+                    cur.push_back(c);
+                }
+            }
+            if (!cur.empty()) out.push_back(cur);
+            return out;
+        }
+
+    } // namespace
+
+    // ------------------------------------------------------------------ output
+    //
+    // The CHAT is the primary channel (the objective). The overlay stays as the
+    // fallback so the player is never left without an answer -- reporting a
+    // failure as "no output at all" is the one outcome that must not happen.
+    void say(const std::string& msg) {
+        log::info("[cmd] {}", msg);
+        diagout::write(msg);
+        if (!chat::post(msg)) ui::toast(msg);
+    }
+
+    void sayOk(const std::string& msg) {
+        log::info("[cmd] {}", msg);
+        diagout::write(msg);
+        if (!chat::post("§a[Moonlit] " + msg)) ui::ok(msg);
+    }
+
+    void sayFail(const std::string& msg) {
+        log::error("[cmd] {}", msg);
+        diagout::write(msg);
+        if (!chat::post("§c[Moonlit] " + msg)) ui::fail(msg);
+    }
+
+    // ---------------------------------------------------------------- prefixes
+    //
+    // Builds a canonical form of a chat line: trimmed, lower-cased, and with a
+    // leading chat-opener artifact removed.
+    //
+    // THE ARTIFACT: the game's chat opens on 'T', and the opener keystroke can
+    // land INSIDE the text box when the box and the keystroke race (the test
+    // harness drives both with synthetic input, but a fast typist hits the same
+    // race). The result is a line like `t.nbt help`, which is not our prefix and
+    // WOULD be forwarded to the server -- exactly what must never happen.
+    //
+    // Stripping leading 't' or '/' before the prefix check is therefore a
+    // SAFETY measure, not a convenience. It can only ever move a line INTO the
+    // intercepted set, never out of it, so it cannot leak a command. A player who
+    // genuinely wants to send the literal text `t.nbt help` to the server is
+    // unaffected in practice because the client owns the `.nbt` namespace.
+    // The chat prefixes this client owns. Everything here is intercepted and
+    // never reaches the server, so the list must stay in one place: the same
+    // predicate is used by `canonical`, `isClientCommand` and the packet hook.
+    //
+    // WORD BOUNDARY. A prefix matches only when the character after it is a
+    // separator (or the line ends there). Without that, `.giveaway` was owned by
+    // `.give`, swallowed, and then silently dropped because `executeNow` matches
+    // the whole word. Unknown `.` commands are deliberately NOT owned: they are
+    // ordinary chat and are allowed through (fail-open), while every KNOWN
+    // prefix is fail-closed (never forwarded, even if execution fails).
+    bool ownsPrefix(const std::string& t) {
+        // Longer prefixes first, so `.itemlist` is not shadowed by `.item`.
+        for (const char* prefix : {".itemlist", ".items", ".item", ".nbt", ".give",
+                                   ".bind", ".help", ".eject"}) {
+            const std::string_view p{prefix};
+            if (t.rfind(p, 0) != 0) continue;
+            if (t.size() == p.size()) return true;
+            const char next = t[p.size()];
+            if (next == ' ' || next == '\t' || next == '\r' || next == '\n') return true;
+        }
+        return false;
+    }
+
+    std::string canonical(const std::string& line) {
+        std::string t = lower(trim(line));
+        // Skip a leading chat-opener artifact: at most ONE 't' (which opens the
+        // chat box) and at most ONE '/' (which starts a slash command), in either
+        // order. That is exactly what the race can produce.
+        //
+        // The bound matters: 'tt.nbt' is a plausible thing for a player to type
+        // and must survive, while 't/.nbt' is a clear artifact and must not be
+        // forwarded. Allowing an arbitrary run of opener characters would wrongly
+        // capture the former.
+        std::size_t i = 0;
+        bool sawT = false, sawSlash = false;
+        while (i < t.size() && i < 2) {
+            if (t[i] == 't' && !sawT) { sawT = true; ++i; continue; }
+            if (t[i] == '/' && !sawSlash) { sawSlash = true; ++i; continue; }
+            break;
+        }
+        if (i > 0) {
+            const std::string rest = t.substr(i);
+            if (ownsPrefix(rest)) return rest;
+        }
+        return t;
+    }
+
+    bool isClientCommand(const std::string& line) {
+        return ownsPrefix(canonical(line));
+    }
+
+    void setModuleChecker(std::function<bool(const std::string&)> checker) {
+        g_moduleChecker = std::move(checker);
+    }
+
+    void actionHelp() {
+        // One line per command: a single multi-line message is rendered as one
+        // log entry, which would be unreadable in the chat.
+        for (const auto& line : {std::string("§b[Moonlit] §fコマンド一覧"),
+                                 std::string("§7.help§f          この一覧"),
+                                 std::string("§7.nbt save§f     手持ちの NBT をチャットへ + コピー"),
+                                 std::string("§7.nbt load§f     クリップボードの SNBT を手持ちへ適用"),
+                                 std::string("§7.items [検索]§f アイテム一覧 (.item も同じ / もう一度で閉じる)"),
+                                 std::string("§7.give <item>§f  空きスロットへアイテムを出す"),
+                                 std::string("§7.bind <mod> <key>§f モジュールをキーに割り当て (例: .bind clickgui insert / none で解除)"),
+                                 std::string("§7.eject§f        クライアントを外す")}) {
+            say(line);
+        }
+    }
+
+    // ----------------------------------------------------------------- actions
+    bool actionSave() {
+        void* item = requireHeldItem(".nbt save");
+        if (!item) return false;
+
+        if (!transfer::saveLive(item)) {
+            const auto& s = transfer::saved();
+            sayFail(".nbt save 失敗: " +
+                    (s.note.empty() ? std::string("原因不明") : s.note));
+            return false;
+        }
+        const auto& s = transfer::saved();
+
+        // Horion's `.nbt save` puts the SNBT on the CLIPBOARD; keep that contract
+        // so the text can be pasted anywhere.
+        const bool copied = clipboard::setText(s.snbt);
+
+        sayOk(std::format(".nbt save OK (項目数 {} / {} バイト){}", s.entries,
+                          s.snbt.size(),
+                          copied ? " / クリップボードへコピー"
+                                 : " / クリップボードは使用中"));
+
+        // The NBT itself goes to the chat in slices: a chat line has a practical
+        // length limit, and a chest's NBT can be several KB.
+        if (s.snbt.empty()) {
+            say("§7(このアイテムは NBT を持っていません)");
+        } else {
+            constexpr std::size_t kSlice = 220;
+            for (std::size_t i = 0; i < s.snbt.size(); i += kSlice) {
+                say("§7" + s.snbt.substr(i, kSlice));
+            }
+        }
+        return true;
+    }
+
+    bool actionLoad() {
+        if (!transfer::saved().have) {
+            sayFail(".nbt load: 先に .nbt save で保存してください");
+            return false;
+        }
+        // Write to the item the PLAYER holds. Writing to a hook-captured stack
+        // silently did nothing: the game refills those from the inventory.
+        void* item = requireHeldItem(".nbt load");
+        if (!item) return false;
+
+        // `setCount64=false`: the count comes from the save, because load replaces
+        // the WHOLE stack rather than just the `tag` compound.
+        if (!transfer::loadLive(item, /*setCount64=*/false)) {
+            sayFail(".nbt load 失敗: 適用できませんでした (ログ参照)");
+            return false;
+        }
+        sayOk(".nbt load OK (アイテムを丸ごと置き換え)");
+        return true;
+    }
+
+    bool actionLoadSnbt() {
+        const std::string snbt = clipboard::getText();
+        if (snbt.empty()) {
+            sayFail(".nbt snbt: クリップボードが空です");
+            return false;
+        }
+        void* item = requireHeldItem(".nbt snbt");
+        if (!item) return false;
+
+        std::string note;
+        if (!transfer::loadFromSnbt(item, snbt, &note)) {
+            sayFail(".nbt snbt 失敗: " + note);
+            return false;
+        }
+        sayOk(".nbt snbt OK: " + note);
+        return true;
+    }
+
+    bool actionDump() {
+        const auto s = transfer::saved();
+        if (!s.have) {
+            sayFail(".nbt dump: 保存された NBT はありません (.nbt save)");
+            return false;
+        }
+        const bool copied = clipboard::setText(s.snbt);
+        sayOk(std::format(".nbt dump OK: entries={} count={} / クリップボード {}",
+                          s.entries, s.sourceCount, copied ? "OK" : "使用中"));
+        // Write it in slices so a very large tag stays readable in the file.
+        constexpr std::size_t kSlice = 900;
+        for (std::size_t i = 0; i < s.snbt.size(); i += kSlice) {
+            diagout::write(s.snbt.substr(i, kSlice));
+        }
+        return true;
+    }
+
+    bool actionToggleCapture() {
+        if (item::capturing()) {
+            const int hits = item::capturedHits();
+            item::stopCapture();
+            sayOk(std::format(".nbt capture OFF (捕捉 {} 件)", hits));
+            return true;
+        }
+        if (!item::startCapture(1000000)) {
+            sayFail(".nbt capture: フック設置に失敗しました (ログ参照)");
+            return false;
+        }
+        sayOk(".nbt capture ON - アイテムを持ち替えてください");
+        return true;
+    }
+
+    bool actionEject() {
+        // Tell the player BEFORE the code that draws the chat disappears.
+        say("§e[Moonlit] クライアントを外します (再注入可能になります)");
+        Sleep(300);
+        mc::client::handleEjectHotkey();
+        return true;
+    }
+
+    bool actionItems(const std::string& filter) {
+        // The item browser is its own window now (not a panel inside the
+        // ClickGui). `uilink::openItemList` is the callback the module layer
+        // installs, so the command layer stays free of UI/render dependencies.
+        //
+        // The opener TOGGLES: `.items` with the window already open closes it,
+        // which is one of the three close paths the brief requires.
+        if (!itemreg::available()) {
+            sayFail(std::format("アイテム一覧はこのビルド ({}) では使えません", game::P().id));
+            return false;
+        }
+        if (!uilink::openItemList(filter)) {
+            sayFail("アイテム一覧を開けません (UI が初期化されていません)");
+            return false;
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------- variant give
+    //
+    // The item browser hands over the EXACT variant (id + aux + tag). The chat
+    // line cannot carry that, so it is queued as data and executed on the worker
+    // thread by `drain()` -- the render thread never enters the give path.
+    namespace {
+        struct GiveJob {
+            std::string id;
+            std::string tagSnbt;
+            int         aux{0};
+            int         count{1};
+        };
+
+        std::mutex            g_giveMutex;
+        std::vector<GiveJob>  g_giveQueue;
+
+        std::string giveVariantNow(const GiveJob& job) {
+            // WHERE the item goes: an EMPTY inventory slot, the way the game's own
+            // /give behaves. The old implementation rewrote the HELD stack through
+            // the NBT load path, which replaced whatever the player was holding and
+            // made the panel hitch on every click.
+            void* target = nullptr;
+            std::string where;
+            const int slot = player::findEmptyInventorySlot();
+            if (slot >= 0) {
+                target = player::inventoryItem(slot);
+                if (target && !player::isHeapItemStack(target)) target = nullptr;
+                if (target) where = std::format("空きスロット {}", slot);
+            }
+            if (!target) {
+                // No free slot: fall back to the held stack (old behaviour), so the
+                // feature still works with a full inventory.
+                target = player::selectedItem();
+                if (target && player::isHeapItemStack(target)) {
+                    where = "手持ち";
+                } else {
+                    target = nullptr;
+                }
+            }
+            if (!target) {
+                return "空きスロットも手持ちも無いため付与できません "
+                       "(インベントリを空けるかアイテムを持ってください)";
+            }
+            const std::string snbt =
+                mc::creative_ui::makeGiveSnbt(job.id, job.count, job.aux, job.tagSnbt);
+            std::string note;
+            if (!transfer::loadFromSnbt(target, snbt, &note)) {
+                return std::format("{} の付与に失敗: {}", job.id, note);
+            }
+            const std::string variant =
+                (job.aux != 0 || !job.tagSnbt.empty())
+                    ? std::format(" (aux={}{})", job.aux,
+                                  job.tagSnbt.empty() ? "" : ", tag付き")
+                    : std::string{};
+            log::info("[cmd] give: {} x{} -> {}", job.id, job.count, where);
+            return std::format("§a{} x{}{} を{}{}", job.id, job.count, variant, where,
+                               note.empty() ? std::string{} : std::format(" ({})", note));
+        }
+    } // namespace
+
+    std::string giveItem(const std::string& itemName, int count) {
+        if (itemName.empty()) return "アイテム名がありません";
+        if (count < 1) count = 1;
+        if (count > 64) count = 64;
+
+        // Accept both "diamond_sword" and "minecraft:diamond_sword".
+        std::string id = lower(itemName);
+        if (id.find(':') == std::string::npos) id = "minecraft:" + id;
+
+        GiveJob job;
+        job.id = std::move(id);
+        job.count = count;
+        return giveVariantNow(job);
+    }
+
+    void enqueueGive(std::string id, int aux, std::string tagSnbt, int count) {
+        if (id.empty()) return;
+        if (count < 1) count = 1;
+        if (count > 64) count = 64;
+        GiveJob job;
+        job.id = std::move(id);
+        job.tagSnbt = std::move(tagSnbt);
+        job.aux = aux;
+        job.count = count;
+        std::scoped_lock lock(g_giveMutex);
+        if (g_giveQueue.size() >= 16) {
+            log::warn("[cmd] give キューが満杯のため破棄: {}", job.id);
+            return;
+        }
+        g_giveQueue.push_back(std::move(job));
+    }
+
+    // ---------------------------------------------------------------- dispatch
+    bool executeNow(const std::string& line) {
+        const std::string t = canonical(line);
+        const auto parts = words(t);
+        if (parts.empty()) return false;
+
+        // `.eject` takes no subcommand.
+        if (parts[0] == ".eject") return actionEject();
+
+        // `.items [filter]` / `.item [filter]` / `.itemlist [filter]` open the
+        // same ClickGui panel (all three are aliases; `.item` was missing from
+        // ownsPrefix before, which is why it silently went to the server).
+        //
+        // The line is CLAIMED even when opening fails: `executeNow`'s return value
+        // means "this line is ours" (so the caller must not forward it), not "the
+        // action succeeded". The failure is reported through `sayFail`.
+        if (parts[0] == ".items" || parts[0] == ".item" || parts[0] == ".itemlist") {
+            std::string filter;
+            for (std::size_t i = 1; i < parts.size(); ++i) {
+                if (!filter.empty()) filter.push_back(' ');
+                filter += parts[i];
+            }
+            (void)actionItems(filter);
+            return true;
+        }
+
+        // `.give <item> [count]`
+        if (parts[0] == ".give") {
+            if (parts.size() < 2) {
+                sayFail(".give: アイテム名を指定してください (.give diamond_sword 1)");
+                return true;
+            }
+            int count = 1;
+            if (parts.size() >= 3) {
+                try { count = std::stoi(parts[2]); } catch (...) { count = 1; }
+            }
+            say(giveItem(parts[1], count));
+            return true;
+        }
+
+        // `.bind <module> <key>` / `.bind <module> none`
+        if (parts[0] == ".bind") {
+            if (parts.size() < 3) {
+                sayFail(std::format(".bind: .bind <module> <key> の形で指定してください "
+                                    "(例: .bind clickgui insert) 現在: {}",
+                                    binds::list()));
+                return true;
+            }
+            if (g_moduleChecker && !g_moduleChecker(parts[1])) {
+                sayFail(std::format(".bind: そのモジュールはありません: {}", parts[1]));
+                return true;
+            }
+            const int vk = binds::parseKeyName(parts[2]);
+            if (vk < 0) {
+                sayFail(std::format(".bind: キー名が分かりません: '{}' "
+                                    "(例: insert / f4 / tab / k / none)",
+                                    parts[2]));
+                return true;
+            }
+            binds::set(parts[1], vk);
+            if (vk == 0) {
+                say(std::format("§a{} のバインドを解除しました", parts[1]));
+            } else {
+                say(std::format("§a{} をキー {} に割り当てました (現在: {})", parts[1],
+                                parts[2], binds::list()));
+            }
+            return true;
+        }
+
+        // `.help` - the one-line-per-command list (also `.nbt` with no argument).
+        if (parts[0] == ".help") {
+            actionHelp();
+            return true;
+        }
+
+        if (parts[0] != ".nbt") return false;
+
+        // TWO subcommands only (2026-12-11 request):
+        //   .nbt save  the held item's NBT -> chat + clipboard (unchanged)
+        //   .nbt load  the CLIPBOARD's SNBT -> the held item (the old `.nbt snbt`,
+        //              i.e. the Horion `.nbt` file format; it replaces the stack)
+        // The old `snbt` / `dump` / `capture` / `help` subcommands are gone. The
+        // hotkeys F6-F9 still drive the same actions directly, so nothing is lost.
+        const std::string sub = parts.size() >= 2 ? parts[1] : "";
+        if (sub == "save") { actionSave(); return true; }
+        if (sub == "load") { actionLoadSnbt(); return true; }
+
+        sayFail(".nbt: 使い方は .nbt save / .nbt load です");
+        return true;
+    }
+
+    void enqueue(std::string line) {
+        std::scoped_lock lock(g_queueMutex);
+        // Bound the queue: the hook runs on the game thread, and an unbounded
+        // vector there is a memory-growth path we do not control.
+        if (g_queue.size() >= 16) {
+            log::warn("[cmd] キューが満杯のため破棄: {}", line);
+            return;
+        }
+        g_queue.push_back(std::move(line));
+    }
+
+    int drain() {
+        // Give jobs first: the UI expects the clicked variant to arrive promptly.
+        std::vector<GiveJob> gives;
+        {
+            std::scoped_lock lock(g_giveMutex);
+            if (!g_giveQueue.empty()) gives.swap(g_giveQueue);
+        }
+        int n = 0;
+        for (const auto& job : gives) {
+            try {
+                say(giveVariantNow(job));
+                ++n;
+            } catch (const std::exception& e) {
+                log::error("[cmd] give 中に例外: {} ({})", e.what(), job.id);
+            } catch (...) {
+                log::error("[cmd] give 中に不明な例外: {}", job.id);
+            }
+        }
+
+        std::vector<std::string> take;
+        {
+            std::scoped_lock lock(g_queueMutex);
+            if (g_queue.empty()) return n;
+            take.swap(g_queue);
+        }
+        for (const auto& line : take) {
+            try {
+                if (executeNow(line)) ++n;
+            } catch (const std::exception& e) {
+                log::error("[cmd] 実行中に例外: {} ({})", e.what(), line);
+            } catch (...) {
+                log::error("[cmd] 実行中に不明な例外: {}", line);
+            }
+        }
+        return n;
+    }
+
+} // namespace mc::commands
