@@ -43,3 +43,6 @@ commit_msg.txt
 
 # Commit-message scratch
 msg.txt
+
+# Local documentation (not published)
+docs/
