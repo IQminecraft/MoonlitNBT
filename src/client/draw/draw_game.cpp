@@ -242,6 +242,17 @@ namespace mc::draw::backend {
         [[nodiscard]] bool resolveItemIcons() {
             if (g_itemSigResolved) return g_itemSigOk;
             g_itemSigResolved = true;
+            if (game::P().id == "1.26.34.00") {
+                // Education's drawItemWrapper reaches the Item vtable through
+                // an ItemStack WeakPtr; the current ItemStack ctor / wrapper
+                // ABI combination crashes at 0x9c50f31 when the list draws an
+                // icon. Keep the list usable (names, search, give) and skip
+                // icons until that path is pinned for Education.
+                log::warn("draw: Education ではアイコン描画を無効化します "
+                          "(drawItemWrapper の ABI 未確定)");
+                g_itemSigOk = false;
+                return false;
+            }
             void* drawRaw = sig::address("drawItemWrapper");
             void* ctorRaw = sig::address("itemStackCtorItem");
             g_drawItem = reinterpret_cast<DrawItemFn>(drawRaw);

@@ -396,6 +396,23 @@ namespace mc::renderbridge {
         void detourSceneRender(void* self, void* screenContext, void* frameObject) {
             ++g_frames;
             g_inGame.store(true, std::memory_order_relaxed);
+            if (game::P().id == "1.26.34.00") {
+                static std::uint64_t s_lastMs = 0;
+                static std::uint64_t s_lastFrames = 0;
+                const std::uint64_t nowMs = GetTickCount64();
+                if (s_lastMs && nowMs - s_lastMs >= 5000) {
+                    const auto frames = g_frames.load(std::memory_order_relaxed);
+                    log::info("edu: render {:.1f} fps (frames +{} / {} ms)",
+                              static_cast<double>(frames - s_lastFrames) * 1000.0 /
+                                  static_cast<double>(nowMs - s_lastMs),
+                              frames - s_lastFrames, nowMs - s_lastMs);
+                    s_lastMs = nowMs;
+                    s_lastFrames = frames;
+                } else if (!s_lastMs) {
+                    s_lastMs = nowMs;
+                    s_lastFrames = g_frames.load(std::memory_order_relaxed);
+                }
+            }
             const bool perfOn = mc::perf::enabled();
             const std::uint64_t perfStart = perfOn ? mc::perf::nowUs() : 0;
 
