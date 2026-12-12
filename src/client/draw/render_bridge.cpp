@@ -596,15 +596,7 @@ namespace mc::renderbridge {
         void detourFlushText(void* self, float deltaTime, std::uint64_t optional) {
             void* screen = nullptr;
             mem::safeRead(static_cast<std::uint8_t*>(self) + 0x10, &screen, sizeof(screen));
-            if (game::P().id == "1.26.34.00") {
-                static void* s_loggedCi = nullptr;
-                void* ci = nullptr;
-                if (mem::safeRead(static_cast<std::uint8_t*>(self) + 0x08, &ci,
-                                  sizeof(ci)) && ci && ci != s_loggedCi) {
-                    s_loggedCi = ci;
-                    log::info("edu: flushText ctx+0x08 ClientInstance={:p}", ci);
-                }
-            }
+
             const bool ours = g_inGame.load(std::memory_order_relaxed) ||
                               (screen != nullptr &&
                                screen == g_sceneScreenContext.load(std::memory_order_relaxed));

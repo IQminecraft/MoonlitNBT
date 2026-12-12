@@ -60,6 +60,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <new>
@@ -537,8 +538,30 @@ namespace mc::draw::backend {
 
         void refreshMetrics() {
             void* gui = chat::guiDataAddress();
-            if (!gui || !readable(gui, 0x200)) return;
-            const auto& p = game::P();
+            const auto& active = game::P();
+            if (!gui || !readable(gui, 0x200)) {
+                // Education's GuiData is not pinned. Derive the game's UI size
+                // from the client area and the same auto-scale rule the game
+                // uses (min 320x240, capped at 4). Without this the draw layer
+                // uses uiScale=1 and the mouse hook divides pixels by 1, so the
+                // ClickGui is 4x too large and every click misses its row.
+                if (active.id == "1.26.34.00") {
+                    HWND fg = GetForegroundWindow();
+                    RECT rc{};
+                    if (fg && GetClientRect(fg, &rc) && rc.right > 1 && rc.bottom > 1) {
+                        const float w = static_cast<float>(rc.right);
+                        const float h = static_cast<float>(rc.bottom);
+                        int scale = static_cast<int>(std::floor(
+                            std::min(w / 320.0f, h / 240.0f)));
+                        scale = std::clamp(scale, 1, 4);
+                        draw::setMetrics(w / static_cast<float>(scale),
+                                         h / static_cast<float>(scale),
+                                         static_cast<float>(scale));
+                    }
+                }
+                return;
+            }
+            const auto& p = active;
             float sw = 0.0f, sh = 0.0f, sx = 0.0f, sy = 0.0f, scale = 1.0f;
             const auto* b = static_cast<const std::uint8_t*>(gui);
             mem::safeRead(b + p.guiScreenSize, &sw, sizeof(sw));
