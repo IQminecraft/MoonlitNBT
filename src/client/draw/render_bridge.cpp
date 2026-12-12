@@ -282,6 +282,7 @@ namespace mc::renderbridge {
         // transitions only.
         void applyCursor(bool uiOpen) {
             if (!g_clientInstance) return;
+            const bool education = game::P().id == "1.26.34.00";
             if (uiOpen) {
                 // Arm the suppression BEFORE releasing, otherwise the game grabs
                 // again in the same frame and the cursor never appears.
@@ -292,6 +293,14 @@ namespace mc::renderbridge {
                 (void)setRawMouseEnabled(false);
                 if (g_ciRelease) {
                     reinterpret_cast<void (*)(void*)>(g_ciRelease)(g_clientInstance);
+                } else if (education) {
+                    // Education's CI grab/release slots are not pinned. Its
+                    // platform object uses ShowCursor/ClipCursor through a
+                    // sub-vtable; fall back to the Win32 calls the game makes
+                    // itself so the ClickGui cursor can appear.
+                    ShowCursor(TRUE);
+                    ClipCursor(nullptr);
+                    ReleaseCapture();
                 }
             } else {
                 g_grabSuppress.store(false, std::memory_order_relaxed);
@@ -313,7 +322,10 @@ namespace mc::renderbridge {
             }
             g_cursorReleased.store(uiOpen, std::memory_order_relaxed);
             log::info("cursor: {} を呼びました (uiOpen={})",
-                      uiOpen ? "release(slot281)" : "grab(slot280)", uiOpen);
+                      uiOpen ? (education ? "release(Win32 fallback)"
+                                          : "release(slot281)")
+                             : (education ? "grab(Win32 fallback)" : "grab(slot280)"),
+                      uiOpen);
         }
 
         [[nodiscard]] bool anyUiOpen() {
@@ -511,8 +523,9 @@ namespace mc::renderbridge {
             const bool cursorContext = g_inGame.load(std::memory_order_relaxed) ||
                                        screenContext == g_sceneScreenContext.load(
                                                             std::memory_order_relaxed);
+            const bool educationCursor = game::P().id == "1.26.34.00";
             if (clientInstance && clientInstance != g_clientInstance && cursorContext &&
-                game::P().ciSlotGuiData > 0) {
+                (game::P().ciSlotGuiData > 0 || educationCursor)) {
                 // GuiData is created lazily: calling slot 13 at the title screen
                 // returns null on 1.27.0.22 (and the old code retried + logged
                 // every frame). Wait until a world is actually loaded, and rate
@@ -534,7 +547,15 @@ namespace mc::renderbridge {
                               g_clientInstance, clientInstance, fromCtx,
                               clientInstance == fromCtx ? "(同一)" : "(異なる)");
                     const bool had = g_cursorReleased.load();
-                    if (validateClientInstance(clientInstance)) {
+                    if (educationCursor) {
+                        // No pinned CI slots on Education; keep the instance so
+                        // applyCursor() can use the ShowCursor/ClipCursor fallback.
+                        g_clientInstance = clientInstance;
+                        g_cursorReleased.store(false);
+                        g_guiOpenLast.store(false);
+                        log::info("cursor: Education は Win32 fallback を使用します "
+                                  "(ShowCursor/ClipCursor)");
+                    } else if (validateClientInstance(clientInstance)) {
                         g_clientInstance = clientInstance;
                         // The new instance was never released by us; forget the old
                         // state so the next frame re-applies release if a UI is open.
@@ -575,6 +596,15 @@ namespace mc::renderbridge {
         void detourFlushText(void* self, float deltaTime, std::uint64_t optional) {
             void* screen = nullptr;
             mem::safeRead(static_cast<std::uint8_t*>(self) + 0x10, &screen, sizeof(screen));
+            if (game::P().id == "1.26.34.00") {
+                static void* s_loggedCi = nullptr;
+                void* ci = nullptr;
+                if (mem::safeRead(static_cast<std::uint8_t*>(self) + 0x08, &ci,
+                                  sizeof(ci)) && ci && ci != s_loggedCi) {
+                    s_loggedCi = ci;
+                    log::info("edu: flushText ctx+0x08 ClientInstance={:p}", ci);
+                }
+            }
             const bool ours = g_inGame.load(std::memory_order_relaxed) ||
                               (screen != nullptr &&
                                screen == g_sceneScreenContext.load(std::memory_order_relaxed));
