@@ -242,17 +242,6 @@ namespace mc::draw::backend {
         [[nodiscard]] bool resolveItemIcons() {
             if (g_itemSigResolved) return g_itemSigOk;
             g_itemSigResolved = true;
-            if (game::P().id == "1.26.34.00") {
-                // Education's drawItemWrapper reaches the Item vtable through
-                // an ItemStack WeakPtr; the current ItemStack ctor / wrapper
-                // ABI combination crashes at 0x9c50f31 when the list draws an
-                // icon. Keep the list usable (names, search, give) and skip
-                // icons until that path is pinned for Education.
-                log::warn("draw: Education ではアイコン描画を無効化します "
-                          "(drawItemWrapper の ABI 未確定)");
-                g_itemSigOk = false;
-                return false;
-            }
             void* drawRaw = sig::address("drawItemWrapper");
             void* ctorRaw = sig::address("itemStackCtorItem");
             g_drawItem = reinterpret_cast<DrawItemFn>(drawRaw);
@@ -466,6 +455,18 @@ namespace mc::draw::backend {
                 log::info("icon[{}] C drawItem {:#x} (ctx, ci, stack, {:.1f}, {:.1f}, "
                           "{:.2f}, 0)", tag, rva, static_cast<double>(cmd.rect.x),
                           static_cast<double>(cmd.rect.y), static_cast<double>(cmd.scale));
+            }
+            // The 1.26.34 crash at drawItemWrapper+0x81 was exactly this: the
+            // synthetic stack's WeakPtr held a null Item, and the wrapper read
+            // [Item*] -> vtable. Skip the icon instead of entering the wrapper
+            // with a stack it cannot draw.
+            if (!usableSourceStack(stack)) {
+                if (g_iconRejects < 6) {
+                    ++g_iconRejects;
+                    log::warn("draw: ItemStack {:p} の Item が無効なためアイコンを"
+                              "描きません (build {})", stack, game::P().id);
+                }
+                return false;
             }
             g_drawItem(ctx, ci, stack, cmd.rect.x, cmd.rect.y, cmd.scale, 0);
             if (verbose) log::info("icon[{}] D drawItem returned", tag);

@@ -33,7 +33,6 @@ namespace mc::inputhook {
         // open (they are fed to the UI instead).
         std::atomic<unsigned long long> g_leftEvents{0};
         // Cursor updates fed from the hook (our-UI mode only).
-        std::atomic<unsigned long long> g_mouseMoves{0};
 
         // Guards `g_pending` / `g_chatOpen` / `g_lastKeyTick`.
         //
@@ -493,18 +492,11 @@ namespace mc::inputhook {
             }
 
             switch (wparam) {
-            case WM_MOUSEMOVE: {
-                // While our window is open this is the cursor source: the game's
-                // own cursor global is only written by its captured-mouse path.
-                const auto* m = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
-                POINT pt = m->pt;
-                HWND fg = GetForegroundWindow();
-                if (fg && ScreenToClient(fg, &pt)) {
-                    gameinput::setMousePixels(pt.x, pt.y);
-                    g_mouseMoves.fetch_add(1);
-                }
+            case WM_MOUSEMOVE:
+                // The render loop polls GetCursorPos() once per frame instead.
+                // Doing GetForegroundWindow/ScreenToClient for every low-level
+                // mouse event (up to 1000/s) made the ClickGui feel heavy.
                 break;
-            }
             case WM_MOUSEWHEEL: {
                 const auto* m = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
                 const auto delta = static_cast<short>((m->mouseData >> 16) & 0xFFFF);

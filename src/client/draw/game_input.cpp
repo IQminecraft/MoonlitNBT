@@ -18,6 +18,8 @@
 #include "../sig.hpp"
 #include "draw.hpp"
 
+#include <windows.h>
+
 #include <cstdint>
 #include <cstring>
 
@@ -77,6 +79,17 @@ namespace mc::gameinput {
             const auto x = static_cast<std::int16_t>(packed & 0xFFFF);
             const auto y = static_cast<std::int16_t>((packed >> 16) & 0xFFFF);
             setMousePixels(x, y);
+        } else {
+            // While a UI is open, poll the OS cursor once per rendered frame.
+            // The old path used the WH_MOUSE_LL callback for every WM_MOUSEMOVE
+            // (1000 Hz mice => 1000 ScreenToClient calls/s on the hook thread),
+            // which made the ClickGui feel heavy even at 150 fps. Buttons and
+            // the wheel still come from the hook, so clicks stay immediate.
+            POINT pt{};
+            HWND fg = GetForegroundWindow();
+            if (fg && GetCursorPos(&pt) && ScreenToClient(fg, &pt)) {
+                setMousePixels(pt.x, pt.y);
+            }
         }
 
         // ---- left button

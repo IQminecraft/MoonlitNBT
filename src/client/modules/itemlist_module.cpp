@@ -670,6 +670,19 @@ namespace mc::modules {
         const int cols = L.cols;
         const int rows = visibleRows();
         const int count = static_cast<int>(filtered_.size());
+        if (count <= 0 || cols <= 0 || rows <= 0) return;
+
+        // One background fill instead of one per cell. On Education the old
+        // 392-fill loop dropped the game to ~42 fps; the cells are all the same
+        // colour anyway, so the only per-cell work left is hover/selection.
+        const int first = scroll_ * cols;
+        const int remaining = count - first;
+        const int usedRows = std::min(rows, (remaining + cols - 1) / cols);
+        if (usedRows > 0) {
+            fillRect(Rect{L.grid.x, L.grid.y, static_cast<float>(cols) * kCell,
+                          static_cast<float>(usedRows) * kCell}, kRow);
+        }
+
         for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
                 const int idx = (scroll_ + r) * cols + c;
@@ -683,8 +696,6 @@ namespace mc::modules {
                     strokeRect(cell, kAccent, 1.0f);
                 } else if (hover) {
                     fillRect(body, kHover);
-                } else {
-                    fillRect(body, kRow);
                 }
             }
         }
