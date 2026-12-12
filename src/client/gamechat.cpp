@@ -8,6 +8,7 @@
 #include "../core/memory.hpp"
 #include "../core/perf.hpp"
 #include "game.hpp"
+#include "instance.hpp"
 #include "item_finder.hpp"
 #include "tagbuild.hpp"
 
@@ -36,6 +37,11 @@ namespace mc::chat {
         // GuiData+0x158 (docs/chat_re.md). 1.26.70.03 moved the message vector
         // to +0x178 and grew sizeof(GuiMessage) to 0x118 (measured in
         // _addMessage and in GuiMessage's copy constructor).
+        //
+        // Education 1.26.34.0 keeps the vector at +0x150 with stride 0x110;
+        // +0x168 is a second (usually empty) client-message vector. The old
+        // profile pointed at +0x168 and required it to be non-empty, which is
+        // why the scan never accepted a real GuiData.
         //
         // GuiMessage's string fields are at the same offsets in both builds:
         //   +0x08 msg, +0x28 optional, +0x50 ttsMsg, +0x70 author,
@@ -72,24 +78,62 @@ namespace mc::chat {
 
         // ------------------------------------------------------- GUI validation
         //
-        // `GuiData` is recognised by a RELATIONSHIP rather than a constant:
+        // On builds with a pinned GuiData vtable the check is exact: the first
+        // qword must be the module's GuiData vtable (plus the two secondary
+        // tables at +0x08/+0x28 when they are known). That identifies GuiData
+        // even while the chat log is empty, and it cannot be satisfied by the
+        // screen-sized structs that used to match the float relation.
         //
-        //     ScreenSizeScaled * GuiScale == ScreenSize
-        //
-        // Random heap memory does not produce two float pairs that divide
-        // exactly by the small float stored 12 bytes later. This is the same
-        // test offline analysis uses, which found exactly one candidate in
-        // 2.4 GB.
+        // The float relation (ScreenSizeScaled * GuiScale == ScreenSize) is
+        // still used for builds without a pinned vtable. Its exact partner is
+        // the SNAP size at +0x48, not the screen size at +0x40, so the two can
+        // differ by up to one GUI scale; the tolerance therefore grows with
+        // the scale instead of staying at a flat 1.5.
+        bool looksLikeGuiData(const void* p);
+
+        bool usesClientInstance() {
+            return game::P().ciGuiData > 0 && game::P().guiVtable != 0;
+        }
+
+        void* guiDataFromClientInstance() {
+            void* fromCi = instance::guiData();
+            if (!fromCi || !looksLikeGuiData(fromCi)) return nullptr;
+            static std::atomic<void*> logged{nullptr};
+            void* previous = logged.load(std::memory_order_relaxed);
+            if (previous != fromCi &&
+                logged.compare_exchange_strong(previous, fromCi)) {
+                log::info("chat: ClientInstance 経由で GuiData={:p} を特定しました",
+                          fromCi);
+            }
+            return fromCi;
+        }
+
         bool looksLikeGuiData(const void* p) {
             if (!p || !mem::isReadable(p, 0x200)) return false;
             const auto& prof = game::P();
             const auto* b = static_cast<const std::uint8_t*>(p);
-            // Education's screen-size fields were not pinned; the message
-            // vector at +0x168 (stride 0x110) is measured from _addMessage.
-            // Use it as the identity check for that build instead of guessing
-            // float offsets that may belong to another member.
             const bool education = prof.id == "1.26.34.00";
-            if (!education) {
+
+            if (prof.guiVtable) {
+                const auto primary =
+                    *reinterpret_cast<const std::uintptr_t*>(b);
+                if (primary != reinterpret_cast<std::uintptr_t>(
+                                   game::va(prof.guiVtable))) {
+                    return false;
+                }
+                if (prof.guiVtableAlt1 &&
+                    *reinterpret_cast<const std::uintptr_t*>(b + 0x08) !=
+                        reinterpret_cast<std::uintptr_t>(
+                            game::va(prof.guiVtableAlt1))) {
+                    return false;
+                }
+                if (prof.guiVtableAlt2 &&
+                    *reinterpret_cast<const std::uintptr_t*>(b + 0x28) !=
+                        reinterpret_cast<std::uintptr_t>(
+                            game::va(prof.guiVtableAlt2))) {
+                    return false;
+                }
+            } else if (!education) {
                 float w{}, h{}, sx{}, sy{}, gs{}, sm{};
                 std::memcpy(&w, b + prof.guiScreenSize, 4);
                 std::memcpy(&h, b + prof.guiScreenSize + 4, 4);
@@ -100,26 +144,35 @@ namespace mc::chat {
                 if (!(w >= 320.f && w <= 16384.f && h >= 200.f && h <= 16384.f)) return false;
                 if (!(gs >= 0.4f && gs <= 16.f && sm >= 0.1f && sm <= 16.f)) return false;
                 if (sx <= 0.f || sy <= 0.f) return false;
+                const float tolerance = gs + 1.5f;
                 const float dw = sx * gs - w;
                 const float dh = sy * gs - h;
-                if (dw > 1.5f || dw < -1.5f || dh > 1.5f || dh < -1.5f) return false;
+                if (dw > tolerance || dw < -tolerance ||
+                    dh > tolerance || dh < -tolerance) return false;
             }
 
-            // The message vector must be self-consistent too; this is what
-            // rejects a screen-sized struct that is not GuiData.
+            // The message vector must be self-consistent too. It may be empty:
+            // a fresh session has no chat lines, which is exactly the case the
+            // old "must be non-empty" check rejected on Education.
             const auto* first = *reinterpret_cast<std::uint8_t* const*>(
                 b + prof.guiMessages);
             const auto* last = *reinterpret_cast<std::uint8_t* const*>(
                 b + prof.guiMessages + 8);
             const auto* end = *reinterpret_cast<std::uint8_t* const*>(
                 b + prof.guiMessages + 0x10);
-            if (first > last || last > end) return false;
-            const auto bytes = static_cast<std::size_t>(last - first);
-            if (prof.msgSize == 0 || bytes % prof.msgSize != 0) return false;
-            if (education && !(first && last && end && last > first &&
-                               bytes / prof.msgSize < 1000)) {
-                return false;
+            if (!first && !last && !end) {
+                // An empty vector is valid; still check the second one below.
+            } else {
+                if (!first || !last || !end || first > last || last > end) return false;
+                const auto bytes = static_cast<std::size_t>(last - first);
+                if (prof.msgSize == 0 || bytes % prof.msgSize != 0) return false;
+                if (bytes / prof.msgSize >= 1000) return false;
             }
+
+            // The second vector at +0x168 is the client-message log and is
+            // normally empty. It is deliberately NOT part of the identity
+            // check: the vtable above already identifies GuiData, and a stale
+            // or unusual value there must not reject it.
             return true;
         }
 
@@ -314,6 +367,19 @@ namespace mc::chat {
         }
 
         bool ensureGuiData() {
+            // Preferred path: the ClientInstance captured from the UI context
+            // owns GuiData. Resolve it BEFORE trusting the cache, because a
+            // world switch rebuilds the instance and must not leave a stale
+            // GuiData behind. No heap walk, no cache file.
+            if (usesClientInstance()) {
+                if (void* fromCi = guiDataFromClientInstance()) {
+                    g_guiData.store(fromCi);
+                    return true;
+                }
+                g_guiData.store(nullptr);
+                return false;
+            }
+
             void* g = g_guiData.load();
             if (g && looksLikeGuiData(g)) return true;
             g_guiData.store(nullptr);
@@ -453,6 +519,23 @@ namespace mc::chat {
 
     bool init() {
         if (!mc::mem::mainModule().valid()) return false;
+
+        if (usesClientInstance()) {
+            // No heap walk on this build: wait for the UI-context constructor
+            // to publish the ClientInstance, then read its GuiData member.
+            log::info("chat: ClientInstance 経由で GuiData を解決します "
+                      "(ヒープ走査とキャッシュは使いません)");
+            (void)ensureGuiData();
+            if (available()) {
+                log::info("chat: クライアント専用チャット出力を利用できます ({})",
+                          status());
+                return true;
+            }
+            log::info("chat: ClientInstance の捕捉を待っています "
+                      "(ワールド読込後に解決します)");
+            return false;
+        }
+
         const bool ok = ensureGuiData();
         if (ok) {
             log::info("chat: クライアント専用チャット出力を利用できます ({})", status());
@@ -513,9 +596,28 @@ namespace mc::chat {
         return std::format("GuiData={:p} メッセージ {} 件", g, count);
     }
 
-    bool scanPending() { return g_scan.active; }
+    bool scanPending() {
+        if (g_scan.active) return true;
+        if (!usesClientInstance()) return false;
+        // Flush pending lines only once GuiData is known. Resolution itself
+        // happens on the game thread (refreshMetrics -> guiDataAddress), so
+        // there is no reason to wake this worker every 4 ms while waiting.
+        std::scoped_lock lock(g_postMutex);
+        return !g_pending.empty() && g_guiData.load() != nullptr;
+    }
 
     bool scanStep(std::uint64_t budgetUs) {
+        if (usesClientInstance()) {
+            (void)budgetUs;
+            if (!ensureGuiData()) return false;
+            std::vector<std::string> pending;
+            {
+                std::scoped_lock lock(g_postMutex);
+                pending.swap(g_pending);
+            }
+            for (const auto& line : pending) post(line);
+            return true;
+        }
         if (!g_scan.active) return false;
         const std::uint64_t started = mc::perf::nowUs();
         while (g_scan.regionIdx < g_scan.regions.size()) {

@@ -143,9 +143,13 @@ namespace mc::game {
             .textItemCaret = 0x5C,
             .textItemFlags = 0x60,
             .textItemVariant = 0x38,
-            .ciSlotGuiData = 13,
+            .ciSlotGuiData = 0,        // not pinned for this build
             .ciSlotGrab = 280,
             .ciSlotRelease = 281,
+            .ciSlotRefocus = 282,
+            .ciVtable = 0,
+            .ciSlotLocalPlayer = 13,
+            .ciGuiDataOutParam = false,
         };
 
         // ---------------------------------------------------- 1.26.70.03
@@ -285,9 +289,13 @@ namespace mc::game {
             .textItemCaret = 0x5C,
             .textItemFlags = 0x60,
             .textItemVariant = 0x38,
-            .ciSlotGuiData = 13,
+            .ciSlotGuiData = 190,      // slot 13 is the LocalPlayer getter
             .ciSlotGrab = 280,
             .ciSlotRelease = 281,
+            .ciSlotRefocus = 282,
+            .ciVtable = 0x1505B31B0,   // RVA 0x105B31B0
+            .ciSlotLocalPlayer = 13,
+            .ciGuiDataOutParam = false,
         };
 
         // ---------------------------------------------------- 1.27.0.22 (Preview)
@@ -431,9 +439,13 @@ namespace mc::game {
             .textItemCaret = 0x5C,
             .textItemFlags = 0x60,
             .textItemVariant = 0x38,
-            .ciSlotGuiData = 13,
+            .ciSlotGuiData = 190,      // slot 13 is the LocalPlayer getter
             .ciSlotGrab = 280,
             .ciSlotRelease = 281,
+            .ciSlotRefocus = 282,
+            .ciVtable = 0x152772130,   // RVA 0x12772130
+            .ciSlotLocalPlayer = 13,
+            .ciGuiDataOutParam = false,
         };
 
         // ---------------------------------------------------- 1.26.34.00 (Education)
@@ -450,8 +462,10 @@ namespace mc::game {
         //   * TLS is a different chain: slot 0xF5ABF90, context+0x2800, default
         //     SharedPtr 0xF63A860; render has no TLS prologue, so the UIScene
         //     fallback is required;
-        //   * the ClientInstance grab/release and GuiData slots are NOT pinned
-        //     statically, so they are left 0 (no guessed call).
+        //   * the CI / GuiData / LocalPlayer slots were pinned statically on
+        //     2026-12-12 (RVA 0xCC6C210 CI vtable, 423 slots). The GuiData
+        //     vector is +0x150 with stride 0x110; +0x168 is the second, usually
+        //     empty client-message vector.
         constexpr Profile k_1_26_34_00{
             .id = "1.26.34.00",
 
@@ -518,15 +532,15 @@ namespace mc::game {
 
             .tagPayload = 0x08,
 
-            .addMessage  = 0x141BD2250,
-            .msgCopyCtor = 0x141BDFA90,
+            .addMessage  = 0x141BD3980,   // GuiData::_addMessage (len 10877)
+            .msgCopyCtor = 0x141BD9350,
             .msgDtor     = 0x141BD1FA0,
 
             .guiScreenSize  = 0x40,
             .guiScaledSize  = 0x50,
             .guiScale       = 0x5C,
             .guiMultiplier  = 0x60,
-            .guiMessages    = 0x168,
+            .guiMessages    = 0x150,      // +0x168 is the second vector
 
             .msgSize   = 0x110,
             .msgText   = 0x08,
@@ -561,8 +575,8 @@ namespace mc::game {
             .ctxSlotGetLineLength = 1,
             .ctxSlotDrawDebugText = 4,
             .ctxSlotFillRectangle = 15,
-            .ctxSlotDrawText = 5,      // not used when textApi=4
-            .textApi = 4,              // drawDebugText is slot 4 in Education too
+            .ctxSlotDrawText = 5,      // slot5 takes std::string*; NOT retail's string_view drawText
+            .textApi = 4,              // slot4 (drawDebugText) is the only safe path on Education
             .textItemStride = 0x60,
             .textItemColor = 0x38,
             .textItemAlignment = 0x48,
@@ -570,9 +584,22 @@ namespace mc::game {
             .textItemCaret = 0x54,
             .textItemFlags = 0x58,
             .textItemVariant = 0,      // no variant byte in the older TextItem
-            .ciSlotGuiData = 0,        // not pinned: do not guess
-            .ciSlotGrab = 0,
-            .ciSlotRelease = 0,
+            .ciSlotGuiData = 219,      // +0x6D8: NonOwnerPointer<GuiData> out
+            .ciSlotGrab = 311,         // +0x9B8
+            .ciSlotRelease = 312,      // +0x9C0
+            .ciSlotRefocus = 313,      // +0x9C8
+            .ciVtable = 0x14CC6C210,   // RVA 0xCC6C210, 423 slots
+            .ciSlotLocalPlayer = 31,   // +0xF8
+            .ciGuiDataOutParam = true, // getter fills 24 bytes, not a return value
+            .ciGuiData = 0x648,        // shared_ptr<GuiData> raw pointer
+            .ciGuiDataControl = 0x650,
+            .ciLocalPlayerWeak = 0x240,
+            .ciMinecraftGame = 0x1A0,
+            .playerClientInstance = 0xD70,
+            .guiVtable = 0x14CA77888,
+            .guiVtableAlt1 = 0x14CA778A0,
+            .guiVtableAlt2 = 0x14CA77940,
+            .guiClientMessages = 0x168,
         };
 
         const Profile* g_profile = &k_1_26_70_03;
@@ -635,9 +662,44 @@ namespace mc::game {
             return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
         }
 
+        // Full four-component parse. The Education gate needs the last
+        // component too, so "1.26.34.1" is not accepted as 1.26.34.0.
+        std::array<int, 4> versionParts4(std::string_view s) {
+            std::array<int, 4> out{};
+            int n = 0;
+            std::size_t i = 0;
+            while (i < s.size() && n < 4) {
+                while (i < s.size() && (s[i] < '0' || s[i] > '9')) ++i;
+                int v = 0;
+                bool any = false;
+                while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+                    v = v * 10 + (s[i] - '0');
+                    ++i;
+                    any = true;
+                }
+                if (!any) break;
+                out[n++] = v;
+            }
+            return out;
+        }
+
     } // namespace
 
     const Profile& profile() { return *g_profile; }
+
+    bool isEducationVersion() {
+        if (g_moduleVersion.empty()) return false;
+        const auto p = versionParts4(g_moduleVersion);
+        return p[0] == 1 && p[1] == 26 && p[2] == 34 && p[3] == 0;
+    }
+
+    const Profile& uiProfile() {
+        // The UI profile is the Education table whenever the executable itself
+        // is 1.26.34.0, independent of whether the NBT table validated. Other
+        // builds keep the exact previous behaviour.
+        if (isEducationVersion()) return k_1_26_34_00;
+        return profile();
+    }
 
     std::string_view moduleVersion() { return g_moduleVersion; }
 

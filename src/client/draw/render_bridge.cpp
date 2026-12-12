@@ -13,8 +13,10 @@
 #include "../modules/module.hpp"
 #include "../flags.hpp"
 #include "../game.hpp"
+#include "../education.hpp"
 #include "../hotkeys.hpp"
 #include "../inputhook.hpp"
+#include "../instance.hpp"
 #include "../sig.hpp"
 #include "../suppress.hpp"
 #include "draw.hpp"
@@ -36,9 +38,11 @@ namespace mc::renderbridge {
         using FlushTextFn = void (*)(void* self, float deltaTime, std::uint64_t optional);
 
         RenderSceneFn   g_originalRender{};
+        RenderSceneFn   g_originalUiScene{};
         UiContextCtorFn g_originalCtor{};
         FlushTextFn     g_originalFlushText{};
         hook::FuncHook* g_renderHook{};
+        hook::FuncHook* g_eduUiSceneHook{};
         hook::FuncHook* g_ctorHook{};
         hook::FuncHook* g_flushHook{};
 
@@ -207,7 +211,8 @@ namespace mc::renderbridge {
             }
             const auto& mod = mem::mainModule();
             g_grabOriginal = g_grabHook->originalAddress();
-            log::info("cursor: grab 抑制フックを設置しました (slot280={:#x})",
+            log::info("cursor: grab 抑制フックを設置しました (slot{}={:#x})",
+                      game::P().ciSlotGrab,
                       reinterpret_cast<std::uintptr_t>(grabFn) -
                           reinterpret_cast<std::uintptr_t>(mod.base));
             return true;
@@ -217,15 +222,14 @@ namespace mc::renderbridge {
             return p && mem::inMainModule(p) && mem::isExecutable(p);
         }
 
-        // Slot 13 (+0x68) is the GuiData getter. It is used as an IDENTITY CHECK,
-        // not as a feature: if the object at the ctor argument answers that call
-        // with a real (heap) GuiData, it really is the ClientInstance, so calling
-        // grab/release on it is justified rather than guessed.
-        using GuiDataGetterFn = void* (*)(void* self);
-
+        // The ClientInstance is identified by its primary vtable, which the
+        // profile pins per build (Education: RVA 0xCC6C210). Slot 13 is the
+        // LocalPlayer getter, NOT the GuiData getter -- the old code called it
+        // as an identity check and happened to accept the LocalPlayer pointer.
+        // A vtable compare is both stricter and free of side effects.
         [[nodiscard]] bool validateClientInstance(void* ci) {
             const auto& p = game::P();
-            if (p.ciSlotGuiData <= 0 || p.ciSlotGrab <= 0 || p.ciSlotRelease <= 0) {
+            if (p.ciSlotGrab <= 0 || p.ciSlotRelease <= 0) {
                 return false;   // CI vtable slots not pinned for this build
             }
             if (!ci || mem::inMainModule(ci)) return false;
@@ -233,15 +237,21 @@ namespace mc::renderbridge {
             if (!mem::safeRead(ci, &vt, sizeof(vt)) || !vt || !mem::inMainModule(vt)) {
                 return false;
             }
+            if (p.ciVtable) {
+                void* expected = game::va(p.ciVtable);
+                if (!expected || vt != expected) {
+                    log::warn("cursor: ClientInstance の vtable {:p} が期待値 {:p} と "
+                              "一致しません", vt, expected);
+                    return false;
+                }
+            }
+
             void* release = nullptr;
             void* grab = nullptr;
-            void* guiDataFn = nullptr;
             if (!mem::safeRead(static_cast<void**>(vt) + p.ciSlotRelease, &release,
                                sizeof(release)) ||
                 !mem::safeRead(static_cast<void**>(vt) + p.ciSlotGrab, &grab,
-                               sizeof(grab)) ||
-                !mem::safeRead(static_cast<void**>(vt) + p.ciSlotGuiData, &guiDataFn,
-                               sizeof(guiDataFn))) {
+                               sizeof(grab))) {
                 return false;
             }
             if (!executableInModule(release) || !executableInModule(grab) ||
@@ -249,28 +259,14 @@ namespace mc::renderbridge {
                 return false;
             }
             const auto& mod = mem::mainModule();
-            const auto rva = [&](const void* p) {
-                return reinterpret_cast<std::uintptr_t>(p) -
+            const auto rva = [&](const void* ptr) {
+                return reinterpret_cast<std::uintptr_t>(ptr) -
                        reinterpret_cast<std::uintptr_t>(mod.base);
             };
-            if (!executableInModule(guiDataFn)) {
-                log::warn("cursor: slot13(GuiData) の実体 {:p} が実行領域でないため "
-                          "ClientInstance の照合に失敗しました -> grab/release は行いません",
-                          guiDataFn);
-                return false;
-            }
-            void* guiData = reinterpret_cast<GuiDataGetterFn>(guiDataFn)(ci);
-            const bool guiOk = guiData != nullptr && !mem::inMainModule(guiData) &&
-                               mem::isReadable(guiData, 0x40);
-            log::info("cursor: 照合 ci={:p} slot13(GuiData)={:#x} -> {:p} ({}) / "
-                      "slot280(grab)={:#x} slot281(release)={:#x}",
-                      ci, rva(guiDataFn), guiData, guiOk ? "OK" : "NG", rva(grab),
+            log::info("cursor: 照合 ci={:p} vtable={:p} / "
+                      "grab(slot{})={:#x} release(slot{})={:#x}",
+                      ci, vt, p.ciSlotGrab, rva(grab), p.ciSlotRelease,
                       rva(release));
-            if (!guiOk) {
-                log::warn("cursor: slot13 の戻り値が GuiData として妥当でないため、"
-                          "この ClientInstance への grab/release は行いません");
-                return false;
-            }
             g_ciRelease = release;
             g_ciGrab = grab;
             // Have the suppression ready before the first UI opens.
@@ -294,10 +290,9 @@ namespace mc::renderbridge {
                 if (g_ciRelease) {
                     reinterpret_cast<void (*)(void*)>(g_ciRelease)(g_clientInstance);
                 } else if (education) {
-                    // Education's CI grab/release slots are not pinned. Its
-                    // platform object uses ShowCursor/ClipCursor through a
-                    // sub-vtable; fall back to the Win32 calls the game makes
-                    // itself so the ClickGui cursor can appear.
+                    // Only reached when the profile's slot could not be
+                    // validated. Education does pin release (slot 312), so this
+                    // is a safety net rather than the normal path.
                     ShowCursor(TRUE);
                     ClipCursor(nullptr);
                     ReleaseCapture();
@@ -321,11 +316,16 @@ namespace mc::renderbridge {
                 }
             }
             g_cursorReleased.store(uiOpen, std::memory_order_relaxed);
-            log::info("cursor: {} を呼びました (uiOpen={})",
-                      uiOpen ? (education ? "release(Win32 fallback)"
-                                          : "release(slot281)")
-                             : (education ? "grab(Win32 fallback)" : "grab(slot280)"),
-                      uiOpen);
+            const auto& p = game::P();
+            if (uiOpen) {
+                log::info("cursor: {} を呼びました (uiOpen=true)",
+                          g_ciRelease ? std::format("release(slot{})", p.ciSlotRelease)
+                                      : std::string("release(未固定)"));
+            } else {
+                log::info("cursor: {} を呼びました (uiOpen=false)",
+                          g_ciGrab ? std::format("grab(slot{})", p.ciSlotGrab)
+                                   : std::string("grab(未固定)"));
+            }
         }
 
         [[nodiscard]] bool anyUiOpen() {
@@ -393,9 +393,29 @@ namespace mc::renderbridge {
         }
 
         // ---------------------------------------------------- detours
+        // Education only: UIScene::render also runs on the start/title screen,
+        // where InGamePlayScreen::render does not. The direct Play button is
+        // driven from this pass. The same detour is harmless in-world: the
+        // button hides itself as soon as a world frame has been seen.
+        void detourUiSceneRender(void* self, void* screenContext, void* frameObject) {
+            static thread_local int s_depth = 0;
+            ++s_depth;
+            const bool outer = (s_depth == 1);
+            if (outer) {
+                g_sceneScreenContext.store(screenContext, std::memory_order_relaxed);
+                mc::edu::beginUiFrame(screenContext);
+            }
+            if (g_originalUiScene) g_originalUiScene(self, screenContext, frameObject);
+            if (outer) {
+                mc::edu::endUiFrame();
+            }
+            --s_depth;
+        }
+
         void detourSceneRender(void* self, void* screenContext, void* frameObject) {
             ++g_frames;
             g_inGame.store(true, std::memory_order_relaxed);
+            mc::edu::noteWorldFrame();
             if (game::P().id == "1.26.34.00") {
                 static std::uint64_t s_lastMs = 0;
                 static std::uint64_t s_lastFrames = 0;
@@ -519,9 +539,9 @@ namespace mc::renderbridge {
                 mem::safeRead(self, &vt, sizeof(vt));
                 mem::safeRead(ctxBytes + 0x100, &fontCandidate, sizeof(fontCandidate));
                 log::info("renderbridge: UI context ctor #{} self={:p} client={:p} screen={:p} "
-                          "vt={:p} ctx+0x100={:p} inGame={}",
-                          n, self, clientInstance, screenContext, static_cast<void*>(vt),
-                          fontCandidate, g_inGame.load());
+                          "scene={:p} vt={:p} ctx+0x100={:p} inGame={}",
+                          n, self, clientInstance, screenContext, currentScene,
+                          static_cast<void*>(vt), fontCandidate, g_inGame.load());
             }
 
             // The context constructor is only used to observe the context; the
@@ -530,6 +550,21 @@ namespace mc::renderbridge {
             // removes the old dependency on the game queueing text in the same
             // frame.
             draw::backend::observeContext(self);
+
+            // Publish the ClientInstance for the chat/GuiData path. The ctor
+            // argument is authoritative; ctx+0x08 is the fallback the static
+            // analysis pinned. This runs on every context construction, but
+            // instance::observe() returns immediately once the same pointer is
+            // already published, so it costs one atomic load per frame.
+            if (clientInstance) {
+                // The Education direct Play overlay has its own ClientInstance
+                // validation (CI vtable + SceneStack member), independent of the
+                // NBT profile.
+                (void)edu::observeClientInstance(clientInstance);
+                if (!instance::observe(clientInstance)) {
+                    (void)instance::observeContext(self);
+                }
+            }
 
             // ClientInstance: the ctor argument is the authoritative one, but it
             // is RE-CHECKED whenever it changes. A world switch destroys and
@@ -540,13 +575,14 @@ namespace mc::renderbridge {
             const bool cursorContext = g_inGame.load(std::memory_order_relaxed) ||
                                        screenContext == g_sceneScreenContext.load(
                                                             std::memory_order_relaxed);
-            const bool educationCursor = game::P().id == "1.26.34.00";
+            const auto& prof = game::P();
+            const bool canUseCi = prof.ciVtable != 0 ||
+                                  (prof.ciSlotGrab > 0 && prof.ciSlotRelease > 0);
             if (clientInstance && clientInstance != g_clientInstance && cursorContext &&
-                (game::P().ciSlotGuiData > 0 || educationCursor)) {
-                // GuiData is created lazily: calling slot 13 at the title screen
-                // returns null on 1.27.0.22 (and the old code retried + logged
-                // every frame). Wait until a world is actually loaded, and rate
-                // limit a failing attempt so a wrong slot cannot flood the log.
+                canUseCi) {
+                // No game function is called here any more: the CI vtable is
+                // the identity check. (Slot 13 used to be called as a GuiData
+                // getter; it is the LocalPlayer getter.)
                 static void*         s_lastCi = nullptr;
                 static std::uint64_t s_lastTryMs = 0;
                 const std::uint64_t now = GetTickCount64();
@@ -564,15 +600,7 @@ namespace mc::renderbridge {
                               g_clientInstance, clientInstance, fromCtx,
                               clientInstance == fromCtx ? "(同一)" : "(異なる)");
                     const bool had = g_cursorReleased.load();
-                    if (educationCursor) {
-                        // No pinned CI slots on Education; keep the instance so
-                        // applyCursor() can use the ShowCursor/ClipCursor fallback.
-                        g_clientInstance = clientInstance;
-                        g_cursorReleased.store(false);
-                        g_guiOpenLast.store(false);
-                        log::info("cursor: Education は Win32 fallback を使用します "
-                                  "(ShowCursor/ClipCursor)");
-                    } else if (validateClientInstance(clientInstance)) {
+                    if (validateClientInstance(clientInstance)) {
                         g_clientInstance = clientInstance;
                         // The new instance was never released by us; forget the old
                         // state so the next frame re-applies release if a UI is open.
@@ -584,6 +612,18 @@ namespace mc::renderbridge {
                     } else {
                         log::warn("cursor: ClientInstance を検証できないため "
                                   "grab/release は行いません");
+                        if (game::P().id == "1.26.34.00") {
+                            // Keep the old Win32 safety net for Education: the
+                            // chat/GuiData path does not depend on this, but a
+                            // failed slot means the cursor would otherwise never
+                            // appear.
+                            g_clientInstance = clientInstance;
+                            g_ciGrab = nullptr;
+                            g_ciRelease = nullptr;
+                            g_cursorReleased.store(false);
+                            g_guiOpenLast.store(false);
+                            log::warn("cursor: Education は Win32 fallback を使用します");
+                        }
                     }
                 }
             }
@@ -619,6 +659,10 @@ namespace mc::renderbridge {
                                screen == g_sceneScreenContext.load(std::memory_order_relaxed));
             const std::uint64_t flushStart =
                 (ours && mc::perf::enabled()) ? mc::perf::nowUs() : 0;
+            // Education's direct Play button is queued HERE, immediately before
+            // the game consumes the text queue, so it is drawn above the screen
+            // the game just rendered. It is a no-op on every other build.
+            if (ours) edu::draw();
             const bool flushed = ours && draw::flush(self);
             if (flushStart != 0) mc::perf::flushTime(mc::perf::nowUs() - flushStart);
             if (flushed) {
@@ -706,10 +750,16 @@ namespace mc::renderbridge {
     bool initialize() {
         if (g_active.load()) return true;
 
+        edu::initialize();
         void* renderTarget = sig::address("InGamePlayScreen::render");
-        if (!renderTarget) {
-            log::warn("renderbridge: InGamePlayScreen::render が未解決のため描画を無効化します");
+        void* uiSceneTarget = edu::detected() ? sig::address("UIScene::render") : nullptr;
+        if (!renderTarget && !uiSceneTarget) {
+            log::warn("renderbridge: 描画対象が未解決のため描画を無効化します");
             return false;
+        }
+        if (!renderTarget) {
+            log::warn("renderbridge: InGamePlayScreen::render が未解決です "
+                      "(Education のタイトル描画のみ続行します)");
         }
         void* ctorTarget = sig::address("MinecraftUIRenderContext::ctor");
         if (!ctorTarget) {
@@ -724,12 +774,27 @@ namespace mc::renderbridge {
 
         if (!hook::initialize()) return false;
 
-        g_renderHook = hook::HookRegistry::get().add(
-            "InGamePlayScreen::render", renderTarget,
-            reinterpret_cast<void*>(&detourSceneRender));
-        if (!g_renderHook) return false;
-        g_originalRender = g_renderHook->original<RenderSceneFn>();
-        g_renderHook->setMaySkipOriginal(false);
+        if (renderTarget) {
+            g_renderHook = hook::HookRegistry::get().add(
+                "InGamePlayScreen::render", renderTarget,
+                reinterpret_cast<void*>(&detourSceneRender));
+            if (!g_renderHook) return false;
+            g_originalRender = g_renderHook->original<RenderSceneFn>();
+            g_renderHook->setMaySkipOriginal(false);
+        }
+
+        // Education-only: UIScene::render runs on the start/title screen too.
+        if (uiSceneTarget) {
+            g_eduUiSceneHook = hook::HookRegistry::get().add(
+                "UIScene::render", uiSceneTarget,
+                reinterpret_cast<void*>(&detourUiSceneRender));
+            if (!g_eduUiSceneHook) {
+                hook::HookRegistry::get().removeAll();
+                return false;
+            }
+            g_originalUiScene = g_eduUiSceneHook->original<RenderSceneFn>();
+            g_eduUiSceneHook->setMaySkipOriginal(false);
+        }
 
         g_ctorHook = hook::HookRegistry::get().add(
             "MinecraftUIRenderContext::ctor", ctorTarget,
@@ -750,7 +815,10 @@ namespace mc::renderbridge {
         g_originalFlushText = g_flushHook->original<FlushTextFn>();
         g_flushHook->setMaySkipOriginal(false);
 
-        if (!g_renderHook->enable() || !g_ctorHook->enable() || !g_flushHook->enable()) {
+        bool enabled = g_ctorHook->enable() && g_flushHook->enable();
+        if (g_renderHook) enabled = enabled && g_renderHook->enable();
+        if (g_eduUiSceneHook) enabled = enabled && g_eduUiSceneHook->enable();
+        if (!enabled) {
             hook::HookRegistry::get().removeAll();
             return false;
         }
@@ -798,15 +866,20 @@ namespace mc::renderbridge {
             g_rawOriginal = nullptr;
         }
         if (g_flushHook) g_flushHook->remove();
+        if (g_eduUiSceneHook) g_eduUiSceneHook->remove();
         if (g_renderHook) g_renderHook->remove();
         if (g_ctorHook) g_ctorHook->remove();
         g_renderHook = nullptr;
+        g_eduUiSceneHook = nullptr;
         g_ctorHook = nullptr;
         g_flushHook = nullptr;
         g_originalRender = nullptr;
+        g_originalUiScene = nullptr;
         g_originalCtor = nullptr;
         g_originalFlushText = nullptr;
         g_context.store(nullptr);
+        edu::shutdown();
+        instance::reset();
         draw::shutdown();
         log::info("renderbridge: フック解除 (frames={} flushes={})",
                   g_frames.load(), g_flushes.load());

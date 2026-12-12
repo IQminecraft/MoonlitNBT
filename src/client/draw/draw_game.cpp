@@ -464,7 +464,7 @@ namespace mc::draw::backend {
                 if (g_iconRejects < 6) {
                     ++g_iconRejects;
                     log::warn("draw: ItemStack {:p} の Item が無効なためアイコンを"
-                              "描きません (build {})", stack, game::P().id);
+                              "描きません (build {})", stack, game::uiProfile().id);
                 }
                 return false;
             }
@@ -523,7 +523,7 @@ namespace mc::draw::backend {
             if (!vt) {
                 ok = false;
             } else {
-                const auto& p = game::P();
+                const auto& p = game::uiProfile();
                 // getLineLength / drawDebugText / fillRectangle
                 for (int slot : {p.ctxSlotGetLineLength, p.ctxSlotDrawDebugText,
                                  p.ctxSlotFillRectangle}) {
@@ -550,13 +550,14 @@ namespace mc::draw::backend {
 
         void refreshMetrics() {
             void* gui = chat::guiDataAddress();
-            const auto& active = game::P();
+            const auto& active = game::uiProfile();
             if (!gui || !readable(gui, 0x200)) {
-                // Education's GuiData is not pinned. Derive the game's UI size
-                // from the client area and the same auto-scale rule the game
-                // uses (min 320x240, capped at 4). Without this the draw layer
-                // uses uiScale=1 and the mouse hook divides pixels by 1, so the
-                // ClickGui is 4x too large and every click misses its row.
+                // Fallback only. Education now resolves GuiData through the
+                // ClientInstance (gamechat/instance), so this heuristic is no
+                // longer the normal path. If the instance has not been captured
+                // yet, derive the UI size from the client area and the same
+                // auto-scale rule the game uses (min 320x240, capped at 4), so
+                // the draw layer and the mouse hook agree until GuiData is up.
                 if (active.id == "1.26.34.00") {
                     HWND fg = GetForegroundWindow();
                     RECT rc{};
@@ -860,7 +861,7 @@ namespace mc::draw::backend {
         void** vt = vtableOf(uiContext);
         void* textFnRaw = nullptr;
         void* fillFnRaw = nullptr;
-        const auto& p = game::P();
+        const auto& p = game::uiProfile();
         if (!vt || !mem::safeRead(vt + p.ctxSlotDrawDebugText, &textFnRaw,
                                   sizeof(textFnRaw)) ||
             !executableInModule(textFnRaw) ||
@@ -904,7 +905,7 @@ namespace mc::draw::backend {
         if (!contextUsable(uiContext)) return false;
         const std::uint64_t perfCtx = perfOn ? mc::perf::nowUs() : 0;
         const auto& flags = mc::flags::get();
-        const auto& p = game::P();
+        const auto& p = game::uiProfile();
         void** vt = vtableOf(uiContext);
         const std::uint64_t perfVtable = perfOn ? mc::perf::nowUs() : 0;
         // The context's vtable is a module CONSTANT, so its slot functions are
@@ -1101,15 +1102,22 @@ namespace mc::draw::backend {
             // Second marker, drawn from the FLUSH path (the same context the
             // game's own flusher walks). Comparing it with the constructor marker
             // tells us whether the constructor's context is the one that renders.
-            if (flags.marker && text5Fn && nowTick - g_lastFlushMarkerTick >= 1000) {
+            if (flags.marker && (p.textApi == 4 || text5Fn) &&
+                nowTick - g_lastFlushMarkerTick >= 1000) {
                 g_lastFlushMarkerTick = nowTick;
                 const auto sc = draw::screen();
                 const float cx = sc.w * 0.5f;
                 const float cy = sc.h * 0.5f;
                 const RectArea mark{cx - 140.0f, cx + 240.0f, cy + 40.0f, cy + 70.0f};
                 const Color4 cyan{0.0f, 1.0f, 1.0f, 1.0f};
-                const bool ok = appendTextSlot5(uiContext, mark, "FLUSH-OK", cyan, 1.0f, 0,
-                                                false, text5Fn);
+                // Education's slot 5 takes a std::string*, not a string_view.
+                // The marker must obey the same profile rule as normal text.
+                const bool ok =
+                    (p.textApi == 4 || flags.textApi == 4 || !text5Fn)
+                        ? appendText(uiContext, mark, "FLUSH-OK", cyan, 1.0f, 0,
+                                     false, textFn)
+                        : appendTextSlot5(uiContext, mark, "FLUSH-OK", cyan, 1.0f, 0,
+                                          false, text5Fn);
                 log::info("draw: flush マーカー append={}", ok);
             }
             for (const auto& cmd : commands) {

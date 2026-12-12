@@ -12,12 +12,20 @@ Minecraft Bedrock **1.26.63.01 / 1.26.70.03 / Preview 1.27.0.22 / Education 1.26
   （`src/client/game_profile.cpp` / `src/client/sig.cpp`）
 - Preview 1.27.0.22 はタイトル画面で **プロファイル検証・18 シグネチャ解決・
   render / ctx ctor / flushText フック設置・チャット送信デツアー**まで実機確認済み。
-  ワールド内の保存/読込と GuiData 取得（slot 13）はワールド読込後の確認が必要
+  ワールド内の保存/読込と GuiData 取得はワールド読込後の確認が必要
 - Education 1.26.34.0 は **プロファイル検証・18 シグネチャ解決・全フック設置・
   入力/TLS/アイテムマップ復号**まで実機確認済み。Education は別ブランチのため
   ctx vtable slot（fillRectangle 15 / flushText 6）、TextItem stride 0x60、
-  TLS context +0x2800、item node +0x40 を個別に切り替える。CI grab/release と
-  GuiData の画面オフセットは未確定のため、cursor 連動は無効（0）にしてある
+  TLS context +0x2800、item node +0x40 を個別に切り替える。GuiData は
+  UI context ctor の ClientInstance（vtable RVA 0xCC6C210）から
+  shared_ptr メンバー +0x648 を読んで取得し、ヒープ走査は行わない。
+  カーソルは CI slot 311/312（grab/release）で切り替える
+- Education 1.26.34.0 だけ、アドオン未導入時に **ClickGui を開かずに押せる
+  `Play` ボタン**をゲーム内 UI で描く。押すと埋め込みリソースパックを
+  `com.mojang\resource_packs\EducationCrackAddon` へ書き込み、
+  `global_resource_packs.json` にヘッダUUIDを追加する。適用は**次回起動時**。
+  既に導入済み（フォルダとUUIDの両方）ならボタンは非表示。
+  Bedrock 通常版・Preview・版不明では表示しない。詳細は `docs/EDU_PLAY.md`。
 - UI は**ゲーム自身の UI レンダラ**に描く（ImGui / DirectX フックなし）:
   ClickGui・ウォーターマーク・アイテム一覧パネルはすべて
   `MinecraftUIRenderContext` 経由（`src/client/draw/render_bridge.cpp`）

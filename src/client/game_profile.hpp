@@ -192,16 +192,58 @@ namespace mc::game {
         //
         // 0 means "not pinned for this build": the render bridge then skips
         // that operation instead of calling a guessed function.
-        int ciSlotGuiData;   // 13 on retail/Preview
-        int ciSlotGrab;      // 280 on retail/Preview
-        int ciSlotRelease;   // 281 on retail/Preview
+        //
+        // NOTE: the old table called slot 13 "the GuiData getter". It is the
+        // LocalPlayer getter; the real GuiData getters are slot 189/190
+        // (retail) and 218/219 (Education). `ciSlotGuiData` is kept for the
+        // record, but nothing calls it as a plain `GuiData*(*)(void*)` any
+        // more: `ciGuiDataOutParam` documents the out-parameter ABI.
+        int ciSlotGuiData;   // 190 retail/Preview, 219 Education
+        int ciSlotGrab;      // 280 retail/Preview, 311 Education
+        int ciSlotRelease;   // 281 retail/Preview, 312 Education
+        int ciSlotRefocus;   // 282 retail/Preview, 313 Education (0 = unpinned)
+
+        // ---------------------------------- ClientInstance / GuiData (new)
+        //
+        // Every value below was measured on the Education 1.26.34.0 image
+        // (docs/EDU_GUIDATA.md). They make the heap walk unnecessary: the UI
+        // context constructor already receives the ClientInstance, and the CI
+        // owns GuiData in a shared_ptr.
+        std::uintptr_t ciVtable;          // file VA of the CI primary vtable
+        int ciSlotLocalPlayer;            // 31 Education, 13 retail
+        bool ciGuiDataOutParam;           // true only where the out-parameter ABI was confirmed
+        std::ptrdiff_t ciGuiData;         // CI + this = shared_ptr<GuiData> raw pointer
+        std::ptrdiff_t ciGuiDataControl;  // CI + this = its control block
+        std::ptrdiff_t ciLocalPlayerWeak; // CI + this = weak_ptr<LocalPlayer>
+        std::ptrdiff_t ciMinecraftGame;   // CI + this = MinecraftGame*
+
+        // LocalPlayer -> the object that owns GuiData (the CI, on Education).
+        std::ptrdiff_t playerClientInstance;
+
+        // GuiData identity (primary vtable at +0, secondary tables at +0x8
+        // and +0x28) and the second (client-message) vector.
+        std::uintptr_t guiVtable;
+        std::uintptr_t guiVtableAlt1;
+        std::uintptr_t guiVtableAlt2;
+        std::ptrdiff_t guiClientMessages; // +0x168 Education, usually empty
     };
 
     // Converts a file VA to a runtime pointer (defined in game.cpp).
     [[nodiscard]] void* va(std::uintptr_t fileVa) noexcept;
 
-    // The profile chosen for the running module. Never null.
+    // The NBT profile chosen for the running module. Never null.
     [[nodiscard]] const Profile& profile();
+
+    // The UI profile. This is deliberately separate from `profile()`: the Play
+    // overlay and the renderer must not be enabled by an NBT validation failure.
+    // On the Education executable (FileVersion 1.26.34.0) this always returns the
+    // Education UI slots even when the NBT table was not usable; on every other
+    // build it is exactly `profile()`.
+    [[nodiscard]] const Profile& uiProfile();
+
+    // True only for the executable's FileVersion 1.26.34.0 (not the package
+    // version 1.26.3400.0). Used by the Education UI gate.
+    [[nodiscard]] bool isEducationVersion();
 
     // Detects the module version and selects a profile. Returns false when no
     // profile validates against the live module (the client then stays inert

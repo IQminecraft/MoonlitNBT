@@ -42,10 +42,10 @@ namespace mc::chat {
 
     // The validated `GuiData*`, or nullptr.
     //
-    // Exposed because GuiData is the ONE object this client locates reliably (by
-    // the ScreenSize/ScreenSizeScaled/GuiScale relationship). Callers that need a
-    // neighbour of ClientInstance can search for whoever points at this instead of
-    // guessing, which is what chatinput does.
+    // On builds where the profile pins the ClientInstance (Education), this is
+    // read from the CI's shared_ptr member; on older builds it is the incremental
+    // heap scan. Exposed because chatinput uses GuiData as an anchor to find a
+    // neighbour of ClientInstance.
     [[nodiscard]] void* guiDataAddress();
 
     // Appends one client-only line to the game's chat.
@@ -58,13 +58,13 @@ namespace mc::chat {
     // Human-readable state for the log.
     [[nodiscard]] std::string status();
 
-    // Incremental GuiData search.
+    // Incremental GuiData search (retail/Preview only).
     //
-    // The full heap walk takes ~10 s, and it used to run as one call on the worker
-    // thread -- the thread that also services chat commands, so a command issued
-    // right after injecting waited for the whole walk. `init()`/`post()` only START
-    // it; the worker loop advances it with this small budget. Lines posted in the
-    // meantime are queued and flushed as soon as the address is known.
+    // Education resolves GuiData through the ClientInstance instead; there
+    // `scanPending` only reports queued lines that can now be flushed, and
+    // `scanStep` flushes them without touching the heap. The worker loop calls
+    // both with a small budget, so a command issued right after injecting is not
+    // stuck behind a ~10 s walk.
     [[nodiscard]] bool scanPending();
     bool               scanStep(std::uint64_t budgetUs);
 } // namespace mc::chat

@@ -475,6 +475,7 @@ if ($Target -in @('tests', 'all')) {
            MinHook = $true },
         @{ Name = 'command_tests'; Main = 'tests\test_commands.cpp';
            Src  = @('src\client\commands.cpp', 'src\client\gamechat.cpp',
+                    'src\client\instance.cpp',
                     'src\client\chatinput.cpp', 'src\client\flags.cpp',
                     'src\client\sig.cpp', 'src\client\inputhook.cpp',
                     'src\client\uilink.cpp', 'src\client\draw\input.cpp',
@@ -501,6 +502,7 @@ if ($Target -in @('tests', 'all')) {
                     # layer prints through the client-only chat, so both are
                     # needed to link this test.
                     'src\client\commands.cpp', 'src\client\gamechat.cpp',
+                    'src\client\instance.cpp',
                     'src\client\chatinput.cpp', 'src\client\flags.cpp',
                     'src\client\sig.cpp', 'src\client\inputhook.cpp',
                     'src\client\uilink.cpp', 'src\client\draw\input.cpp',
@@ -508,7 +510,10 @@ if ($Target -in @('tests', 'all')) {
                     'src\core\log.cpp', 'src\core\hooks.cpp',
                     'src\core\x64len.cpp',
                     'src\nbt\tag.cpp', 'src\nbt\mojangson.cpp',
-                    'src\nbt\binary_nbt.cpp') }
+                    'src\nbt\binary_nbt.cpp') },
+        # Education Play: version gate, placement and the one-shot click latch
+        # are pure logic (no game link).
+        @{ Name = 'education_tests'; Main = 'tests\test_education.cpp'; Src = @() }
     )
 
     # Resolve every test's source list first, so all test objects compile in

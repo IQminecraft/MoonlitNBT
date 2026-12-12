@@ -13,12 +13,13 @@
 // Cursor grab/release
 // -------------------
 // Horion calls IMinecraftGame::grabMouse / releaseMouse in onEnable/onDisable.
-// The slots are verified at runtime in the render bridge (280 = grab,
-// 281 = release, plus slot 13 = GuiData as the identity check) and are called
-// only on a transition. Nothing is called here: this module merely changes its
-// `enabled` flag, and `renderbridge::cursorReleased()` tells it whether the OS
-// cursor is actually visible (the fallback crosshair is drawn only when it is
-// not).
+// The slots are verified at runtime in the render bridge (280/281 on
+// retail/Preview, 311/312 on Education) and the ClientInstance is identified
+// by its primary vtable (slot 13 is the LocalPlayer getter, not GuiData).
+// They are called only on a transition. Nothing is called here: this module
+// merely changes its `enabled` flag, and `renderbridge::cursorReleased()` tells
+// it whether the OS cursor is actually visible (the fallback crosshair is
+// drawn only when it is not).
 //
 #include "module.hpp"
 
