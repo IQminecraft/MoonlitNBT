@@ -55,7 +55,7 @@ namespace {
     void testClampIsMonotonic() {
         std::printf("\n-- clamp never grows the input --\n");
         using mc::draw::detail::utf8ClampLength;
-        const std::string s = "MOONLITNBT v1.0.0 - アイテム一覧";
+        const std::string s = "MOONLITNBT v1.0.1 - アイテム一覧";
         for (std::size_t limit = 0; limit <= s.size() + 8; ++limit) {
             const auto n = utf8ClampLength(s, limit);
             if (n > s.size() || n > limit) {
