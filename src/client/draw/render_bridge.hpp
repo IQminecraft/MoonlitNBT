@@ -1,23 +1,24 @@
 #pragma once
 //
-// Moonlit Client - render bridge (Horion style)
-// --------------------------------------------
+// Moonlit Client - render bridge
+// ------------------------------
 // ONE render hook drives the whole client:
 //
 //   InGamePlayScreen::render(this, ScreenContext&, FrameRenderObject const&)
 //
 // Its detour does, in this exact order:
-//   1. snapshot this frame's game input / UI metrics
+//   1. snapshot this frame's game input / UI metrics, feed the LocalPlayer cache
 //   2. dispatch key events (ClickGui capture -> Items UI -> keybinds)
 //   3. onRenderPre  to every module
 //   4. call the game's original render
 //   5. onRenderPost to every module  (HUD, ClickGui, Items window)
 //
 // The UI render context is a stack object created INSIDE UIScene::render, so it
-// never reaches this hook. A second, small hook on the context's constructor
-// captures it while it is alive; DrawUtils flushes the queued commands there.
-// That is the only reason the constructor is hooked, and it draws nothing on
-// its own.
+// never reaches this hook. A small hook on the context's constructor captures
+// it (and the ClientInstance) while it is alive; the queued text commands are
+// flushed at the start of the game's own flushText, and fillmode=2 paints the
+// rectangles in the constructor instead. The constructor itself draws nothing
+// unless that diagnostic flag is set.
 //
 #include <cstdint>
 #include <string>

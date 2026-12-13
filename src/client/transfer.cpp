@@ -126,7 +126,7 @@ namespace mc::transfer {
         // `ItemStack::fromTag` accepts only genuine game objects, so every node
         // has to be built with the game's own factory and inserted with the
         // game's own primitives. All addresses and signatures come from
-        // docs/compound_put_api.md (measured, not assumed).
+        // offline analysis notes (measured, not assumed).
         //
         // The recursive shape matters: `putTag` MOVES its value, so each child is
         // created fresh and handed over exactly once. Nothing is shared, which is

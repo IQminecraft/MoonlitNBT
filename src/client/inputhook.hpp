@@ -9,7 +9,7 @@
 //
 // The "proper" way would be to hook the code that sends the packet. That was
 // attempted thoroughly and FAILED on this build, for reasons now documented in
-// docs/chat_re.md:
+// offline analysis notes:
 //   * packet RTTI names are stripped, so TextPacket's vtable cannot be found from
 //     its type name;
 //   * scanning .rdata for an `getId` thunk returning 9 yields 33 candidates, and

@@ -204,7 +204,7 @@ namespace mc::game {
         // ---------------------------------- ClientInstance / GuiData (new)
         //
         // Every value below was measured on the Education 1.26.34.0 image
-        // (docs/EDU_GUIDATA.md). They make the heap walk unnecessary: the UI
+        // (offline analysis notes). They make the heap walk unnecessary: the UI
         // context constructor already receives the ClientInstance, and the CI
         // owns GuiData in a shared_ptr.
         std::uintptr_t ciVtable;          // file VA of the CI primary vtable

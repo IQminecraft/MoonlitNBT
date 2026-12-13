@@ -20,8 +20,8 @@
 //
 // THREADING: the command layer runs on the worker thread while drawing happens
 // on the game thread. Every field below is render-thread state; the worker only
-// writes the mutex-guarded `pending_` request. That is the smallest fix for the
-// old unlocked cross-thread writes ("open from the worker") the brief calls out.
+// writes the mutex-guarded `pending_` request, so there are no unlocked
+// cross-thread writes.
 //
 // LAYOUT: design units on an 854x480 canvas (see draw::uiScale). The grid is
 // 22x22 cells (the inventory's 18 px slot plus padding); the number of columns
@@ -39,9 +39,9 @@
 // callback: doing that froze the game once already.
 //
 // Known limits of give, shown in the footer:
-//   * it replaces the item in the held hand (it is not an inventory add),
-//   * it refuses when the hand is empty (no ItemStack to write into),
-//   * Damage is fixed at 0 (aux variants are not enumerated).
+//   * it writes into an EMPTY inventory slot; only a full inventory falls back
+//     to the held stack,
+//   * Damage/aux is the variant value when the entry carries one, else 0.
 //
 #include "module.hpp"
 

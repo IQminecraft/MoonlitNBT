@@ -32,8 +32,8 @@ namespace mc::transfer {
     // (game_profile.hpp): itemFromTag, itemSetUserData, itemSave,
     // compoundCopy, tagCreate, putTag, listAdd and compoundTagVtable.
     //
-    // The measured ABI of each one is documented in docs/itemstack_layout.md,
-    // docs/compound_put_api.md and docs/TWO_NBT_COPIES.md; only the addresses
+    // The measured ABI of each one is documented in offline analysis notes,
+    // offline analysis notes and offline analysis notes; only the addresses
     // move between builds.
     //
     // Reminders that the port must preserve:

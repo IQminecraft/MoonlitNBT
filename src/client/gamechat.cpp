@@ -35,7 +35,7 @@ namespace mc::chat {
         //   msgOpt1(+Has) / msgOpt2(+Has)
         //
         // 1.26.63.01 was measured with a hardware write watchpoint on
-        // GuiData+0x158 (docs/chat_re.md). 1.26.70.03 moved the message vector
+        // GuiData+0x158 (offline analysis notes). 1.26.70.03 moved the message vector
         // to +0x178 and grew sizeof(GuiMessage) to 0x118 (measured in
         // _addMessage and in GuiMessage's copy constructor).
         //

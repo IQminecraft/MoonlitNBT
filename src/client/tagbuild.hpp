@@ -15,7 +15,7 @@
 // built from that text. Our own parser already produces the tree; this module
 // materialises it with the game's own primitives so the game owns the result.
 //
-// HOW (all measured -- see docs/compound_put_api.md)
+// HOW (all measured -- see offline analysis notes)
 // -------------------------------------------------
 //   Tag::create(void** out, uint8 type)      0x14296BEF0  allocates + vtables
 //   CompoundTag::putTag(self, std::string*, Tag*)  0x142964440  MOVES the value

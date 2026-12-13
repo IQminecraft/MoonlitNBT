@@ -1,11 +1,13 @@
 //
-// Moonlit NBT Client - per-build game profiles (1.26.63.01 / 1.26.70.03)
+// Moonlit NBT Client - per-build game profiles
+//     1.26.63.01 / 1.26.70.03 / 1.27.0.22 (Preview) / 1.26.34.00 (Education)
 //
-// Evidence for every value is in offline analysis notes,
-// offline analysis notes and offline analysis notes.  The 1.26.70.03 table was
-// derived by matching each pinned function of the old build into the new binary
-// (`offline analysis`, `offline analysis`) and then verifying the match
-// by reading the function body, exactly like the old values were obtained.
+// EVIDENCE for every value: each field carries a comment saying how it was
+// obtained -- "measured" (read from a live process), "static" (derived by
+// matching the pinned function of an older build into the new binary and then
+// reading the function body) or "estimated" (a layout that works but was not
+// independently confirmed). A field that is not pinned is written as 0 with an
+// explicit "not pinned" comment, never as an unexplained zero.
 //
 #include "game_profile.hpp"
 
@@ -146,9 +148,21 @@ namespace mc::game {
             .ciSlotGrab = 280,
             .ciSlotRelease = 281,
             .ciSlotRefocus = 282,
-            .ciVtable = 0,
+            .ciVtable = 0,             // not pinned: cursor-trust only, see instance.hpp
             .ciSlotLocalPlayer = 13,
             .ciGuiDataOutParam = false,
+            // Not measured on this build: every field below stays 0 so the code
+            // falls back explicitly (heap walk for GuiData, no LocalPlayer weak
+            // member, no player->CI link) instead of reading a guessed offset.
+            .ciGuiData = 0,
+            .ciGuiDataControl = 0,
+            .ciLocalPlayerWeak = 0,
+            .ciMinecraftGame = 0,
+            .playerClientInstance = 0,
+            .guiVtable = 0,
+            .guiVtableAlt1 = 0,
+            .guiVtableAlt2 = 0,
+            .guiClientMessages = 0,
         };
 
         // ---------------------------------------------------- 1.26.70.03
@@ -293,6 +307,18 @@ namespace mc::game {
             .ciVtable = 0x1505B31B0,   // RVA 0x105B31B0
             .ciSlotLocalPlayer = 13,
             .ciGuiDataOutParam = false,
+            // Not measured on this build: every field below stays 0 so the code
+            // falls back explicitly (heap walk for GuiData, no LocalPlayer weak
+            // member, no player->CI link) instead of reading a guessed offset.
+            .ciGuiData = 0,
+            .ciGuiDataControl = 0,
+            .ciLocalPlayerWeak = 0,
+            .ciMinecraftGame = 0,
+            .playerClientInstance = 0,
+            .guiVtable = 0,
+            .guiVtableAlt1 = 0,
+            .guiVtableAlt2 = 0,
+            .guiClientMessages = 0,
         };
 
         // ---------------------------------------------------- 1.27.0.22 (Preview)
@@ -441,6 +467,18 @@ namespace mc::game {
             .ciVtable = 0x152772130,   // RVA 0x12772130
             .ciSlotLocalPlayer = 13,
             .ciGuiDataOutParam = false,
+            // Not measured on this build: every field below stays 0 so the code
+            // falls back explicitly (heap walk for GuiData, no LocalPlayer weak
+            // member, no player->CI link) instead of reading a guessed offset.
+            .ciGuiData = 0,
+            .ciGuiDataControl = 0,
+            .ciLocalPlayerWeak = 0,
+            .ciMinecraftGame = 0,
+            .playerClientInstance = 0,
+            .guiVtable = 0,
+            .guiVtableAlt1 = 0,
+            .guiVtableAlt2 = 0,
+            .guiClientMessages = 0,
         };
 
         // ---------------------------------------------------- 1.26.34.00 (Education)

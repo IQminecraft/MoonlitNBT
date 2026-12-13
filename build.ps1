@@ -8,6 +8,11 @@
     tracked through the -MMD .d files), and the files that do need compiling
     are built in parallel. The old script handed every source to a single
     serial g++ invocation, so a one-line fix recompiled the whole tree.
+
+    -Target tests (and all) BUILD AND RUN the test executables; a non-zero exit
+    from any test fails the build. -Target dll only builds MoonlitNBT.dll.
+    Changing the source LIST (deleting a file) forces a relink: a timestamp
+    test alone would keep the old binary.
 #>
 [CmdletBinding()]
 param(
@@ -340,6 +345,20 @@ function Invoke-Link {
             }
         }
     }
+    # A DELETED or renamed source changes the input LIST without making any
+    # surviving object newer than the output, so the timestamp test alone would
+    # keep the previous binary (with the removed code still in it). Remember the
+    # list next to the output and relink when it changes.
+    $manifest = "$Out.sources"
+    $listText = (($Inputs | Sort-Object) -join "`n")
+    $oldList = if (Test-Path -LiteralPath $manifest) {
+        Get-Content -LiteralPath $manifest -Raw
+    } else {
+        $null
+    }
+    if ($null -eq $oldList -or $oldList.TrimEnd() -ne $listText) {
+        $needsLink = $true
+    }
     if (-not $needsLink) {
         Write-Host "      up-to-date -> $Out" -ForegroundColor DarkGray
         return
@@ -353,6 +372,7 @@ function Invoke-Link {
 
     & $GXX "@$resp"
     if ($LASTEXITCODE -ne 0) { throw "$Label link failed (exit $LASTEXITCODE)" }
+    Set-Content -LiteralPath $manifest -Value $listText -Encoding UTF8
     Write-Host ("      ok -> {0} ({1:N0} bytes)" -f $Out, (Get-Item $Out).Length) -ForegroundColor Green
 }
 
@@ -549,6 +569,7 @@ if ($Target -in @('tests', 'all')) {
     }
 
     Write-Host "`n[tests] $($resolved.Count) test executable(s)" -ForegroundColor Yellow
+    $script:TestFailures = @()
     $uniqueSrc = @($allTestSrc | Sort-Object -Unique)
     $testJobs = @(New-CompileJobs -Sources $uniqueSrc -Kind 'tests')
     $jobBySrc = @{}
@@ -575,7 +596,22 @@ if ($Target -in @('tests', 'all')) {
         Write-Host "`n[tests] $outExe" -ForegroundColor Yellow
         Invoke-Link -Label $tc.Name -Out $outExe -Inputs $inputs -LinkArgs $linkArgs `
             -TrailingArgs $SysLibs -RspName "$($tc.Name).rsp"
+
+        # Run it. `-Target tests` builds AND runs, so a green build cannot hide a
+        # failing test; a non-zero exit fails the whole build.
+        & $outExe
+        if ($LASTEXITCODE -ne 0) {
+            $script:TestFailures += "$($tc.Name) (exit $LASTEXITCODE)"
+            Write-Host ("      FAILED -> {0}" -f $outExe) -ForegroundColor Red
+        } else {
+            Write-Host "      passed" -ForegroundColor Green
+        }
     }
+
+    if ($script:TestFailures.Count -gt 0) {
+        throw ("tests failed: " + ($script:TestFailures -join ", "))
+    }
+    Write-Host "`n[tests] all test executables passed" -ForegroundColor Green
 }
 
 Write-Host "`nbuild complete." -ForegroundColor Cyan

@@ -2,10 +2,10 @@
 //
 // Moonlit Client - game input bridge
 // ---------------------------------
-// The UI never calls GetAsyncKeyState / GetCursorPos. Game input is delivered
-// to this bridge by the game-internal input hook (see render_bridge.cpp and
-// offline analysis notes); the bridge only stores the latest state
-// and a queue of edge events.
+// The UI never calls GetAsyncKeyState / GetCursorPos itself. Input is fed to
+// this bridge by two sources: the Win32 keyboard/mouse hooks (inputhook.cpp)
+// and the poll of the game's own input globals (draw/game_input.cpp). The bridge
+// only stores the latest state and a queue of edge events.
 //
 // Mouse position is in GUI-scaled UI units, the same space DrawUtils uses.
 //

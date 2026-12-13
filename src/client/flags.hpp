@@ -38,9 +38,9 @@ namespace mc::flags {
         int textApi{5};
         // Chat-send detour: 0 = off, 1 = observe only, 2 = intercept.
         //
-        // 2 is the shipping default: the detour is the ONLY command choke point
-        // (the old Enter interception is bypassed at >= 2), so anything less would
-        // ship a client whose commands reach the server.
+        // 2 is the shipping default: where `sig::chatSendTarget()` resolves, the
+        // detour is the primary command choke point. At >= 2 the keyboard hook
+        // deliberately leaves Enter alone so the detour is the only decider.
         int sendHook{2};
         // Chat-box heap scan: 0 = off. The scan walks ~2.3 GB and never finds the
         // box on this build (chatBoxVtable=0), so leaving it on is pure load.

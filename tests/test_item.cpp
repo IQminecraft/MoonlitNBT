@@ -7,7 +7,7 @@
 //     ItemStack + 0x10  ->  CompoundTag*  ->  SNBT text
 //
 // by building a fake ItemStack whose tag is laid out exactly as
-// docs/compound_layout.md specifies. If this passes, then the moment
+// offline analysis notes specifies. If this passes, then the moment
 // `.nbt capture` hands us a real ItemStack, `.nbt item` will render its NBT.
 //
 #include "client/gamenbt.hpp"

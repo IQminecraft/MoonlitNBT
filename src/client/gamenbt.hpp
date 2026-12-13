@@ -3,7 +3,7 @@
 // Moonlit NBT Client - reader/writer for the game's LIVE NBT objects
 //
 // All offsets here were derived by disassembling the 1.26.63.01 binary; see
-// docs/compound_layout.md and docs/itemstack_layout.md for the evidence.
+// offline analysis notes and offline analysis notes for the evidence.
 //
 // Every access goes through a guarded read, so a stale or bogus pointer is a
 // skipped field rather than a crash.
@@ -24,7 +24,7 @@ namespace mc::gamenbt {
     // nodeLeft/Parent/Right/Color/Key/Value/Stride, listElemType/First/End,
     // itemUserData/itemCount/itemWasPickedUp and tagPayload.
     //
-    // Measured evidence: docs/compound_layout.md and docs/itemstack_layout.md.
+    // Measured evidence: offline analysis notes and offline analysis notes.
 
     // ------------------------------------------------------------- reader
     struct ReadLimits {

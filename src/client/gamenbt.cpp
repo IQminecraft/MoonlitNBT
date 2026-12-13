@@ -448,7 +448,7 @@ namespace mc::gamenbt {
         const auto* c = static_cast<const std::uint8_t*>(compound);
 
         // Fast path: CompoundTag is (vtable, std::map) and the map's size sits
-        // at +0x10 -- see docs/compound_layout.md. `std::map::_Mysize` is the
+        // at +0x10 -- see offline analysis notes. `std::map::_Mysize` is the
         // entry count, so no traversal is needed.
         std::uint64_t size = 0;
         if (mem::safeRead(c + 0x10, &size, sizeof(size)) && size <= 1000000) {

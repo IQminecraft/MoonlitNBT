@@ -95,19 +95,11 @@ namespace mc::client {
 
         log::info("NBT 基礎: 11 種の Tag vtable を実機で検証済み");
 
-        // ---- No heap probe, no command dispatcher.
+        // ---- No heap probe and no file-based command channel.
         //
-        // Both used to live here and both are now GONE, on purpose:
-        //
-        //   * the diagnostic probe walked every committed private region
-        //     (2.5 GB) and raced with the game freeing pages, which crashed the
-        //     process on inject. Injecting must never risk the game.
-        //   * the `.nbt` command dispatcher had no input channel left once the
-        //     command FILE was removed (the objective forbids that channel), so
-        //     it was unreachable code that still announced itself in the log as
-        //     "コマンド登録: .nbt". The client is hotkeys only: F6 / F7 / F9 / F10.
-        //
-        // What remains is exactly the objective: save, load, feedback.
+        // The diagnostic probe (2.5 GB walk on inject) raced with the game
+        // freeing pages and could crash the process, so it is gone. Commands
+        // arrive as chat lines; hotkeys drive save/load/eject.
 
         // ---- output file (OUTPUT ONLY).
         //
@@ -121,7 +113,7 @@ namespace mc::client {
         log::info("perf: 計測は{}です{}", perf::enabled() ? "有効" : "無効",
                   perf::enabled() ? " (5秒ごとに1行)" : " (perf=1 で有効)");
 
-        // ---- signature table (Horion style).
+        // ---- signature table.
         //
         // Every NEW game address is resolved from the byte-signature table in
         // src/client/sig.cpp; a dead signature logs "Signature dead: <name>"
@@ -134,7 +126,7 @@ namespace mc::client {
             log::warn("必須シグネチャが不足しています (UI は無効になります)");
         }
 
-        // ---- the Horion-style module system and the game-renderer UI.
+        // ---- the module system and the game-renderer UI.
         //
         // The modules are constructed first; the render bridge then installs the
         // InGamePlayScreen::render hook and the UI-context constructor hook.
@@ -162,9 +154,10 @@ namespace mc::client {
 
         // ---- client-only chat output.
         //
-        // Runs FIRST because it also establishes GuiData, which is the anchor the
-        // send hook needs: ClientInstance is located by finding whoever points at
-        // GuiData, since no signature for ClientInstance works on this build.
+        // The UI-context constructor publishes the ClientInstance (instance.cpp);
+        // where the profile pins ciGuiData/guiVtable, GuiData is read from that
+        // shared_ptr. Retail builds whose offsets are not pinned fall back to the
+        // incremental heap walk in gamechat.cpp.
         chat::init();
 
         // ---- hotkeys: the primary way to drive the client.
@@ -181,25 +174,21 @@ namespace mc::client {
         // pumps, which is the only combination that works.
         log::info("inputhook: キーボードフックはワーカースレッドで設置します");
 
-        // ---- chat SEND choke point (secondary).
+        // ---- chat SEND choke point.
         //
-        // Defence in depth: if this build ever DOES route chat through the object
-        // we identified, this catches it too. Whether it is installed is reported
-        // as-is by `chatinput::status()` -- the status must never claim a hook that
-        // is not there.
+        // `ChatScreen::sendChat` is hooked where the signature resolves; it drops
+        // a client command before the packet is built. On builds where it does
+        // not resolve, the keyboard hook in inputhook.cpp is the interceptor and
+        // clears the text box. `status()` reports which one is actually up.
         (void)chatinput::init();
         log::info("chatinput: {}", chatinput::status());
 
         // ---- in-game feedback.
         //
-        // The game's own chat is not reachable yet for this build (the
-        // displayClientMessage / addMessage strings are absent and Horion's
-        // ClientInstance signatures return 0 hits), and drawing into the engine
-        // would mean writing a D3D12 renderer for RenderDragon. A layered
-        // topmost window is neither, and it is PROVEN to render above this game
-        // (verified live by OCR-ing a screenshot with the game foreground), so
-        // it is the feedback channel: inject confirmation, and every save/load
-        // result.
+        // The overlay is a layered topmost window, used for the injection line
+        // and for every result until the chat output (GuiData) is available --
+        // which on a retail build may be after the heap walk finishes. It never
+        // draws into the engine, so it cannot depend on a render feature.
         ui::init();
 
         // ---- inject feedback: ONE line on success.
@@ -225,9 +214,9 @@ namespace mc::client {
         log::info("chat: 注入メッセージ {} ({})", chatShown ? "チャットへ出力" : "オーバーレイのみ",
                   chat::status());
 
-        // ---- ItemStack capture is NOT started automatically: installing an
-        //      inline hook changes game code, so it only happens when the user
-        //      asks with F8. F6/F7 do not need it.
+        // ---- ItemStack capture is NOT started automatically: it installs inline
+        //      hooks in game code, so it only starts on request (F8). F6/F7 go
+        //      through the LocalPlayer lookup and do not need it.
         log::info("ItemStack 捕捉はオプトインです: ゲーム内で F8 を押してください");
 
         running = true;

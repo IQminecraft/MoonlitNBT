@@ -4,7 +4,8 @@
 //
 // WHY THIS EXISTS
 // ---------------
-// The objective moves every operation off the hotkeys and into the game's chat:
+// Operations are reachable from the game's chat, and the same actions also have
+// hotkey defaults (see hotkeys.hpp):
 //
 //     .nbt help     show the command list
 //     .nbt save     put the held item's SNBT in the chat AND on the clipboard
@@ -12,7 +13,7 @@
 //     .nbt snbt     apply the CLIPBOARD's SNBT to the held item
 //     .nbt dump     write the remembered SNBT out
 //     .items [f]    open the ITEM LIST panel inside the ClickGui (.item is an alias)
-//     .give <item>  give that item to the held slot (client-side)
+//     .give <item>  give that item to an EMPTY inventory slot (held stack if full)
 //     .eject        unload the client
 //
 // PREFIX POLICY (decided, see ownsPrefix in commands.cpp):
@@ -24,7 +25,7 @@
 //     every known prefix is fail-closed (never forwarded, even if execution fails).
 //
 // The ACTIONS are separated from the TRANSPORT that triggers them on purpose:
-// the SAME action has to be reachable from a hotkey (F6) and from a chat line
+// the SAME action is reachable from a hotkey (F6) and from a chat line
 // (`.nbt save`). Duplicating the bodies would let the two drift, and the chat
 // path is exactly where a divergence would go unnoticed.
 //

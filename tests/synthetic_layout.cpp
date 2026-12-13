@@ -1,6 +1,6 @@
 //
 // synthetic_layout.cpp - proves the gamenbt reader against a hand-built
-// CompoundTag / ListTag laid out exactly as docs/compound_layout.md specifies.
+// CompoundTag / ListTag laid out exactly as offline analysis notes specifies.
 //
 // This isolates the reader from Minecraft completely: if it can walk a fake
 // object built to the documented layout, it will walk a real one too.
@@ -196,7 +196,7 @@ namespace {
 } // namespace
 
 int main() {
-    std::printf("== synthetic layout tests (docs/compound_layout.md) ==\n\n");
+    std::printf("== synthetic layout tests (offline analysis notes) ==\n\n");
 
     // --------------------------------------------------------------- 1
     std::printf("[1] empty compound\n");

@@ -9,7 +9,7 @@
 // module owns the OUTPUT half -- appending a line to the game's own chat log
 // without constructing or sending any packet.
 //
-// HOW (all measured on 1.26.63.01 -- see docs/chat_re.md)
+// HOW (all measured on 1.26.63.01 -- see offline analysis notes)
 // ------------------------------------------------------
 //   * `GuiData::GuiMessages` is a `std::vector` at `GuiData+0x150`
 //     (first/last/end at +0x150/+0x158/+0x160), element size 0x110, and the
