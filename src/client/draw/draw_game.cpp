@@ -353,6 +353,13 @@ namespace mc::draw::backend {
             }
             void* item = nullptr;
             if (!mem::safeRead(holder, &item, sizeof(item)) || !item) return false;
+            // The wrapper dereferences [Item*+0xbc] and the icon path also reads
+            // Item+0x188 / +0x240. A pointer at the very end of a mapped run has
+            // a readable vtable but its tail crosses into an unmapped page: that
+            // passed the vtable-only check and crashed drawItemWrapper+0x135 on
+            // Education 1.26.34.0 (crash dump 2026-12-13 16:39:13). Require the
+            // whole Item-sized window to be readable.
+            if (!mem::isReadable(item, 0x2c0)) return false;
             void* itemVt = nullptr;
             return mem::safeRead(item, &itemVt, sizeof(itemVt)) && itemVt &&
                    mem::inMainModule(itemVt);
