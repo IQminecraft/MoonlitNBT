@@ -15,7 +15,7 @@ Minecraft Bedrock 用の注入型 DLL クライアント。ゲーム自身の UI
 
 バージョンは exe から自動検出して、内部のプロファイル表を切り替える。
 
-**1.26.63.01 は限定対応**。このビルドは ClientInstance の vtable と GuiData のオフセットが未固定のため、LocalPlayer と GuiData は従来どおりヒープ走査で解決する（カーソルの grab/release だけはスロット形状の検証で動く）。NBT・ClickGui・Items UI・`.give` は通常どおり使えるが、クライアント専用チャット出力は GuiData が見つかるまでオーバーレイ表示になる。
+**1.26.63.01 は限定対応**。このビルドは ClientInstance の vtable と GuiData のオフセットが未固定のため、LocalPlayer と GuiData はヒープ走査で解決する（カーソルの grab/release だけはスロット形状の検証で動く）。チャット遮断も `sendChat` デタッチが未設置（このビルド用のシグネチャ表が無い）なので、**キーボードフック経路が担当**する: 既知のクライアントコマンドは Enter を飲み込んで入力欄を空にし、未知の `.foo` は通常のチャットとして通す。入力欄を特定できない間は、その旨をログに警告する（遮断できるのはキー入力時のみ）。NBT・ClickGui・Items UI・`.give` は通常どおり使え、クライアント専用チャット出力は GuiData が見つかるまでオーバーレイ表示になる。
 
 ## できること
 
