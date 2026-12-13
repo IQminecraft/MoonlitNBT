@@ -531,6 +531,9 @@ if ($Target -in @('tests', 'all')) {
                     'src\core\x64len.cpp',
                     'src\nbt\tag.cpp', 'src\nbt\mojangson.cpp',
                     'src\nbt\binary_nbt.cpp') },
+        # Instruction length decoder (inline-hook relocation): immediate sizes.
+        @{ Name = 'x64len_tests'; Main = 'tests\test_x64len.cpp';
+           Src = @('src\core\x64len.cpp') },
         # Cursor ownership vs release success (P1-7): pure state machine.
         @{ Name = 'cursor_tests'; Main = 'tests\test_cursor.cpp'; Src = @() },
         # Foreground identity rule (P1-8): the pure accept/reject decision.

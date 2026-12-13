@@ -53,9 +53,18 @@ namespace mc::x64 {
             return false;
         }
 
-        // Immediate size for primary opcodes that carry one and have no ModRM.
-        // Returns -1 when not applicable.
-        int immSize1(std::uint8_t op) noexcept {
+        // Immediate size for primary opcodes that carry one WITHOUT a ModRM.
+        // Returns -1 when the opcode needs the ModRM form (or has no immediate).
+        //
+        // The operand-size and REX.W flags matter here:
+        //   * `48 B8+rd` is `mov r64, imm64` (8 bytes, not 4) -- measuring it as
+        //     4 cut a 10-byte instruction in half, which is the crash this
+        //     decoder exists to avoid;
+        //   * `66 B8+rd` / `66 68` / `66 05` use imm16;
+        //   * `A0..A3` (moffs) carry an ADDRESS-sized displacement (8, or 4 with
+        //     the 0x67 prefix).
+        int immSize1(std::uint8_t op, bool operandSize16, bool rexW,
+                     bool addressSize32) noexcept {
             switch (op) {
             case 0x04: case 0x0C: case 0x14: case 0x1C:
             case 0x24: case 0x2C: case 0x34: case 0x3C:   // AL, imm8
@@ -67,11 +76,18 @@ namespace mc::x64 {
                 return 1;
             case 0x05: case 0x0D: case 0x15: case 0x1D:
             case 0x25: case 0x2D: case 0x35: case 0x3D:   // eAX, imm32
-            case 0x68:                                     // push imm32
             case 0xA9:                                     // test eAX, imm32
-            case 0xB8: case 0xB9: case 0xBA: case 0xBB:    // mov r32, imm32
+            case 0x68:                                     // push imm32
+                return operandSize16 ? 2 : 4;
+            case 0xB8: case 0xB9: case 0xBA: case 0xBB:    // mov r32/64, imm
             case 0xBC: case 0xBD: case 0xBE: case 0xBF:
-                return 4;
+                return rexW ? 8 : (operandSize16 ? 2 : 4);
+            case 0xA0: case 0xA1: case 0xA2: case 0xA3:    // mov moffs
+                return addressSize32 ? 4 : 8;
+            case 0xC2: case 0xCA:                          // ret imm16
+                return 2;
+            case 0xC8:                                     // enter imm16, imm8
+                return 3;
             default:
                 return -1;
             }
@@ -86,11 +102,13 @@ namespace mc::x64 {
         std::size_t i = 0;
         bool rexW = false;
         bool operandSize16 = false;
+        bool addressSize32 = false;
         int prefixes = 0;
 
         // ---- legacy prefixes (at most 15 total instruction bytes)
         while (i < maxLen && prefixes < 14 && isLegacyPrefix(code[i])) {
             if (code[i] == 0x66) operandSize16 = true;
+            if (code[i] == 0x67) addressSize32 = true;
             ++i;
             ++prefixes;
         }
@@ -104,6 +122,7 @@ namespace mc::x64 {
             // encoding, but seen in the wild); consume them defensively.
             while (i < maxLen && isLegacyPrefix(code[i])) {
                 if (code[i] == 0x66) operandSize16 = true;
+                if (code[i] == 0x67) addressSize32 = true;
                 ++i;
             }
             if (i >= maxLen) return d;
@@ -230,6 +249,8 @@ namespace mc::x64 {
 
         // ---- ModRM
         bool modrm = false;
+        bool haveModrm = false;
+        std::uint8_t modrmReg = 0;
         if (twoByte) {
             // Almost all 0F opcodes have ModRM except these.
             switch (op2) {
@@ -256,6 +277,8 @@ namespace mc::x64 {
             const std::uint8_t modrmByte = code[i++];
             const std::uint8_t mod = modrmByte >> 6;
             const std::uint8_t rm  = modrmByte & 7;
+            haveModrm = true;
+            modrmReg = (modrmByte >> 3) & 7;
 
             if (mod != 3) {
                 if (rm == 4) {
@@ -281,41 +304,39 @@ namespace mc::x64 {
         }
 
         // ---- immediate
+        //
+        // The ModRM form and the no-ModRM form are decided separately: `69` and
+        // `6B` (imul with immediate) were missing entirely, `F6/F7` added the
+        // immediate for every reg field (over-long for not/neg/mul/div), and
+        // `48 B8+rd` is an imm64, not an imm32.
         if (!twoByte) {
-            const int imm = immSize1(op);
+            const int imm = immSize1(op, operandSize16, rexW, addressSize32);
             if (imm > 0) {
                 i += static_cast<std::size_t>(imm);
-            } else if (modrm) {
-                // Group 1/2/3/5 style opcodes with an imm8 or imm32.
+            } else if (haveModrm) {
                 switch (op) {
-                case 0x80: case 0x83: case 0xC0: case 0xC1:
-                case 0xC6: case 0xF6:
+                case 0x80: case 0x83: case 0xC0: case 0xC1: case 0xC6:
                     i += 1;
                     break;
-                case 0x81: case 0xC7: {
-                    // Operand-size dependent: 2 bytes with 0x66, else 4. REX.W
-                    // does NOT change the immediate size for these.
+                case 0x81: case 0xC7:
+                    // Operand-size dependent; REX.W does NOT change these.
                     i += operandSize16 ? 2 : 4;
                     break;
-                }
-                case 0xF7:
-                    i += (op == 0xF7) ? (operandSize16 ? 2 : 4) : 0;
+                case 0x69:   // imul r, r/m, imm16/32
+                    i += operandSize16 ? 2 : 4;
+                    break;
+                case 0x6B:   // imul r, r/m, imm8
+                    i += 1;
+                    break;
+                case 0xF6:   // group 3: only /0 (test) and /1 (test) carry imm8
+                    if (modrmReg == 0 || modrmReg == 1) i += 1;
+                    break;
+                case 0xF7:   // group 3: only /0 and /1 carry imm16/32
+                    if (modrmReg == 0 || modrmReg == 1) i += operandSize16 ? 2 : 4;
                     break;
                 default:
                     break;
                 }
-                if (op == 0xF6) {
-                    // Only /0 and /1 have an imm8; the ModRM reg field decides.
-                    // We already added 1 above, which is correct for the common
-                    // test/not-imm cases; /2../7 would be over-long by 1 which
-                    // is harmless because callers only need a lower bound
-                    // boundary check. Correct it here.
-                    const std::uint8_t reg = (code[d.opcodeOffset + 1] >> 3) & 7;
-                    if (reg != 0 && reg != 1) i -= 1;
-                }
-            }
-            if (rexW) {
-                // Nothing extra; REX.W only widens the operand, not the encoding.
             }
         } else {
             // A few 0F opcodes carry an immediate.
