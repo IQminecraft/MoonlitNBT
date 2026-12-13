@@ -510,9 +510,27 @@ namespace mc::chat {
             auto add = reinterpret_cast<AddMessageFn>(game::va(game::P().addMessage));
             add(gui, msg, kAddFlags);
 
-            // `_addMessage` MOVES the argument, leaving it empty, so destroying
-            // it here is a no-op that keeps the stack slot clean.
-            reinterpret_cast<DtorFn>(game::va(game::P().msgDtor))(msg);
+            // `_addMessage` normally MOVES the argument, leaving the text empty, so
+            // destroying it here is a no-op. On Education it does NOT empty the
+            // source: the vector ends up sharing our string pointers, and calling
+            // the destructor freed what the stored message still referenced. The
+            // NEXT post then copied a freed GuiMessage and died in the game's copy
+            // constructor (its std::string "capacity" was garbage, the allocation
+            // failed and the game asserts on a null operator new).
+            //
+            // Only destroy the message when the move really emptied it.
+            const auto* textAfter =
+                reinterpret_cast<const MsvcString*>(msg + game::P().msgText);
+            if (textAfter->size == 0) {
+                reinterpret_cast<DtorFn>(game::va(game::P().msgDtor))(msg);
+            } else {
+                static bool s_logged = false;
+                if (!s_logged) {
+                    s_logged = true;
+                    log::info("chat: _addMessage が引数を move しないため、送信後の"
+                              "破棄を省略します ({} バイト残存)", textAfter->size);
+                }
+            }
             ctx->ok = true;
         }
 
