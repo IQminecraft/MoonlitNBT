@@ -457,15 +457,14 @@ namespace mc::chat {
             void* gui = g_guiData.load();
             if (!gui || !looksLikeGuiData(gui)) return;
 
-            const auto* b = static_cast<const std::uint8_t*>(gui);
-            auto* first = *reinterpret_cast<std::uint8_t* const*>(b + game::P().guiMessages);
-            auto* last = *reinterpret_cast<std::uint8_t* const*>(b + game::P().guiMessages + 8);
-            const bool haveTemplate = first && last && last > first;
-
-            // Prefer the template: it carries the game's own colour and timing fields,
-            // so a client line looks like every other line. Fall back to a from-scratch
-            // message when the log is empty (a fresh session), which is the case that
-            // used to make every client message impossible.
+            // ALWAYS build the message from scratch. Copying the last message
+            // (the old "template") crashed on Education 1.26.34.0: the game's
+            // GuiMessage copy ctor walked a string with a corrupt size and died
+            // in VCRUNTIME140!memmove (crash dump 2026-12-13 16:26:26, return
+            // address minecraft_windows+0x1bd9593, i.e. inside the copy ctor).
+            // The stored 0x110-byte element is moved shallowly by _addMessage, so
+            // a deep copy of it is not safe. A from-scratch message has worked on
+            // every build (it is the session-first-post path).
             //
             // A fixed buffer, NOT `msg[game::P().msgSize]`: that was a VLA (a GNU
             // extension) whose stack size came from a profile field. A wrong value
@@ -478,33 +477,9 @@ namespace mc::chat {
                 return;
             }
             alignas(16) std::uint8_t msg[kMaxMsgSize]{};
-            if (haveTemplate) {
-                const void* tpl = last - msgSize;
-                std::memset(msg, 0, msgSize);
-                auto copyCtor = reinterpret_cast<CopyCtorFn>(game::va(game::P().msgCopyCtor));
-                copyCtor(msg, tpl);
-
-                // Replace the text fields the game will use. Every other field keeps
-                // the value the copy constructor produced from the template, which is
-                // what keeps colours and timings valid.
-                if (!setString(*reinterpret_cast<MsvcString*>(msg + game::P().msgText),
-                               *ctx->text) ||
-                    // fullMsg is what is actually drawn; the author prefix is part of it
-                    !setString(*reinterpret_cast<MsvcString*>(msg + game::P().msgFull),
-                               *ctx->text) ||
-                    !setString(*reinterpret_cast<MsvcString*>(msg + game::P().msgAuthor), kAuthor)) {
-                    reinterpret_cast<DtorFn>(game::va(game::P().msgDtor))(msg);
-                    return;
-                }
-                // Silence TTS and drop the template's xuid: a client-only line must
-                // not speak, and must not claim to come from a real player.
-                setString(*reinterpret_cast<MsvcString*>(msg + game::P().msgTts), "");
-                setString(*reinterpret_cast<MsvcString*>(msg + game::P().msgXuid), "");
-            } else {
-                if (!buildFreshMessage(msg, *ctx->text)) {
-                    reinterpret_cast<DtorFn>(game::va(game::P().msgDtor))(msg);
-                    return;
-                }
+            if (!buildFreshMessage(msg, *ctx->text)) {
+                reinterpret_cast<DtorFn>(game::va(game::P().msgDtor))(msg);
+                return;
             }
 
             auto add = reinterpret_cast<AddMessageFn>(game::va(game::P().addMessage));
