@@ -192,6 +192,12 @@ namespace mc::draw::backend {
         // flush of the same pass, so they are cleared at the START of the next
         // flush (previous pass has finished by then).
         std::deque<std::string> g_textStore;
+        // Strings appended in the UI-context CONSTRUCTOR. They are queued before
+        // this pass's flush, so they must outlive it (the game consumes the
+        // queue AFTER our flush returns). The marker is the only writer and is
+        // rate-limited to one per second, so a small bounded ring is enough;
+        // clearing this store at flush time was the lifetime bug.
+        std::deque<std::string> g_ctorTextStore;
 
         // slot 16: fillRectangle(this, RectangleArea const*, mce::Color const*, float)
         using FillRectangleFn = void (*)(void* self, const RectArea* rect,
@@ -748,7 +754,7 @@ namespace mc::draw::backend {
         // observed to render.
         bool appendTextSlot5(void* ctx, const RectArea& area, std::string_view text,
                              const Color4& color, float fontSize, int alignment, bool shadow,
-                             DrawTextFn textFn) {
+                             DrawTextFn textFn, bool ctorPass = false) {
             if (!g_haveTemplate) {
                 if (g_textFailLogs < 3) {
                     ++g_textFailLogs;
@@ -768,9 +774,16 @@ namespace mc::draw::backend {
             }
 
             // Keep the characters alive until the game's flush of this pass has
-            // consumed the string_view.
-            g_textStore.emplace_back(text.substr(0, utf8SafeLength(text)));
-            const std::string& stored = g_textStore.back();
+            // consumed the string_view. Constructor-time strings outlive their
+            // own pass's flush, so they go to a separate bounded store that the
+            // flush does not clear (marker lifetime bug).
+            constexpr std::size_t kCtorStoreLimit = 8;
+            if (ctorPass && g_ctorTextStore.size() >= kCtorStoreLimit) {
+                g_ctorTextStore.pop_front();
+            }
+            std::deque<std::string>& store = ctorPass ? g_ctorTextStore : g_textStore;
+            store.emplace_back(text.substr(0, utf8SafeLength(text)));
+            const std::string& stored = store.back();
             const GameStringView view{stored.data(), stored.size()};
 
             TextMeasureData tm;
@@ -873,7 +886,7 @@ namespace mc::draw::backend {
         const int textApi = p.textApi == 4 ? 4 : flags.textApi;
         if (textApi == 5 && haveSlot5) {
             (void)appendTextSlot5(uiContext, mark, "MARKER-OK", magenta, 1.0f, 0, false,
-                                  reinterpret_cast<DrawTextFn>(slot5));
+                                  reinterpret_cast<DrawTextFn>(slot5), /*ctorPass=*/true);
         } else {
             (void)appendText(uiContext, mark, "MARKER-OK", magenta, 1.0f, 0, false,
                              reinterpret_cast<DrawDebugTextFn>(textFnRaw));
@@ -952,8 +965,10 @@ namespace mc::draw::backend {
                           (mc::perf::nowUs() - perfVtable) / 1);
             }
         }
-        // The string_views handed to slot 5 belonged to the previous pass, whose
-        // flush has completed by now.
+        // The string_views handed to slot 5 by THIS flush belonged to the
+        // previous pass, whose flush has completed by now. Constructor-time
+        // strings live in g_ctorTextStore and are deliberately NOT cleared here:
+        // they are still in this pass's game queue.
         g_textStore.clear();
         // Diagnostics: log every step of the first few operations so a crash can
         // be pinned to one call. This is what turns "the game vanished" into
