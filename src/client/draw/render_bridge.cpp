@@ -248,6 +248,7 @@ namespace mc::renderbridge {
             void* ci = instance::clientInstance();
             if (!ci) return;
             const auto& p = game::P();
+            bool released = false;
             if (uiOpen) {
                 // Arm the suppression BEFORE releasing, otherwise the game grabs
                 // again in the same frame and the cursor never appears.
@@ -256,14 +257,17 @@ namespace mc::renderbridge {
                 // No raw mouse at all while the UI owns it: this is what stops
                 // the attack and the hotbar scroll, which no message hook could.
                 (void)setRawMouseEnabled(false);
-                if (!instance::release()) {
+                released = instance::release();
+                if (!released) {
                     // The slot is not callable (Trust::cursor object whose slot
                     // moved, or a build with no pinned release). Win32 is the
                     // safety net -- it is what Education used before slot 312
-                    // was pinned, and it is still better than no cursor at all.
+                    // was pinned.
                     ShowCursor(TRUE);
                     ClipCursor(nullptr);
                     ReleaseCapture();
+                    log::warn("cursor: release を呼べませんでした "
+                              "(Win32 フォールバックのみ。UI 中は自前カーソルを表示します)");
                 }
             } else {
                 g_grabSuppress.store(false, std::memory_order_relaxed);
@@ -285,7 +289,11 @@ namespace mc::renderbridge {
                     log::info("cursor: ゲームの grab を {} 回抑止しました", suppressed);
                 }
             }
-            g_cursorReleased.store(uiOpen, std::memory_order_relaxed);
+            // The flag means "the game's mouse is actually released by us". A
+            // failed release must not claim it: that hid the self-drawn cursor
+            // next to a mouse the game still owned, and made shutdown skip the
+            // grab because it believed the state was already clean.
+            g_cursorReleased.store(uiOpen && released, std::memory_order_relaxed);
             if (uiOpen) {
                 log::info("cursor: {} を呼びました (uiOpen=true)",
                           instance::releaseFunction()
