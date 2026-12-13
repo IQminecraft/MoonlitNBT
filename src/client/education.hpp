@@ -30,9 +30,11 @@ namespace mc::edu {
     // still have a working renderer, and this overlay must not depend on NBT.
     void initialize();
 
-    // Called from the UI-context constructor detour with the live ClientInstance.
-    // Validates the CI vtable and the SceneStack member before publishing it.
-    bool observeClientInstance(void* ci);
+    // Called from the UI-context constructor detour with the ClientInstance that
+    // mc::instance already published as Trust::full. Validates the SceneStack
+    // member (read-only) and remembers it for the diagnostics close path; the CI
+    // identity itself is not re-checked here.
+    bool observeSceneStack(void* ci);
 
     // True only when the executable is Education 1.26.34.0 AND every signature
     // used by the overlay resolved at the expected RVA. Unknown builds are false.

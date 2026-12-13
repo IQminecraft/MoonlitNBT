@@ -63,11 +63,9 @@ namespace mc::renderbridge {
         // this through the ClientInstance vtable:
         //     slot 281 (+0x8C8) = release  (called when the GUI OPENS)
         //     slot 280 (+0x8C0) = grab     (called when the GUI CLOSES)
-        // Both take only `this`. We never call a slot we have not validated.
-        void*                     g_clientInstance{nullptr};
-        void*                     g_ciFromContext{nullptr};
-        void*                     g_ciRelease{nullptr};   // slot 281
-        void*                     g_ciGrab{nullptr};      // slot 280
+        // Both take only `this`. The instance itself is owned by mc::instance
+        // (it validates the CI and holds the grab/release slot targets); this
+        // file only decides WHEN to call them.
         std::atomic<bool>         g_guiOpenLast{false};
         std::atomic<bool>         g_cursorReleased{false};
 
@@ -223,77 +221,25 @@ namespace mc::renderbridge {
             return p && mem::inMainModule(p) && mem::isExecutable(p);
         }
 
-        // The ClientInstance is identified by its primary vtable, which the
-        // profile pins per build (Education: RVA 0xCC6C210). Slot 13 is the
-        // LocalPlayer getter, NOT the GuiData getter -- the old code called it
-        // as an identity check and happened to accept the LocalPlayer pointer.
-        // A vtable compare is both stricter and free of side effects.
-        [[nodiscard]] bool validateClientInstance(void* ci) {
-            const auto& p = game::P();
-            if (p.ciSlotGrab <= 0 || p.ciSlotRelease <= 0) {
-                return false;   // CI vtable slots not pinned for this build
-            }
-            if (!ci || mem::inMainModule(ci)) return false;
-            void* vt = nullptr;
-            if (!mem::safeRead(ci, &vt, sizeof(vt)) || !vt || !mem::inMainModule(vt)) {
-                return false;
-            }
-            if (p.ciVtable) {
-                void* expected = game::va(p.ciVtable);
-                if (!expected || vt != expected) {
-                    log::warn("cursor: ClientInstance の vtable {:p} が期待値 {:p} と "
-                              "一致しません", vt, expected);
-                    return false;
-                }
-            }
-
-            void* release = nullptr;
-            void* grab = nullptr;
-            if (!mem::safeRead(static_cast<void**>(vt) + p.ciSlotRelease, &release,
-                               sizeof(release)) ||
-                !mem::safeRead(static_cast<void**>(vt) + p.ciSlotGrab, &grab,
-                               sizeof(grab))) {
-                return false;
-            }
-            if (!executableInModule(release) || !executableInModule(grab) ||
-                release == grab) {
-                return false;
-            }
-            const auto& mod = mem::mainModule();
-            const auto rva = [&](const void* ptr) {
-                return reinterpret_cast<std::uintptr_t>(ptr) -
-                       reinterpret_cast<std::uintptr_t>(mod.base);
-            };
-            log::info("cursor: 照合 ci={:p} vtable={:p} / "
-                      "grab(slot{})={:#x} release(slot{})={:#x}",
-                      ci, vt, p.ciSlotGrab, rva(grab), p.ciSlotRelease,
-                      rva(release));
-            g_ciRelease = release;
-            g_ciGrab = grab;
-            // Have the suppression ready before the first UI opens.
-            (void)installGrabSuppression(grab);
-            return true;
-        }
-
         // Applies the cursor state for "one of our UIs is open". Called on
         // transitions only.
         void applyCursor(bool uiOpen) {
-            if (!g_clientInstance) return;
-            const bool education = game::P().id == "1.26.34.00";
+            void* ci = instance::clientInstance();
+            if (!ci) return;
+            const auto& p = game::P();
             if (uiOpen) {
                 // Arm the suppression BEFORE releasing, otherwise the game grabs
                 // again in the same frame and the cursor never appears.
-                (void)installGrabSuppression(g_ciGrab);
+                (void)installGrabSuppression(instance::grabFunction());
                 g_grabSuppress.store(true, std::memory_order_relaxed);
                 // No raw mouse at all while the UI owns it: this is what stops
                 // the attack and the hotbar scroll, which no message hook could.
                 (void)setRawMouseEnabled(false);
-                if (g_ciRelease) {
-                    reinterpret_cast<void (*)(void*)>(g_ciRelease)(g_clientInstance);
-                } else if (education) {
-                    // Only reached when the profile's slot could not be
-                    // validated. Education does pin release (slot 312), so this
-                    // is a safety net rather than the normal path.
+                if (!instance::release()) {
+                    // The slot is not callable (Trust::cursor object whose slot
+                    // moved, or a build with no pinned release). Win32 is the
+                    // safety net -- it is what Education used before slot 312
+                    // was pinned, and it is still better than no cursor at all.
                     ShowCursor(TRUE);
                     ClipCursor(nullptr);
                     ReleaseCapture();
@@ -305,10 +251,12 @@ namespace mc::renderbridge {
                 (void)setRawMouseEnabled(true);
                 // Our OWN grab must go through the trampoline: the detour above
                 // would otherwise drop it.
-                if (g_grabOriginal && g_grabHook && g_grabHook->target() == g_ciGrab) {
-                    reinterpret_cast<void (*)(void*)>(g_grabOriginal)(g_clientInstance);
-                } else if (g_ciGrab) {
-                    reinterpret_cast<void (*)(void*)>(g_ciGrab)(g_clientInstance);
+                void* grab = instance::grabFunction();
+                if (g_grabOriginal && g_grabHook && grab &&
+                    g_grabHook->target() == grab) {
+                    reinterpret_cast<void (*)(void*)>(g_grabOriginal)(ci);
+                } else {
+                    (void)instance::grab();
                 }
                 const auto suppressed =
                     g_grabSuppressedCount.exchange(0, std::memory_order_relaxed);
@@ -317,15 +265,16 @@ namespace mc::renderbridge {
                 }
             }
             g_cursorReleased.store(uiOpen, std::memory_order_relaxed);
-            const auto& p = game::P();
             if (uiOpen) {
                 log::info("cursor: {} を呼びました (uiOpen=true)",
-                          g_ciRelease ? std::format("release(slot{})", p.ciSlotRelease)
-                                      : std::string("release(未固定)"));
+                          instance::releaseFunction()
+                              ? std::format("release(slot{})", p.ciSlotRelease)
+                              : std::string("release(未固定)"));
             } else {
                 log::info("cursor: {} を呼びました (uiOpen=false)",
-                          g_ciGrab ? std::format("grab(slot{})", p.ciSlotGrab)
-                                   : std::string("grab(未固定)"));
+                          instance::grabFunction()
+                              ? std::format("grab(slot{})", p.ciSlotGrab)
+                              : std::string("grab(未固定)"));
             }
         }
 
@@ -500,7 +449,7 @@ namespace mc::renderbridge {
             // Cursor grab/release follows the UI state. Without this the game
             // keeps the mouse captured for camera look, so a panel is unusable:
             // "the cursor is not visible and the view turns slowly".
-            if (g_clientInstance) {
+            if (instance::clientInstance()) {
                 if (uiOpen != g_guiOpenLast.load(std::memory_order_relaxed)) {
                     g_guiOpenLast.store(uiOpen, std::memory_order_relaxed);
                     applyCursor(uiOpen);
@@ -565,80 +514,39 @@ namespace mc::renderbridge {
             // frame.
             draw::backend::observeContext(self);
 
-            // Publish the ClientInstance for the chat/GuiData path. The ctor
+            // Publish the ClientInstance in the ONE module that owns it. The ctor
             // argument is authoritative; ctx+0x08 is the fallback the static
-            // analysis pinned. This runs on every context construction, but
-            // instance::observe() returns immediately once the same pointer is
-            // already published, so it costs one atomic load per frame.
+            // analysis pinned. instance::observe() returns immediately once the
+            // same pointer is published, so this costs one atomic load per frame.
+            //
+            // A world switch destroys and rebuilds the instance: the new object
+            // is re-validated (a freed one must never receive grab/release), and
+            // the cursor state is forgotten so the next frame re-applies the
+            // release if one of our UIs is open.
             if (clientInstance) {
-                // The Education direct Play overlay has its own ClientInstance
-                // validation (CI vtable + SceneStack member), independent of the
-                // NBT profile.
-                (void)edu::observeClientInstance(clientInstance);
+                const bool had = g_cursorReleased.load(std::memory_order_relaxed);
                 if (!instance::observe(clientInstance)) {
                     (void)instance::observeContext(self);
                 }
-            }
-
-            // ClientInstance: the ctor argument is the authoritative one, but it
-            // is RE-CHECKED whenever it changes. A world switch destroys and
-            // rebuilds the client instance, and the old pointer would then point
-            // into freed memory -- calling grab/release on it is a crash waiting
-            // to happen. Validation is skipped while the pointer is unchanged, so
-            // this costs nothing per frame.
-            const bool cursorContext = g_inGame.load(std::memory_order_relaxed) ||
-                                       screenContext == g_sceneScreenContext.load(
-                                                            std::memory_order_relaxed);
-            const auto& prof = game::P();
-            const bool canUseCi = prof.ciVtable != 0 ||
-                                  (prof.ciSlotGrab > 0 && prof.ciSlotRelease > 0);
-            if (clientInstance && clientInstance != g_clientInstance && cursorContext &&
-                canUseCi) {
-                // No game function is called here any more: the CI vtable is
-                // the identity check. (Slot 13 used to be called as a GuiData
-                // getter; it is the LocalPlayer getter.)
-                static void*         s_lastCi = nullptr;
-                static std::uint64_t s_lastTryMs = 0;
-                const std::uint64_t now = GetTickCount64();
-                if (clientInstance == s_lastCi && now - s_lastTryMs < 1000) {
-                    // Same instance failed a moment ago; try again later.
-                } else {
-                    s_lastCi = clientInstance;
-                    s_lastTryMs = now;
-                    void* fromCtx = nullptr;
-                    mem::safeRead(static_cast<std::uint8_t*>(self) + 0x08, &fromCtx,
-                                  sizeof(fromCtx));
-                    g_ciFromContext = fromCtx;
-                    log::info("cursor: ClientInstance が変わりました ({:p} -> {:p}, "
-                              "ctx+0x08={:p} {})",
-                              g_clientInstance, clientInstance, fromCtx,
-                              clientInstance == fromCtx ? "(同一)" : "(異なる)");
-                    const bool had = g_cursorReleased.load();
-                    if (validateClientInstance(clientInstance)) {
-                        g_clientInstance = clientInstance;
-                        // The new instance was never released by us; forget the old
-                        // state so the next frame re-applies release if a UI is open.
-                        g_cursorReleased.store(false);
-                        g_guiOpenLast.store(false);
-                        if (had) {
-                            log::info("cursor: ワールド切替のためカーソル状態を再適用します");
-                        }
-                    } else {
-                        log::warn("cursor: ClientInstance を検証できないため "
-                                  "grab/release は行いません");
-                        if (game::P().id == "1.26.34.00") {
-                            // Keep the old Win32 safety net for Education: the
-                            // chat/GuiData path does not depend on this, but a
-                            // failed slot means the cursor would otherwise never
-                            // appear.
-                            g_clientInstance = clientInstance;
-                            g_ciGrab = nullptr;
-                            g_ciRelease = nullptr;
-                            g_cursorReleased.store(false);
-                            g_guiOpenLast.store(false);
-                            log::warn("cursor: Education は Win32 fallback を使用します");
-                        }
+                void* ci = instance::clientInstance();
+                static void* s_lastCursorCi = nullptr;
+                if (ci && ci != s_lastCursorCi) {
+                    s_lastCursorCi = ci;
+                    g_cursorReleased.store(false, std::memory_order_relaxed);
+                    g_guiOpenLast.store(false, std::memory_order_relaxed);
+                    log::info("cursor: ClientInstance={:p} を採用しました "
+                              "(信頼={}, LocalPlayer slot={})",
+                              ci, instance::trustName(instance::trust()),
+                              game::P().ciSlotLocalPlayer);
+                    if (had) {
+                        log::info("cursor: ワールド切替のためカーソル状態を再適用します");
                     }
+                }
+                // Education's Play overlay additionally reads the live
+                // SceneStack member. That validation (read-only) stays in
+                // education.cpp; the CI identity itself is instance's job.
+                if (ci && instance::trust() == instance::Trust::full) {
+                    (void)edu::observeSceneStack(ci);
                 }
             }
             const bool ours = g_inGame.load(std::memory_order_relaxed) ||
@@ -866,7 +774,7 @@ namespace mc::renderbridge {
         // Game-side suppression hooks are our code too.
         suppress::setActive(false);
         suppress::remove();
-        if (g_clientInstance && g_cursorReleased.load()) {
+        if (instance::clientInstance() && g_cursorReleased.load()) {
             applyCursor(false);
         }
         // Remove the grab hook BEFORE anything else: it must never outlive us.

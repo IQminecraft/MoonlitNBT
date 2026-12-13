@@ -7,6 +7,7 @@
 #include "education_pack.hpp"
 #include "game.hpp"
 #include "game_profile.hpp"
+#include "instance.hpp"
 #include "sig.hpp"
 
 #include "../core/log.hpp"
@@ -32,12 +33,10 @@ namespace mc::edu {
         constexpr std::uintptr_t kPreferredBase     = 0x140000000ull;
         constexpr std::uintptr_t kUiSceneRenderRva  = 0x7AC00D0;
         constexpr std::uintptr_t kUiContextCtorRva  = 0x30B8C40;
-        constexpr std::uintptr_t kCiVtableRva       = 0xCC6C210;
         constexpr std::uintptr_t kSceneStackVtableRva = 0xCC2A8E0;
         constexpr std::uintptr_t kSceneStackEmptyRva  = 0x7A79F50;
         constexpr std::uintptr_t kSceneStackSizeRva   = 0x7A79F60;
         constexpr std::uintptr_t kSceneStackPopRva    = 0x7A7B000;
-        constexpr std::uintptr_t kCiVtable          = kPreferredBase + kCiVtableRva;
         constexpr std::uintptr_t kSceneStackVtable  = kPreferredBase + kSceneStackVtableRva;
         constexpr std::uintptr_t kSceneStackEmpty   = kPreferredBase + kSceneStackEmptyRva;
         constexpr std::uintptr_t kSceneStackSize    = kPreferredBase + kSceneStackSizeRva;
@@ -63,8 +62,6 @@ namespace mc::edu {
 
         bool          g_initialized{false};
         bool          g_build{false};
-        void*         g_ci{};
-        bool          g_ciValidated{false};
         void*         g_sceneStack{};
         std::string   g_rejectReason;
         std::string   g_detectDetail;
@@ -332,22 +329,17 @@ namespace mc::edu {
 
         // Reads and validates the live SceneStack member. This is read-only;
         // no game function is called here.
+        //
+        // The ClientInstance identity is NOT checked here any more: mc::instance
+        // owns that check (vtable compare) and only hands out a Trust::full
+        // pointer, so this function starts from an already verified CI and
+        // proves the one member the Play overlay needs.
         bool validateSceneStack(void* ci, std::string* why) {
             const auto reject = [&](std::string reason) {
                 if (why) *why = std::move(reason);
                 return false;
             };
             if (!ci || mem::inMainModule(ci)) return reject("ClientInstance is null/module");
-
-            void* vt = nullptr;
-            if (!readAt(ci, vt) || !vt) {
-                return reject("ClientInstance vtable unreadable");
-            }
-            void* expectedCi = game::va(kCiVtable);
-            if (!expectedCi || vt != expectedCi) {
-                return reject(std::format("ClientInstance vtable {:#x} != {:#x}",
-                                          rvaOf(vt), kCiVtableRva));
-            }
 
             void* stack = nullptr;
             if (!readAt(static_cast<std::uint8_t*>(ci) + kCiSceneStack, stack) ||
@@ -445,9 +437,7 @@ namespace mc::edu {
         }
 
         void release() {
-            g_ci = nullptr;
             g_sceneStack = nullptr;
-            g_ciValidated = false;
             g_pendingClose = false;
             g_latch.reset();
             g_shouldShow = false;
@@ -467,26 +457,30 @@ namespace mc::edu {
         }
     }
 
-    bool observeClientInstance(void* ci) {
+    bool observeSceneStack(void* ci) {
         if (!g_build || !ci) return false;
-        if (g_ciValidated && ci == g_ci) return true;
+        // The ctor detour calls this every frame; re-validating an unchanged
+        // instance would be pointless reads. A CI change is detected by pointer.
+        static void* s_lastCi = nullptr;
+        if (ci == s_lastCi && g_sceneStack) return true;
 
         std::string why;
         if (!validateSceneStack(ci, &why)) {
             if (why != g_rejectReason) {
                 g_rejectReason = why;
-                log::warn("edu: ClientInstance/SceneStack を検証できません: {}", why);
+                log::warn("edu: SceneStack を検証できません: {}", why);
             }
+            s_lastCi = nullptr;
+            g_sceneStack = nullptr;
             return false;
         }
         void* stack = nullptr;
         (void)readAt(static_cast<std::uint8_t*>(ci) + kCiSceneStack, stack);
-        g_ci = ci;
+        s_lastCi = ci;
         g_sceneStack = stack;
-        g_ciValidated = true;
         g_rejectReason.clear();
-        log::info("edu: ClientInstance={:p} SceneStack={:p} (vtable {:#x}) を検証しました",
-                  ci, stack, kSceneStackVtableRva);
+        log::info("edu: SceneStack={:p} を検証しました (vtable {:#x})", stack,
+                  kSceneStackVtableRva);
         return true;
     }
 
@@ -590,19 +584,19 @@ namespace mc::edu {
             log::warn("edu: Play は無効です (Education 1.26.34.0 ではない)");
             return false;
         }
-        if (!g_ci || !g_ciValidated) {
+        void* ci = instance::clientInstance();
+        if (!ci || instance::trust() != instance::Trust::full) {
             log::warn("edu: Play を実行できません (ClientInstance 未検証)");
             return false;
         }
 
         std::string why;
-        if (!validateSceneStack(g_ci, &why)) {
+        if (!validateSceneStack(ci, &why)) {
             log::warn("edu: Play 直前に SceneStack 検証が失敗しました: {}", why);
-            g_ciValidated = false;
             return false;
         }
         void* stack = nullptr;
-        (void)readAt(static_cast<std::uint8_t*>(g_ci) + kCiSceneStack, stack);
+        (void)readAt(static_cast<std::uint8_t*>(ci) + kCiSceneStack, stack);
         g_sceneStack = stack;
         if (!stack) return false;
 
