@@ -251,7 +251,25 @@ namespace mc::commands {
             sayFail(".nbt load 失敗: 適用できませんでした (ログ参照)");
             return false;
         }
-        sayOk(".nbt load OK (アイテムを丸ごと置き換え)");
+        // Authoritative side: re-apply the SAME saved SNBT to the ServerPlayer's
+        // selected stack. `loadFromSnbt` parses a fresh tag, so the cached save
+        // data is not consumed twice (loadLive's internal copy is not reused).
+        bool authApplied = false;
+        if (player::authoritativeAvailable()) {
+            if (void* auth = player::authoritativeSelectedItem()) {
+                std::string authNote;
+                authApplied = transfer::loadFromSnbt(auth, transfer::saved().snbt, &authNote);
+                log::info("[cmd] .nbt load: 権威側 {:p} に{}", auth,
+                          authApplied ? "適用" : "適用失敗");
+                if (!authApplied) log::warn("[cmd] .nbt load: 権威側失敗: {}", authNote);
+            } else {
+                log::info("[cmd] .nbt load: 権威側の手持ちを取得できず表示のみ");
+            }
+        }
+        const std::string mirror =
+            authApplied ? "・実体反映あり"
+                        : (player::authoritativeAvailable() ? "・表示のみ" : std::string{});
+        sayOk(".nbt load OK (アイテムを丸ごと置き換え)" + mirror);
         return true;
     }
 
@@ -269,7 +287,24 @@ namespace mc::commands {
             sayFail(".nbt snbt 失敗: " + note);
             return false;
         }
-        sayOk(".nbt snbt OK: " + note);
+        // Authoritative side: the same clipboard SNBT to the ServerPlayer's
+        // selected stack (a fresh parse, no shared tag state).
+        bool authApplied = false;
+        if (player::authoritativeAvailable()) {
+            if (void* auth = player::authoritativeSelectedItem()) {
+                std::string authNote;
+                authApplied = transfer::loadFromSnbt(auth, snbt, &authNote);
+                log::info("[cmd] .nbt snbt: 権威側 {:p} に{}", auth,
+                          authApplied ? "適用" : "適用失敗");
+                if (!authApplied) log::warn("[cmd] .nbt snbt: 権威側失敗: {}", authNote);
+            } else {
+                log::info("[cmd] .nbt snbt: 権威側の手持ちを取得できず表示のみ");
+            }
+        }
+        const std::string mirror =
+            authApplied ? "・実体反映あり"
+                        : (player::authoritativeAvailable() ? "・表示のみ" : std::string{});
+        sayOk(".nbt snbt OK: " + note + mirror);
         return true;
     }
 
