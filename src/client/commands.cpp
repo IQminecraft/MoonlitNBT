@@ -391,14 +391,40 @@ namespace mc::commands {
                           slot, again, target,
                           again == target ? "同一" : "別オブジェクト (コピー)");
             }
+            // Authoritative (integrated-server) write. The stack written above is
+            // the CLIENT COPY: it is what the UI shows, and it is replaced on the
+            // next inventory update. The same SNBT goes to the ServerPlayer's
+            // inventory at the SAME slot number (only available on builds whose
+            // ServerPlayer chain is pinned).
+            bool authApplied = false;
+            if (player::authoritativeAvailable()) {
+                void* auth = (slot >= 0) ? player::authoritativeInventoryItem(slot)
+                                         : player::authoritativeSelectedItem();
+                if (auth) {
+                    std::string authNote;
+                    authApplied = transfer::loadFromSnbt(auth, snbt, &authNote);
+                    log::info("[cmd] give: 権威側 {:p} (slot={}) に{}", auth, slot,
+                              authApplied ? "適用" : "適用失敗");
+                    if (!authApplied) {
+                        log::warn("[cmd] give: 権威側の適用に失敗: {}", authNote);
+                    }
+                } else {
+                    log::info("[cmd] give: 権威側の ItemStack を取得できないため表示のみ");
+                }
+            }
             const std::string variant =
                 (job.aux != 0 || !job.tagSnbt.empty())
                     ? std::format(" (aux={}{})", job.aux,
                                   job.tagSnbt.empty() ? "" : ", tag付き")
                     : std::string{};
             log::info("[cmd] give: {} x{} -> {}", job.id, job.count, where);
-            return std::format("§a{} x{}{} を{}{}", job.id, job.count, variant, where,
-                               note.empty() ? std::string{} : std::format(" ({})", note));
+            const std::string mirror =
+                authApplied ? "・実体反映あり"
+                            : (player::authoritativeAvailable() ? "・表示のみ"
+                                                                : std::string{});
+            return std::format("§a{} x{}{} を{}{}{}", job.id, job.count, variant, where,
+                               note.empty() ? std::string{} : std::format(" ({})", note),
+                               mirror);
         }
     } // namespace
 
