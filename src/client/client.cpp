@@ -329,10 +329,6 @@ namespace mc::client {
                     if (chat::scanPending()) (void)chat::scanStep(50000);
                     commands::drain();
 
-                    // P1-4 identity diagnostics (opt-in, `cidiag=1`): a fresh
-                    // scan compared with the CI-slot pointer, at most every 5 s.
-                    // It only runs when the flag is on and never publishes.
-                    player::diagnosticsTick();
 
                     // Ask the SCANNER THREAD to identify the chat box, using the
                     // text being typed to tell the live box from stale copies.

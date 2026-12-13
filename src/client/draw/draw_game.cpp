@@ -239,10 +239,8 @@ namespace mc::draw::backend {
         bool            g_itemSigResolved{false};
         bool            g_itemSigOk{false};
         bool            g_itemCiFailLogged{false};
-        // Staged diagnostics for the item path (see drawItemIcon).
-        int             g_iconLogs{};
+        // Icon-path counters (warnings only).
         int             g_iconRejects{};
-        int             g_gateLogs{};
 
         [[nodiscard]] bool resolveItemIcons() {
             if (g_itemSigResolved) return g_itemSigOk;
@@ -397,8 +395,6 @@ namespace mc::draw::backend {
                 return false;
             }
 
-            const bool verbose = g_iconLogs < 6;
-            const int tag = verbose ? ++g_iconLogs : 0;
 
             // The Item* validation is part of the cache entry (see cachedItem), so
             // this is a hash lookup -- not four VirtualQuery calls -- per icon.
@@ -412,52 +408,12 @@ namespace mc::draw::backend {
                 return false;
             }
             void* stack = cached->stack;
-            if (verbose) {
-                log::info("icon[{}] A ctx={:p} ci={:p} item={:p} aux={} pos=({:.1f},{:.1f}) "
-                          "valid=true", tag, ctx, ci, cmd.item, static_cast<int>(cmd.aux),
-                          static_cast<double>(cmd.rect.x), static_cast<double>(cmd.rect.y));
-            }
 
             // Prefer the creative list's OWN ItemStack when it still validates:
             // it is the exact variant the game holds, including any block state
             // our synthetic stack does not reproduce. It is only READ here (no
             // copy, no destructor), and re-validated above.
 
-            // ICON DIAGNOSTIC (fence gates): did aux=0x7fff really make the
-            // constructor store the DEFAULT block state? Comparing the stack's
-            // block against *(item.block + 0x240) answers that in one line.
-            if (cmd.aux == 0x7fff && g_gateLogs < 6) {
-                ++g_gateLogs;
-                void* stackBlock = nullptr;
-                std::memcpy(&stackBlock, static_cast<std::uint8_t*>(stack) + 0x18,
-                            sizeof(stackBlock));
-                void* itemBlock = nullptr;
-                mem::safeRead(static_cast<std::uint8_t*>(cmd.item) + 0x188, &itemBlock,
-                              sizeof(itemBlock));
-                void* defaultBlock = nullptr;
-                if (itemBlock) {
-                    mem::safeRead(static_cast<std::uint8_t*>(itemBlock) + 0x240,
-                                  &defaultBlock, sizeof(defaultBlock));
-                }
-                const auto stackAux = *reinterpret_cast<std::int16_t*>(
-                    static_cast<std::uint8_t*>(stack) + 0x20);
-                log::info("icon: fence_gate stack.block={:p} item.block+0x240={:p} ({}) "
-                          "stack.aux={}", stackBlock, defaultBlock,
-                          stackBlock == defaultBlock ? "same" : "DIFF", stackAux);
-            }
-            if (verbose) {
-                void* vt = nullptr;
-                std::memcpy(&vt, stack, sizeof(vt));
-                log::info("icon[{}] B stack={:p} vt={:p} (cache)", tag, stack, vt);
-            }
-            if (verbose) {
-                const auto& mod = mem::mainModule();
-                const auto rva = reinterpret_cast<std::uintptr_t>(g_drawItem) -
-                                 reinterpret_cast<std::uintptr_t>(mod.base);
-                log::info("icon[{}] C drawItem {:#x} (ctx, ci, stack, {:.1f}, {:.1f}, "
-                          "{:.2f}, 0)", tag, rva, static_cast<double>(cmd.rect.x),
-                          static_cast<double>(cmd.rect.y), static_cast<double>(cmd.scale));
-            }
             // The 1.26.34 crash at drawItemWrapper+0x81 was exactly this: the
             // synthetic stack's WeakPtr held a null Item, and the wrapper read
             // [Item*] -> vtable. Skip the icon instead of entering the wrapper
@@ -471,7 +427,6 @@ namespace mc::draw::backend {
                 return false;
             }
             g_drawItem(ctx, ci, stack, cmd.rect.x, cmd.rect.y, cmd.scale, 0);
-            if (verbose) log::info("icon[{}] D drawItem returned", tag);
             return true;
         }
 

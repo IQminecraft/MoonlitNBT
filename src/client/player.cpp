@@ -72,13 +72,7 @@ namespace mc::player {
             log::info("authplayer: ServerPlayer を捕捉しました {:p} (ctor)", result);
             return result;
         }
-        // The last pointer the ClientInstance slot produced (P1-4 diagnostics).
-        // Stored separately so a scan-filled cache cannot be mistaken for it.
-        std::atomic<void*> g_ciPlayer{nullptr};
-        // The ItemStack the CI LocalPlayer's slot 77 returns, captured on the
-        // GAME thread (cidiag only). Comparing it with the scan candidates'
-        // getSelectedItem is the core of the stage-0 measurement.
-        std::atomic<void*> g_ciSelected{nullptr};
+
         // Bumped by reset(). A scan that started before the reset must not
         // publish its result afterwards: that would resurrect the player of the
         // previous world right after the caches were dropped.
@@ -327,11 +321,9 @@ namespace mc::player {
 
         // Finds the live player by scanning the heap for its vtable.
         //
-        // `publish` false is for the P1-4 diagnostics: the scan result is
-        // returned (via `playerOut`) but never stored, so a measurement cannot
-        // change which player the client uses. `verbose` logs EVERY candidate
-        // (pointer, vtable RVA, rejection reason) for the stage-0 measurement.
-        void* findPlayer(bool publish, void** playerOut, bool verbose = false) {
+        // `publish` false returns the result through `playerOut` without
+        // publishing it (used when a caller only wants to probe the scan).
+        void* findPlayer(bool publish, void** playerOut) {
             // A reset during the (multi-second) walk means the result belongs to
             // the previous world; it must not be published.
             const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
@@ -381,16 +373,7 @@ namespace mc::player {
                 if (stack.contains(obj)) return nullptr;   // our own stack
 
                 ++tried;
-                const auto rvaOf = [](const void* p) {
-                    const auto& mod = mem::mainModule();
-                    return reinterpret_cast<std::uintptr_t>(p) -
-                           reinterpret_cast<std::uintptr_t>(mod.base);
-                };
-                if (verbose) {
-                    log::info("player-diag: hit[{}] obj={:p} vt={:p} RVA={:#x}",
-                              tried, obj, static_cast<void*>(h.vtable),
-                              rvaOf(h.vtable));
-                }
+
                 if (tried <= 6) {
                     std::uint8_t raw[0x20]{};
                     std::string hex;
@@ -410,10 +393,7 @@ namespace mc::player {
                 int slot = -1;
                 std::string why;
                 if (!looksLikePlayer(obj, vtables, &why, &proxy, &inventory, &slot)) {
-                    if (verbose) {
-                        log::info("player-diag: hit[{}] obj={:p} 不採用: {}", tried,
-                                  obj, why);
-                    } else if (tried <= 6) {
+                    if (tried <= 6) {
                         log::info("player: 候補[{}] 不採用: {}", tried, why);
                     }
                     return nullptr;
@@ -794,8 +774,7 @@ namespace mc::player {
     void observeClientInstancePlayer() {
         // Game thread only: instance::localPlayer() calls the CI slot.
         void* fromCi = instance::localPlayer();
-        // Recorded for the P1-4 diagnostics (compare against a fresh scan).
-        g_ciPlayer.store(fromCi, std::memory_order_release);
+
         if (!fromCi) {
             // No CI-based player (1.26.63.01, or not in a world yet). The heap
             // scan remains the fallback; log the transition once.
@@ -813,18 +792,7 @@ namespace mc::player {
             g_generation.load(std::memory_order_acquire);
         void* current = g_player.load(std::memory_order_acquire);
 
-        // Stage 0: the CI player's own getSelectedItem result, captured on the
-        // GAME thread (the scan calls slot 77 on the worker; the CI slot calls
-        // stay on the game thread by convention). Diagnostic only.
-        if (mc::flags::get().ciDiag && validPlayer(fromCi)) {
-            void** vt = nullptr;
-            GetItemFn fn = nullptr;
-            if (mem::safeRead(fromCi, &vt, sizeof(vt)) && vt &&
-                mem::safeRead(vt + game::P().slotGetSelectedItem, &fn, sizeof(fn)) &&
-                fn && mem::inMainModule(reinterpret_cast<const void*>(fn))) {
-                g_ciSelected.store(fn(fromCi), std::memory_order_release);
-            }
-        }
+
         if (fromCi == current) return;
 
         // Structural proof only: no game virtual is called beyond the CI slot
@@ -849,107 +817,6 @@ namespace mc::player {
         // world; publishing then would bring the stale object back.
         if (generation != g_generation.load(std::memory_order_acquire)) return;
         g_player.store(fromCi, std::memory_order_release);
-    }
-
-    // P1-4 / stage 0: opt-in identity measurement. ONE full scan per session.
-    //
-    // It used to repeat every 5 s measured from the START of the walk. The walk
-    // takes ~12.5 s over 2.3 GB, so the next pass began ~0.1 s after the previous
-    // finished: the worker loop (hotkeys, command drain, keyboard-hook pump) was
-    // permanently inside a scan and the client looked dead after injecting.
-    // The measurement answers the stage-0 question exactly once; repeating it
-    // cannot add information.
-    void diagnosticsTick() {
-        if (!mc::flags::get().ciDiag) return;
-
-        static std::atomic<bool>          s_done{false};
-        static std::atomic<bool>          s_running{false};
-        static std::atomic<std::uint64_t> s_lastEnd{0};
-        if (s_done.load(std::memory_order_acquire)) return;
-
-        // No CI LocalPlayer yet (title screen / not in a world): the comparison
-        // would be one-sided and the one-shot would be wasted. Do not mark it
-        // done; wait until the player exists.
-        const void* fromCi = g_ciPlayer.load(std::memory_order_acquire);
-        if (!fromCi) return;
-
-        const std::uint64_t now = GetTickCount64();
-        std::uint64_t lastEnd = s_lastEnd.load(std::memory_order_relaxed);
-        // After an inconclusive pass (world switch during the walk) try again,
-        // but never back-to-back: the walk itself is the stall.
-        if (lastEnd != 0 && now - lastEnd < 30000) return;
-        if (s_running.exchange(true, std::memory_order_acq_rel)) return;
-
-        const auto finish = [&](bool done) {
-            s_lastEnd.store(GetTickCount64(), std::memory_order_release);
-            s_running.store(false, std::memory_order_release);
-            if (done) s_done.store(true, std::memory_order_release);
-        };
-
-        const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
-
-        // Stage 0: log the CI-side chain once, then a full verbose scan. This is
-        // the evidence the authoritative-write work branches on; it never changes
-        // the resolution path.
-        {
-            void* proxy = nullptr;
-            void* inventory = nullptr;
-            int slot = -1;
-            std::string why;
-            void* vt = nullptr;
-            (void)mem::safeRead(const_cast<void*>(fromCi), &vt, sizeof(vt));
-            const auto rva = [](const void* p) {
-                return reinterpret_cast<std::uintptr_t>(p) -
-                       reinterpret_cast<std::uintptr_t>(mem::mainModule().base);
-            };
-            const bool valid = looksLikePlayer(fromCi, knownVtables(), &why, &proxy,
-                                               &inventory, &slot);
-            log::info("player-diag: CI player={:p} vt={:p} RVA={:#x} valid={} ({}) "
-                      "proxy={:p} inventory={:p} slot={} selectedItem={:p}",
-                      fromCi, vt, rva(vt), valid, why, proxy, inventory, slot,
-                      g_ciSelected.load(std::memory_order_acquire));
-        }
-
-        void* scanned = nullptr;
-        {
-            std::scoped_lock lock(g_mutex);
-            if (!g_checked) {
-                g_ok = verifyChain();
-                g_checked = true;
-            }
-            if (!g_ok) {
-                finish(/*done=*/true);
-                return;
-            }
-            // publish=false: the fresh scan is a measurement, not a resolution.
-            // Verbose so every candidate and its vtable RVA appear in the log.
-            (void)findPlayer(false, &scanned, /*verbose=*/true);
-        }
-        // A world switch during the scan makes both values meaningless. Retry
-        // once later rather than burning the measurement.
-        if (generation != g_generation.load(std::memory_order_acquire)) {
-            log::info("measure: 走査中にワールドが切り替わったため、診断を後で再試行します");
-            finish(/*done=*/false);
-            return;
-        }
-
-        if (fromCi && scanned) {
-            if (fromCi == scanned) {
-                log::info("measure: LocalPlayer 一致 (CI slot={:p})", fromCi);
-            } else {
-                log::warn("measure: LocalPlayer 不一致 (CI slot={:p} / 走査={:p})",
-                          fromCi, scanned);
-            }
-        } else if (fromCi) {
-            log::info("measure: CI slot のみ LocalPlayer={:p} (走査は未解決)", fromCi);
-        } else if (scanned) {
-            log::warn("measure: 走査のみ LocalPlayer={:p} (CI slot は未取得)", scanned);
-        } else {
-            log::info("measure: LocalPlayer は CI slot / 走査とも未取得");
-        }
-        finish(/*done=*/true);
-        log::info("measure: 診断は1回で完了しました "
-                  "(MoonlitFlags.txt の cidiag=1 を外してください)");
     }
 
 } // namespace mc::player
