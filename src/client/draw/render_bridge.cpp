@@ -13,6 +13,7 @@
 #include "../modules/module.hpp"
 #include "../flags.hpp"
 #include "../game.hpp"
+#include "../gamechat.hpp"
 #include "../education.hpp"
 #include "../hotkeys.hpp"
 #include "../inputhook.hpp"
@@ -390,18 +391,9 @@ namespace mc::renderbridge {
             // cursor pixels by the GUI scale.
             draw::refreshMetrics();
 
-            // Stage 0 measurement only: every 5 s, compare the LocalPlayer the
-            // ClientInstance slot returns with the one the heap scan found. It
-            // logs on change and never acts on the result, so it cannot alter
-            // behaviour. Game thread on purpose: the slot is a game virtual.
-            {
-                static std::uint64_t s_lastMeasureMs = 0;
-                const std::uint64_t nowMs = GetTickCount64();
-                if (s_lastMeasureMs == 0 || nowMs - s_lastMeasureMs >= 5000) {
-                    s_lastMeasureMs = nowMs;
-                    player::compareWithClientInstance();
-                }
-            }
+            // LocalPlayer is fed from the ClientInstance slot on this thread;
+            // the heap scan inside player is only the fallback (see player.hpp).
+            player::observeClientInstancePlayer();
             // "Open" = ClickGui OR the Items window (they are separate windows and
             // either one needs the mouse). It is read here so the input bridges can
             // be told BEFORE this frame's input snapshot: while a window is open
@@ -534,6 +526,12 @@ namespace mc::renderbridge {
                     s_lastCursorCi = ci;
                     g_cursorReleased.store(false, std::memory_order_relaxed);
                     g_guiOpenLast.store(false, std::memory_order_relaxed);
+                    // A world switch rebuilds the instance, and both caches point
+                    // into the OLD one (LocalPlayer, GuiData). Drop them here so
+                    // the next lookup resolves against the new instance instead
+                    // of a freed pointer.
+                    player::reset();
+                    chat::invalidate();
                     log::info("cursor: ClientInstance={:p} を採用しました "
                               "(信頼={}, LocalPlayer slot={})",
                               ci, instance::trustName(instance::trust()),

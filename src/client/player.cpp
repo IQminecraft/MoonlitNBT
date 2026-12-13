@@ -12,6 +12,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <format>
 #include <mutex>
 #include <vector>
@@ -19,10 +20,21 @@
 namespace mc::player {
     namespace {
 
+        // The player pointer is read from the game thread (CI slot, every
+        // frame) and from the worker (commands, give). It is therefore atomic;
+        // g_mutex only serialises the heap scan and its bookkeeping, so the game
+        // thread NEVER waits behind a 5-second scan.
+        std::atomic<void*> g_player{nullptr};
         std::mutex g_mutex;
-        void*      g_player{};
         bool       g_checked{false};
         bool       g_ok{false};
+
+        // A failed scan costs ~5 s over the heap. "Not in a world yet" is
+        // remembered for a few seconds instead of being retried on every
+        // command, which is what made a first `.give` feel like a hang.
+        constexpr std::uint64_t kScanRetryMs = 5000;
+        std::uint64_t g_lastScanMs{};
+        bool          g_scanFailed{false};
 
         // Calls a virtual on an object. `slot` is in qwords.
         using GetItemFn = void* (*)(void* self);
@@ -131,6 +143,32 @@ namespace mc::player {
                 }
             }
             return out;
+        }
+
+        // runtimeVtables() allocates; the validation paths run per call, so the
+        // list is built once from the selected profile.
+        bool looksLikePlayer(const void* obj,
+                             const std::vector<std::uintptr_t>& vtables,
+                             std::string* why,
+                             void** proxyOut,
+                             void** inventoryOut,
+                             int* slotOut);
+
+        const std::vector<std::uintptr_t>& knownVtables() {
+            static const std::vector<std::uintptr_t> v = runtimeVtables();
+            return v;
+        }
+
+        // Cheap structural re-check (no game call). Used before using a cached
+        // pointer and by the CI slot feed on the game thread.
+        bool validPlayer(void* obj) {
+            if (!obj) return false;
+            void* proxy = nullptr;
+            void* inventory = nullptr;
+            int slot = -1;
+            std::string why;
+            return looksLikePlayer(obj, knownVtables(), &why, &proxy, &inventory,
+                                   &slot);
         }
 
         // Structural proof that `obj` is a live LocalPlayer.
@@ -336,7 +374,7 @@ namespace mc::player {
                 if (looksLikeItemStack(item) && heapItem) {
                     log::info("player: LocalPlayer を特定 {:p} (vtable {:p}) -> item {:p}",
                               obj, static_cast<void*>(vt), item);
-                    g_player = obj;
+                    g_player.store(obj, std::memory_order_release);
                     // Return the ITEM, not the player. Returning `obj` here is a
                     // bug that has already cost one game process: the caller
                     // passed the player object to `saveLive`, which read its
@@ -366,13 +404,52 @@ namespace mc::player {
             if (fallbackPlayer) {
                 log::warn("player: 手持ちが空のため静的 ItemStack {:p} を使用します "
                           "(player {:p})", fallbackItem, fallbackPlayer);
-                g_player = fallbackPlayer;
+                g_player.store(fallbackPlayer, std::memory_order_release);
                 return fallbackItem;
             }
 
             log::error("player: 適切な LocalPlayer が見つかりません (候補={} 呼び出し={})",
                        tried, called);
             return nullptr;
+        }
+
+        // The cache first, then the heap scan. Runs with g_mutex held, which is
+        // what serialises the scan; the cached pointer itself is atomic so the
+        // game thread never waits here.
+        //
+        // The CI slot (player::observeClientInstancePlayer, game thread) fills
+        // g_player without scanning, so the scan below is the fallback: it only
+        // runs when no instance has been observed yet (1.26.63.01, or before the
+        // first world frame).
+        void* resolveLocked() {
+            if (!g_checked) {
+                g_ok = verifyChain();
+                g_checked = true;
+            }
+            if (!g_ok) return nullptr;
+
+            void* cached = g_player.load(std::memory_order_acquire);
+            if (cached) {
+                void* proxy = nullptr;
+                void* inventory = nullptr;
+                int slot = -1;
+                std::string why;
+                if (looksLikePlayer(cached, knownVtables(), &why, &proxy, &inventory,
+                                    &slot)) {
+                    return cached;
+                }
+                log::info("player: 保持していた LocalPlayer {:p} が無効になりました ({})",
+                          cached, why);
+                g_player.store(nullptr, std::memory_order_release);
+            }
+
+            const std::uint64_t now = GetTickCount64();
+            if (g_scanFailed && now - g_lastScanMs < kScanRetryMs) return nullptr;
+            g_lastScanMs = now;
+            (void)findPlayer();
+            void* found = g_player.load(std::memory_order_acquire);
+            g_scanFailed = (found == nullptr);
+            return found;
         }
 
     } // namespace
@@ -387,52 +464,40 @@ namespace mc::player {
     }
 
     void* selectedItem() {
-        std::scoped_lock lock(g_mutex);
-
-        if (!g_checked) {
-            g_ok = verifyChain();
-            g_checked = true;
+        void* p = g_player.load(std::memory_order_acquire);
+        if (p && !validPlayer(p)) {
+            // The object went away (left the world). Drop it and resolve again.
+            g_player.store(nullptr, std::memory_order_release);
+            p = nullptr;
         }
-        if (!g_ok) return nullptr;
+        if (!p) {
+            std::scoped_lock lock(g_mutex);
+            p = resolveLocked();
+        }
+        if (!p) return nullptr;
 
-        // Reuse the known player while it still validates; the game creates one
-        // object per session, so re-scanning every call would be wasteful.
-        if (g_player) {
-            const auto vtables = runtimeVtables();
-            void* proxy = nullptr;
-            void* inventory = nullptr;
-            int slot = -1;
-            std::string why;
-            GetItemFn fn = nullptr;
-            void** vt = nullptr;
-            if (looksLikePlayer(g_player, vtables, &why, &proxy, &inventory, &slot) &&
-                mem::safeRead(g_player, &vt, sizeof(vt)) && vt &&
-                mem::safeRead(vt + game::P().slotGetSelectedItem, &fn,
-                              sizeof(fn)) &&
-                fn && mem::inMainModule(reinterpret_cast<const void*>(fn))) {
-                void* item = fn(g_player);
-                if (looksLikeItemStack(item)) return item;
-                log::info("player: 保持中の LocalPlayer は有効だが item が不正 ({:p})",
-                          item);
-            } else {
-                // The cached player went stale (left the world).
-                log::info("player: 保持していた LocalPlayer {:p} が無効になりました ({})",
-                          g_player, why.empty() ? "slot 77 不正" : why);
-            }
-            g_player = nullptr;
+        void** vt = nullptr;
+        GetItemFn fn = nullptr;
+        if (!mem::safeRead(p, &vt, sizeof(vt)) || !vt ||
+            !mem::safeRead(vt + game::P().slotGetSelectedItem, &fn, sizeof(fn)) ||
+            !fn || !mem::inMainModule(reinterpret_cast<const void*>(fn))) {
+            return nullptr;
         }
 
-        return findPlayer();
+        void* item = fn(p);
+        if (looksLikeItemStack(item)) return item;
+        log::info("player: LocalPlayer {:p} の item が不正 ({:p})", p, item);
+        return nullptr;
     }
 
     void* localPlayer() {
-        std::scoped_lock lock(g_mutex);
-        return g_player;
+        return g_player.load(std::memory_order_acquire);
     }
 
     void reset() {
-        std::scoped_lock lock(g_mutex);
-        g_player = nullptr;
+        // Non-blocking on purpose: the render thread calls this on a world
+        // switch and must not wait behind a heap scan.
+        g_player.store(nullptr, std::memory_order_release);
     }
 
     bool isItemStack(const void* p) {
@@ -472,9 +537,14 @@ namespace mc::player {
     // the give path already uses (the worker). Every step is validated first, the
     // same way `selectedItem()` does.
     namespace {
-        [[nodiscard]] void* inventoryContainer(void** getItemOut) {
-            if (!g_player) return nullptr;
-            const auto* b = static_cast<const std::uint8_t*>(g_player);
+        // Requires g_mutex (held by the public entry point). Resolves the
+        // player on demand: a first `.give` must not fall through to the held
+        // stack just because nothing had resolved the player yet -- that is the
+        // bug that overwrote the held item on the first give (C-09).
+        [[nodiscard]] void* inventoryContainerLocked(void** getItemOut) {
+            void* p = resolveLocked();
+            if (!p) return nullptr;
+            const auto* b = static_cast<const std::uint8_t*>(p);
             void* proxy = nullptr;
             if (!mem::safeRead(b + game::P().playerInventoryProxy, &proxy, sizeof(proxy)) ||
                 !proxy) {
@@ -507,8 +577,9 @@ namespace mc::player {
 
     void* inventoryItem(int slot) {
         if (slot < 0 || slot > 63) return nullptr;
+        std::scoped_lock lock(g_mutex);
         void* getItem = nullptr;
-        void* inventory = inventoryContainer(&getItem);
+        void* inventory = inventoryContainerLocked(&getItem);
         if (!inventory || !getItem) return nullptr;
         auto fn = reinterpret_cast<void* (*)(void*, int)>(getItem);
         void* stack = fn(inventory, slot);
@@ -516,8 +587,9 @@ namespace mc::player {
     }
 
     int findEmptyInventorySlot() {
+        std::scoped_lock lock(g_mutex);
         void* getItem = nullptr;
-        void* inventory = inventoryContainer(&getItem);
+        void* inventory = inventoryContainerLocked(&getItem);
         if (!inventory || !getItem) return -1;
         auto fn = reinterpret_cast<void* (*)(void*, int)>(getItem);
         // Main inventory: 0..35 (9 hotbar + 27 storage). The hotbar comes first so
@@ -537,37 +609,44 @@ namespace mc::player {
         return -1;
     }
 
-    void compareWithClientInstance() {
+    void observeClientInstancePlayer() {
         // Game thread only: instance::localPlayer() calls the CI slot.
         void* fromCi = instance::localPlayer();
-        void* fromScan = nullptr;
-        {
-            std::scoped_lock lock(g_mutex);
-            fromScan = g_player;
-        }
-
-        // Called every few seconds; only a change of the picture is worth a
-        // line. A repeated "both null" would otherwise idle in the log.
-        static bool  s_have = false;
-        static void* s_ci = nullptr;
-        static void* s_scan = nullptr;
-        if (s_have && fromCi == s_ci && fromScan == s_scan) return;
-        s_have = true;
-        s_ci = fromCi;
-        s_scan = fromScan;
-
-        if (fromCi && fromScan) {
-            if (fromCi == fromScan) {
-                log::info("measure: LocalPlayer 一致 (CI slot={:p})", fromCi);
-            } else {
-                log::warn("measure: LocalPlayer 不一致 (CI slot={:p} / 走査={:p})",
-                          fromCi, fromScan);
+        if (!fromCi) {
+            // No CI-based player (1.26.63.01, or not in a world yet). The heap
+            // scan remains the fallback; log the transition once.
+            static bool s_reported = false;
+            if (!s_reported) {
+                s_reported = true;
+                log::info("player: CI slot の LocalPlayer は未取得 "
+                          "(ヒープ走査フォールバックを使用)");
             }
-        } else if (fromCi) {
-            log::info("measure: CI slot のみ LocalPlayer={:p} (走査は未解決)", fromCi);
-        } else if (fromScan) {
-            log::warn("measure: 走査のみ LocalPlayer={:p} (CI slot は未取得)", fromScan);
+            return;
         }
+
+        // No lock: the game thread must never wait for a running scan.
+        void* current = g_player.load(std::memory_order_acquire);
+        if (fromCi == current) return;
+
+        // Structural proof only: no game virtual is called beyond the CI slot
+        // getter that produced this pointer.
+        if (!validPlayer(fromCi)) {
+            static void* s_lastBad = nullptr;
+            if (fromCi != s_lastBad) {
+                s_lastBad = fromCi;
+                log::warn("player: CI slot の LocalPlayer {:p} を構造検証できません",
+                          fromCi);
+            }
+            return;
+        }
+
+        if (current) {
+            log::warn("player: CI slot={:p} と走査キャッシュ={:p} が不一致。"
+                      "CI slot を採用します", fromCi, current);
+        } else {
+            log::info("player: CI slot から LocalPlayer={:p} を採用しました", fromCi);
+        }
+        g_player.store(fromCi, std::memory_order_release);
     }
 
 } // namespace mc::player

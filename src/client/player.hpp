@@ -21,18 +21,18 @@
 //
 //     C_ItemStack* item = g_Data.getLocalPlayer()->getSelectedItem();
 //
-// FINDING THE PLAYER WITHOUT A ClientInstance OFFSET
-// -------------------------------------------------
-// The ClientInstance -> LocalPlayer member offset is not pinned for 1.26.63.01
-// (Horion's 1.20 signatures return 0 hits). But `getSelectedItem` sits at slot 77
-// of two known vtables, so the player can be found by SCANNING the heap for an
-// object whose first qword is one of those vtables -- no global and no member
-// offset required.
+// FINDING THE PLAYER
+// ------------------
+// PRIMARY: ClientInstance slot 13 (retail) / 31 (Education) returns the live
+// LocalPlayer. The render thread reads it every frame (observeClientInstancePlayer)
+// and publishes it here, so a verified build needs no search at all.
 //
-// The scan is cheap and safe: it is the same well-tested vtable scan the
-// diagnostics already use (`mem::findObjectsWithAnyVtable`), and the candidate is
-// validated before use (its vtable must still read back, and calling slot 77 must
-// return something that looks like an ItemStack).
+// FALLBACK: `getSelectedItem` sits at slot 77 of two known LocalPlayer vtables,
+// so on a build where the ClientInstance cannot be verified (1.26.63.01 has no
+// ciVtable pinned) the player is found by SCANNING the heap for an object whose
+// first qword is one of those vtables. The scan is rate-limited (a failed scan
+// is not retried for kScanRetryMs) and the candidate is validated before use
+// (its vtable must read back and calling slot 77 must return an ItemStack).
 //
 #include <cstdint>
 #include <string>
@@ -93,15 +93,13 @@ namespace mc::player {
 
     // ----------------------------------------------------------- diagnostics
     //
-    // Stage 0 measurement (no behaviour change): calls the ClientInstance slot
-    // that returns LocalPlayer and compares it with the object the heap scan
-    // found. Logs only when the picture changes, so it can run every few
-    // seconds.
+    // Feeds the LocalPlayer cache from the ClientInstance slot (game thread).
+    // This is the PRIMARY resolution path now; the heap scan in selectedItem()
+    // is the fallback for builds where instance cannot publish a verified CI
+    // (1.26.63.01) or before the first world frame.
     //
-    // MUST run on the game thread (a game virtual is called). The render
-    // detour calls it; the worker must not, until a live run has shown that
-    // calling the slot off-thread is safe.
-    void compareWithClientInstance();
+    // MUST run on the game thread: the CI slot is a game virtual.
+    void observeClientInstancePlayer();
 
     // ------------------------------------------------------------- inventory
     //
