@@ -463,10 +463,21 @@ namespace mc::chat {
             // so a client line looks like every other line. Fall back to a from-scratch
             // message when the log is empty (a fresh session), which is the case that
             // used to make every client message impossible.
-            alignas(16) std::uint8_t msg[game::P().msgSize];
+            //
+            // A fixed buffer, NOT `msg[game::P().msgSize]`: that was a VLA (a GNU
+            // extension) whose stack size came from a profile field. A wrong value
+            // would smash the stack; a profile that does not fit is refused.
+            constexpr std::size_t kMaxMsgSize = 512;
+            const std::size_t msgSize = game::P().msgSize;
+            if (msgSize == 0 || msgSize > kMaxMsgSize) {
+                log::error("chat: GuiMessage サイズ {} が不正です (上限 {})", msgSize,
+                           kMaxMsgSize);
+                return;
+            }
+            alignas(16) std::uint8_t msg[kMaxMsgSize]{};
             if (haveTemplate) {
-                const void* tpl = last - game::P().msgSize;
-                std::memset(msg, 0, sizeof(msg));
+                const void* tpl = last - msgSize;
+                std::memset(msg, 0, msgSize);
                 auto copyCtor = reinterpret_cast<CopyCtorFn>(game::va(game::P().msgCopyCtor));
                 copyCtor(msg, tpl);
 
