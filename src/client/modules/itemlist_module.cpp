@@ -408,7 +408,6 @@ namespace mc::modules {
             entry.enchLvl = v.enchLvl;
             entry.index = v.index;
             entry.item = v.item;
-            entry.sourceStack = v.sourceStack;
             entry.aux = v.aux;
             entry.groupIdx = v.groupIdx;
             if (!entry.item) ++nullItems;
@@ -738,11 +737,8 @@ namespace mc::modules {
         }
 
         // STAGE 2: every visible cell. `Entry::item == nullptr` cells stay empty;
-        // the name tooltip and click-give do not depend on the icon.
-        //
-        // `sourceStack` is deliberately NOT passed: drawing the creative list's own
-        // ItemStack was tried on 2026-12-11 and did not fix fence gates, so the
-        // synthetic cached stack (safe, owned by us) stays the only path.
+        // the name tooltip and click-give do not depend on the icon. Icons use
+        // the synthetic cached ItemStack only (see draw_game.cpp).
         const int cols = L.cols;
         const int rows = visibleRows();
         const int count = static_cast<int>(filtered_.size());

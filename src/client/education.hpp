@@ -16,8 +16,9 @@
 //   UIScene::render              RVA 0x7AC00D0   (signature already in sig.cpp)
 //   MinecraftUIRenderContext ctor RVA 0x30B8C40  (signature already in sig.cpp)
 //
-// The old SceneStack close path below is retained for diagnostics/reference but
-// is not called by the button any more.
+// The button installs the pack; it never calls into the game's scene stack. The
+// SceneStack member is still READ (and validated) as an extra identity check of
+// the ClientInstance.
 //
 #include <cstdint>
 #include <string>
@@ -49,10 +50,6 @@ namespace mc::edu {
     void beginUiFrame(void* screenContext); // from UIScene::render, before original
     void draw();                           // from flushText, before draw::flush
     void endUiFrame();                     // from UIScene::render, after original
-
-    // Legacy SceneStack close path, retained for diagnostics/reference. The
-    // Play button no longer calls this; it installs the embedded resource pack.
-    bool closeCurrentScreen();
 
     [[nodiscard]] std::string status();
 

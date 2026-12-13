@@ -49,25 +49,15 @@ namespace mc::player {
     // treat it as valid at the moment of the call and not hold it indefinitely.
     [[nodiscard]] void* selectedItem();
 
-    // The player object found by the last successful lookup, or nullptr.
-    [[nodiscard]] void* localPlayer();
-
     // Clears the cached player. Called when leaving a world, and by eject.
     void reset();
-
-    // True when the vtable chain was verified for this build (slot 77 is an
-    // accessor and both vtables are inside the module).
-    [[nodiscard]] bool available();
 
     // True when `p` plausibly points at a live ItemStack (readable, vtable inside
     // the game module, legal count byte).
     //
-    // Every consumer of `selectedItem()` must call this before treating the
-    // pointer as an ItemStack. That is not paranoia: `findPlayer` once returned
-    // the PLAYER object by mistake, and handing it to the NBT writer killed the
-    // game process outright (`saveLive` read the player's fields as an
-    // ItemStack). A falsy check turns that class of mistake into a message.
-    [[nodiscard]] bool isItemStack(const void* p);
+    // Kept internal to player.cpp: consumers use `isHeapItemStack` below, which is
+    // the predicate that distinguishes a writable inventory stack from the game's
+    // shared static empty stack.
 
     // True when `p` is an ItemStack that BELONGS TO THE INVENTORY, i.e. it is
     // heap-allocated.

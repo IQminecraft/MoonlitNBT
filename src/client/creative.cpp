@@ -200,7 +200,6 @@ namespace mc::creative {
                     snap.enchUs += mc::perf::nowUs() - enchStart;
                 }
             }
-            v.sourceStack = const_cast<std::uint8_t*>(stack);
             if (!v.item) {
                 if (snap.itemFailures < 8) {
                     log::info("creative: Item* が取れません id='{}' aux={} (stack+0x08={:p})",

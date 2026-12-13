@@ -37,11 +37,6 @@ namespace mc::creative {
         int           enchId{}; // first enchantment, when the tag has `ench`
         int           enchLvl{};
         void*         item{};   // the game's Item* (icon rendering), may be null
-        // The creative list's OWN ItemStack for this variant. It must NOT be kept
-        // beyond the frame: it points into the owner, which a packet rebuilds.
-        // The icon path only uses it as a same-frame source (validated again at
-        // draw time), never as storage.
-        void*         sourceStack{};
         std::uint16_t aux{0};
         int           groupIdx{-1};
         std::size_t   index{};  // position in the owner's vector (for tagSnbtAt)

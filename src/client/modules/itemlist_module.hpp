@@ -107,10 +107,6 @@ namespace mc::modules {
             int           enchLvl{};
             std::size_t   index{};   // position in the creative list (for the tag)
             void*         item{};
-            // The creative list's own ItemStack for this variant (read-only; only
-            // valid during the frame it was read in). The icon path uses it when
-            // it still validates, because it carries the exact block state.
-            void*         sourceStack{};
             std::uint16_t aux{0};
             int           groupIdx{-1};
         };

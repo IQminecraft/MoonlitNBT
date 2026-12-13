@@ -109,9 +109,7 @@ namespace mc::game {
             .msgOpt2Has = 0xD0,
 
             .chatBoxVtable = 0x14F090F40,
-            .packetBuilder = 0x140E8D040,
             .chatSend      = 0x140E8CAC0,
-            .slotTextOut   = 4,
             .boxString     = 0x18,
 
             .strItemStack      = 0x14F5AB335,
@@ -252,9 +250,7 @@ namespace mc::game {
             .msgOpt2Has = 0xD0,
 
             .chatBoxVtable = 0,              // filled in once located live
-            .packetBuilder = 0x141C0D190,
             .chatSend      = 0x141C0CBF0,
-            .slotTextOut   = 4,
             .boxString     = 0x18,
 
             .strItemStack      = 0,
@@ -403,9 +399,7 @@ namespace mc::game {
             .msgOpt2Has = 0xD0,
 
             .chatBoxVtable = 0,              // not pinned for Preview yet
-            .packetBuilder = 0,              // only used with chatBoxVtable
             .chatSend      = 0x141610040,
-            .slotTextOut   = 4,
             .boxString     = 0x18,
 
             .strItemStack      = 0,
@@ -554,9 +548,7 @@ namespace mc::game {
             .msgOpt2Has = 0xD0,
 
             .chatBoxVtable = 0,              // not pinned for Education
-            .packetBuilder = 0,              // only used with chatBoxVtable
             .chatSend      = 0x142CF41C0,
-            .slotTextOut   = 4,
             .boxString     = 0x18,
 
             .strItemStack      = 0,

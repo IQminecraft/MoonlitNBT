@@ -242,8 +242,7 @@ namespace mc::draw {
         text(Rect{x, y, 4096.0f, h}, str, color, size, Align::Left, shadow);
     }
 
-    void item(float x, float y, void* itemPtr, std::uint16_t aux, float scale,
-              void* sourceStack) {
+    void item(float x, float y, void* itemPtr, std::uint16_t aux, float scale) {
         if (!itemPtr) return;
         mc::perf::itemCmd();
         std::scoped_lock lock(g_mutex);
@@ -254,7 +253,6 @@ namespace mc::draw {
         c.item = itemPtr;
         c.aux = aux;
         c.scale = scale;
-        c.sourceStack = sourceStack;
         push(std::move(c));
     }
 

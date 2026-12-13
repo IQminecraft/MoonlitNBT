@@ -7,7 +7,6 @@
 #include "education_pack.hpp"
 #include "game.hpp"
 #include "game_profile.hpp"
-#include "instance.hpp"
 #include "sig.hpp"
 
 #include "../core/log.hpp"
@@ -577,63 +576,6 @@ namespace mc::edu {
         } else {
             ui::fail("Education アドオンの追加に失敗しました (ログ参照)");
         }
-    }
-
-    bool closeCurrentScreen() {
-        if (!g_build) {
-            log::warn("edu: Play は無効です (Education 1.26.34.0 ではない)");
-            return false;
-        }
-        void* ci = instance::clientInstance();
-        if (!ci || instance::trust() != instance::Trust::full) {
-            log::warn("edu: Play を実行できません (ClientInstance 未検証)");
-            return false;
-        }
-
-        std::string why;
-        if (!validateSceneStack(ci, &why)) {
-            log::warn("edu: Play 直前に SceneStack 検証が失敗しました: {}", why);
-            return false;
-        }
-        void* stack = nullptr;
-        (void)readAt(static_cast<std::uint8_t*>(ci) + kCiSceneStack, stack);
-        g_sceneStack = stack;
-        if (!stack) return false;
-
-        void* begin = nullptr;
-        void* end = nullptr;
-        if (!readAt(static_cast<std::uint8_t*>(stack) + 0x18, begin) ||
-            !readAt(static_cast<std::uint8_t*>(stack) + 0x20, end)) {
-            log::warn("edu: SceneStack の scene vector を読めません");
-            return false;
-        }
-        if (!begin && !end) {
-            log::info("edu: SceneStack が空のため Play は何もしません");
-            return false;
-        }
-        if (!begin || !end || begin > end) {
-            log::warn("edu: SceneStack の scene vector を読めません");
-            return false;
-        }
-        const auto scenes = static_cast<std::size_t>(
-            static_cast<std::uint8_t*>(end) - static_cast<std::uint8_t*>(begin)) / 0x20;
-        if (scenes == 0) {
-            log::info("edu: SceneStack が空のため Play は何もしません");
-            return false;
-        }
-
-        using PopFn = bool (*)(void*, int*, bool, void*);
-        auto* fn = reinterpret_cast<PopFn>(game::va(kSceneStackPop));
-        if (!fn) return false;
-        int count = 1;
-        // The fourth argument is only inspected when its byte at +0x28 is 1;
-        // zeroed storage keeps the call free of any C++ object ABI assumptions.
-        alignas(16) std::uint8_t result[0x40]{};
-        log::info("edu: SceneStack::close 呼び出し (stack={:p}, scenes={}, count=1, "
-                  "force=false, fn RVA {:#x})", stack, scenes, kSceneStackPopRva);
-        const bool ok = fn(stack, &count, false, result);
-        log::info("edu: SceneStack::close 結果 = {} (残り count={})", ok, count);
-        return ok;
     }
 
     std::string status() {

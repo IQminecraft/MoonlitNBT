@@ -156,10 +156,6 @@ namespace mc::game {
 
         // Chat input is optional (a wrong chat-box vtable only disables the
         // chat-command path); report it without failing the whole client.
-        if (p.packetBuilder && !isCode(p.packetBuilder)) {
-            log::warn("  chat: packet builder ({:#x}) が実行セクション外です",
-                      p.packetBuilder);
-        }
         if (p.chatBoxVtable) {
             void* vt = va(p.chatBoxVtable);
             if (!vt || !mem::inMainModule(vt)) {

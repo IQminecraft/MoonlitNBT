@@ -102,11 +102,6 @@ namespace mc::draw {
         void*        item{};
         std::uint16_t aux{0};
         float        scale{1.0f};
-        // Optional: the game's OWN ItemStack for this entry (the creative list's
-        // copy). When it validates at flush time the backend draws it directly
-        // instead of building a synthetic stack, which is what tests whether the
-        // synthetic stack is missing state the renderer needs.
-        void*        sourceStack{};
     };
 
     namespace backend {
@@ -179,8 +174,8 @@ namespace mc::draw {
     // passed straight to the renderer (1.0 = the renderer's natural size).
     // Blocks become isometric and flat items stay flat inside the game's own
     // renderer, so the caller never branches on the item type.
-    void item(float x, float y, void* item, std::uint16_t aux = 0, float scale = 1.0f,
-              void* sourceStack = nullptr);
+    void item(float x, float y, void* item, std::uint16_t aux = 0,
+              float scale = 1.0f);
 
     // Destroys the cached ItemStacks. `destroyGameObjects` must be true only
     // while the Item objects are still alive (a normal close); on a world change

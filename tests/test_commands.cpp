@@ -139,8 +139,7 @@ namespace {
         // None of these may touch the game before their init() has resolved the
         // addresses; they are reachable from paths that can run early.
         check(!mc::chat::available(), "chat is unavailable before init");
-        check(!mc::chatinput::active(), "send hook is inactive before init");
-        check(mc::chatinput::blockedPackets() == 0, "blocked counter starts at 0");
+        check(!mc::chatinput::active(), "send detour is inactive before init");
         check(!mc::chat::status().empty(), "chat status is non-empty");
     }
 

@@ -454,15 +454,6 @@ namespace mc::player {
 
     } // namespace
 
-    bool available() {
-        std::scoped_lock lock(g_mutex);
-        if (!g_checked) {
-            g_ok = verifyChain();
-            g_checked = true;
-        }
-        return g_ok;
-    }
-
     void* selectedItem() {
         void* p = g_player.load(std::memory_order_acquire);
         if (p && !validPlayer(p)) {
@@ -490,18 +481,10 @@ namespace mc::player {
         return nullptr;
     }
 
-    void* localPlayer() {
-        return g_player.load(std::memory_order_acquire);
-    }
-
     void reset() {
         // Non-blocking on purpose: the render thread calls this on a world
         // switch and must not wait behind a heap scan.
         g_player.store(nullptr, std::memory_order_release);
-    }
-
-    bool isItemStack(const void* p) {
-        return looksLikeItemStack(p);
     }
 
     bool isHeapItemStack(const void* p) {

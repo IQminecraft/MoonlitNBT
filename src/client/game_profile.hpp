@@ -138,9 +138,7 @@ namespace mc::game {
 
         // ------------------------------------------------- chat input
         std::uintptr_t chatBoxVtable;     // 0 = not pinned for this build
-        std::uintptr_t packetBuilder;
-        std::uintptr_t chatSend;
-        int slotTextOut;
+        std::uintptr_t chatSend;          // send-side detour target (sig resolves it)
         std::ptrdiff_t boxString;         // std::string inside the text box object
 
         // ------------------------------------------------- diagnostics only

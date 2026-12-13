@@ -1,58 +1,49 @@
 #pragma once
 //
-// Moonlit NBT Client - chat SEND interception (client-side command channel)
+// Moonlit NBT Client - chat text box reading + the chat send choke point
 //
 // WHY THIS EXISTS
 // ---------------
-// The objective requires that a chat line starting with our prefix never reaches
-// the server: the player types `.nbt save`, the client must stop it there, run
-// the command locally, and answer in the local chat.
+// A chat line that starts with our prefix must never reach the server. Two
+// mechanisms cover that, and only these:
 //
-// HOW (measured on 1.26.63.01)
-// ----------------------------
-//   * The 419-slot object reachable from a module global is `ClientInstance`:
-//     its `+0x1C8` holds a heap object with an 8-slot vtable, i.e. a
-//     `LoopbackPacketSender` (the same 8-slot interface Horion patches).
-//   * Every outbound packet goes through that object's vtable slot 2
-//     (`sendToServer`), so patching ONE slot gives us a choke point that is
-//     cheaper and far safer than an inline hook in game code.
-//   * `Packet::getId` is vtable slot 1, so a packet can be identified without
-//     knowing any class layout. Bedrock's id 9 is TextPacket.
+//   1. THE KEYBOARD HOOK (inputhook.cpp) decides on Enter, from the union of
+//      the text it watched being typed and the text the BOX actually holds.
+//      Reading the box removes the "I did not see the chat open" hole (IME,
+//      paste, on-screen chat button, ...), and clearing the box is what stops
+//      the game from sending a swallowed line: this build polls key state, so
+//      swallowing Enter alone is not enough.
 //
-// Dropping the call is what "blocked before the server" means: the packet object
-// still exists, but no connector ever sees it.
+//   2. THE SEND DETOUR (`sendhook>0`, where sig::chatSendTarget() resolves).
+//      Hooking `ChatScreen::sendChat` sees the outgoing std::string and refuses
+//      the original call, so no packet is built for a client command.
+//
+// Everything else that used to live here was removed: the TextPacket builder
+// hook and the text-box `textOut` vtable hook both crashed the game and were
+// disabled in shipping code (dead code with profile entries).
 //
 #include <string>
 
 namespace mc::chatinput {
 
-    // Locates ClientInstance and the packet sender, then patches the send slot.
-    // Never throws. Returns false (and hooks nothing) when the chain does not
-    // validate, so the client keeps working without chat commands.
+    // Installs the send detour when `sendhook>0` and the signature resolves, and
+    // starts the box-scanner thread. Never throws. A build where nothing could
+    // be hooked is not fatal: the keyboard hook still intercepts.
     bool init();
 
+    // True when the send detour is installed.
     [[nodiscard]] bool active();
-
-    // Diagnostics: how many outbound packets have passed through the hook, and
-    // how many of them were OUR commands and therefore never forwarded.
-    [[nodiscard]] unsigned long long seenPackets();
-    [[nodiscard]] unsigned long long blockedPackets();
 
     // Human-readable state for the log.
     [[nodiscard]] std::string status();
 
     // ---- READING THE CHAT TEXT BOX (the send-side truth)
     //
-    // The keyboard hook used to decide "is this a client command?" from the text it
-    // had watched the player type. That state machine is what let commands through:
-    // it only accumulates after it has SEEN the key that opened the chat, so a chat
-    // opened any other way (the on-screen button, a different key, an IME, a paste
-    // before the box was noticed) leaves `pending` empty and the command is sent.
-    // Observed in play: `.nbt help` appeared in the chat log twice as a real player
-    // message while only one interception was logged.
-    //
-    // Reading the box removes the state machine from the decision. The box holds the
-    // text the game is actually about to send, whatever route put it there.
+    // The keyboard hook decides "is this a client command?" from the text it watched
+    // the player type, which fails when the chat was opened any other way (the
+    // on-screen button, a different key, an IME, a paste before the box was
+    // noticed). Reading the box removes that state machine from the decision: the
+    // box holds the text the game is actually about to send.
     //
     // Returns false when the box cannot be located or validated this call, so the
     // caller can fall back to its own accumulation instead of guessing.
@@ -73,21 +64,11 @@ namespace mc::chatinput {
     //     `typedHint` (the text the keyboard hook watched being typed); zero or
     //     several candidates means REFUSAL
     //
-    // Refusal is the safe outcome and the caller is built for it: the keyboard hook
-    // decides interception on the union of this box and its own accumulation, so a
-    // missing box costs nothing except the cases only the box can see (text pasted
-    // or IME-composed before the hook noticed the chat had opened).
-    //
-    // `typedHint` empty means "nothing is being typed", and then no search is
-    // attempted at all -- without a line to match against, a vtable hit cannot be
-    // told apart from a stale copy of the same vtable.
-    //
-    // BLOCKING, AND THAT IS WHY IT IS NOT CALLED FROM THE WORKER LOOP ANY MORE.
-    // The walk is 2.3 GB / several seconds, and the worker loop is also the thread
-    // that PUMPS THE KEYBOARD HOOK. Running it there stalled the hook exactly long
-    // enough for Enter to be delivered straight to the game -- observed live:
-    // `.nbt help` reached the server while a scan was in flight. Use
-    // `requestBoxScan` instead, which hands the work to its own thread.
+    // BLOCKING: the walk is 2.3 GB / several seconds, and the worker loop is also
+    // the thread that PUMPS THE KEYBOARD HOOK. Running it there stalled the hook
+    // exactly long enough for Enter to be delivered straight to the game --
+    // observed live: `.nbt help` reached the server while a scan was in flight.
+    // Use `requestBoxScan` instead, which hands the work to its own thread.
     bool ensureBoxObject(const std::string& typedHint = {});
 
     // Asks the scanner thread to find the box, using `typedHint` to tell the live
@@ -105,9 +86,8 @@ namespace mc::chatinput {
     // Whether the box object is ALREADY known, without ever scanning.
     //
     // The chat text box only exists once a world is loaded, so this doubles as a
-    // cheap "is the player in a world?" probe for the HUD logo. It deliberately
-    // never scans: the logo thread asks a few times a second, and the heap walk
-    // costs seconds.
+    // cheap "is the player in a world?" probe. It deliberately never scans: the
+    // caller may ask a few times a second, and the heap walk costs seconds.
     [[nodiscard]] bool boxObjectKnown();
 
 } // namespace mc::chatinput

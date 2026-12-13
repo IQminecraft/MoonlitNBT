@@ -236,7 +236,6 @@ namespace mc::draw::backend {
         // Staged diagnostics for the item path (see drawItemIcon).
         int             g_iconLogs{};
         int             g_iconRejects{};
-        int             g_sourceStackLogs{};
         int             g_gateLogs{};
 
         [[nodiscard]] bool resolveItemIcons() {
@@ -410,16 +409,6 @@ namespace mc::draw::backend {
             // it is the exact variant the game holds, including any block state
             // our synthetic stack does not reproduce. It is only READ here (no
             // copy, no destructor), and re-validated above.
-            if (cmd.sourceStack && usableSourceStack(cmd.sourceStack)) {
-                if (g_sourceStackLogs < 3) {
-                    ++g_sourceStackLogs;
-                    log::info("draw: クリエイティブの ItemStack を直接描画します "
-                              "(stack={:p}, item={:p})", cmd.sourceStack, cmd.item);
-                }
-                g_drawItem(ctx, ci, const_cast<void*>(cmd.sourceStack), cmd.rect.x,
-                           cmd.rect.y, cmd.scale, 0);
-                return true;
-            }
 
             // ICON DIAGNOSTIC (fence gates): did aux=0x7fff really make the
             // constructor store the DEFAULT block state? Comparing the stack's
