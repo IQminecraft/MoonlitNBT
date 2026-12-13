@@ -716,6 +716,12 @@ namespace mc::player {
         static std::atomic<std::uint64_t> s_lastEnd{0};
         if (s_done.load(std::memory_order_acquire)) return;
 
+        // No CI LocalPlayer yet (title screen / not in a world): the comparison
+        // would be one-sided and the one-shot would be wasted. Do not mark it
+        // done; wait until the player exists.
+        const void* fromCi = g_ciPlayer.load(std::memory_order_acquire);
+        if (!fromCi) return;
+
         const std::uint64_t now = GetTickCount64();
         std::uint64_t lastEnd = s_lastEnd.load(std::memory_order_relaxed);
         // After an inconclusive pass (world switch during the walk) try again,
@@ -730,12 +736,11 @@ namespace mc::player {
         };
 
         const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
-        const void* fromCi = g_ciPlayer.load(std::memory_order_acquire);
 
         // Stage 0: log the CI-side chain once, then a full verbose scan. This is
         // the evidence the authoritative-write work branches on; it never changes
         // the resolution path.
-        if (fromCi) {
+        {
             void* proxy = nullptr;
             void* inventory = nullptr;
             int slot = -1;
