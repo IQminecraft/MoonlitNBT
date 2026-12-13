@@ -259,8 +259,16 @@ namespace mc::edu {
         bool installPackFiles() {
             const auto root = packRoot();
             if (root.empty() || !ensureDirectory(root)) return false;
+            // contents.json is GENERATED below from the files actually written.
+            // The embedded copy listed "Education Crack Addon.zip", which this
+            // client does not ship. A global resource pack whose content list
+            // references a missing file is rejected at startup, and the world
+            // then never loads (measured on Education 1.26.34.0, 2026-12-13).
+            std::string contents = "{\n  \"content\": [\n";
+            bool first = true;
             for (std::size_t i = 0; i < pack::kFileCount; ++i) {
                 const auto& f = pack::kFiles[i];
+                if (std::string(f.path) == "contents.json") continue;
                 std::wstring rel = widen(f.path);
                 std::replace(rel.begin(), rel.end(), L'/', L'\\');
                 const auto slash = rel.find_last_of(L'\\');
@@ -268,8 +276,12 @@ namespace mc::edu {
                     if (!ensureDirectory(root + L"\\" + rel.substr(0, slash))) return false;
                 }
                 if (!writeAll(root + L"\\" + rel, f.data, f.size)) return false;
+                if (!first) contents += ",\n";
+                first = false;
+                contents += "    { \"path\": \"" + std::string(f.path) + "\" }";
             }
-            return true;
+            contents += "\n  ],\n  \"version\": 1\n}\n";
+            return writeAll(root + L"\\contents.json", contents.data(), contents.size());
         }
 
         // File checks are cached for two seconds: the render detour asks every
