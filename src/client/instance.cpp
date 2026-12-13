@@ -95,8 +95,23 @@ namespace mc::instance {
 
     } // namespace
 
-    bool observe(void* ci) {
+    bool observe(void* ci, bool worldContext) {
         if (!ci || mem::inMainModule(ci)) return false;
+
+        // A menu/title-screen context must not replace or invalidate a different
+        // instance that was accepted from the world (P1-8). When nothing is
+        // published yet it may still publish (marked inWorld=false).
+        const Snapshot current = g_state.snapshot();
+        if (!worldContext && current.ci && current.ci != ci) {
+            static void* s_lastMenu = nullptr;
+            if (ci != s_lastMenu) {
+                s_lastMenu = ci;
+                log::info("instance: ワールド外の UI 文脈の ClientInstance {:p} は"
+                          "無視します (公開中 {:p})", ci, current.ci);
+            }
+            return false;
+        }
+
         const auto& p = game::P();
         void* vt = vtableOf(ci);
 
@@ -156,20 +171,20 @@ namespace mc::instance {
         }
 
         s_lastRejected = nullptr;
-        // publish() replaces pointer and trust in one lock and bumps the
-        // generation only when the pair really changed (including the same
-        // address coming back at a different trust level).
-        if (g_state.publish(ci, level)) logCapture(ci, vt, level);
+        // publish() replaces the whole pair (pointer, trust, in-world) in one
+        // lock and bumps the generation only when something really changed
+        // (including the same address coming back at a different trust level).
+        if (g_state.publish(ci, level, worldContext)) logCapture(ci, vt, level);
         return true;
     }
 
-    bool observeContext(void* ctx) {
+    bool observeContext(void* ctx, bool worldContext) {
         if (!ctx || mem::inMainModule(ctx)) return false;
         void* ci = nullptr;
         if (!mem::safeRead(static_cast<std::uint8_t*>(ctx) + 0x08, &ci, sizeof(ci))) {
             return false;
         }
-        return observe(ci);
+        return observe(ci, worldContext);
     }
 
     Snapshot snapshot() { return g_state.snapshot(); }
@@ -180,7 +195,7 @@ namespace mc::instance {
 
     void* guiData() {
         const Snapshot s = g_state.snapshot();
-        if (s.trust != Trust::full || !s.ci) return nullptr;
+        if (s.trust != Trust::full || !s.inWorld || !s.ci) return nullptr;
         const auto& p = game::P();
         if (p.ciGuiData <= 0 || p.guiVtable == 0) return nullptr;
 
@@ -199,7 +214,7 @@ namespace mc::instance {
 
     void* localPlayer() {
         const Snapshot s = g_state.snapshot();
-        if (s.trust != Trust::full || !s.ci) return nullptr;
+        if (s.trust != Trust::full || !s.inWorld || !s.ci) return nullptr;
         const auto& p = game::P();
         if (p.ciSlotLocalPlayer <= 0) return nullptr;
         void* fn = slotTarget(s.ci, p.ciSlotLocalPlayer);

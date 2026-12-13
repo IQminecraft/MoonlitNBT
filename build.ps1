@@ -533,6 +533,8 @@ if ($Target -in @('tests', 'all')) {
                     'src\nbt\binary_nbt.cpp') },
         # Cursor ownership vs release success (P1-7): pure state machine.
         @{ Name = 'cursor_tests'; Main = 'tests\test_cursor.cpp'; Src = @() },
+        # Foreground identity rule (P1-8): the pure accept/reject decision.
+        @{ Name = 'window_tests'; Main = 'tests\test_window.cpp'; Src = @() },
         # ClientInstance publication state (P1-1..3): CI/trust pairing,
         # invalidation and generation. Pure logic, no game link.
         @{ Name = 'instance_tests'; Main = 'tests\test_instance.cpp'; Src = @() },

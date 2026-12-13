@@ -86,6 +86,22 @@ namespace {
         check(s.snapshot().generation == 2, "reset bumped the generation once");
     }
 
+    // P1-8: an in-world flag is part of the published snapshot, so the data
+    // accessors can refuse a menu-context instance.
+    void testInWorldFlag() {
+        std::printf("\n-- in-world flag --\n");
+        mc::instance::State s;
+        int a = 1;
+        check(s.publish(&a, mc::instance::Trust::full, false),
+              "first publish from a menu context is accepted");
+        check(!s.snapshot().inWorld, "it is marked NOT in-world");
+        check(s.publish(&a, mc::instance::Trust::full, true),
+              "becoming in-world is a change");
+        check(s.snapshot().inWorld, "the snapshot now reports in-world");
+        check(s.snapshot().generation == 2,
+              "the in-world transition bumped the generation");
+    }
+
     // A reader must never see the old CI with the new trust (the P1-1 bug).
     void testSnapshotIsNeverMixed() {
         std::printf("\n-- snapshot pairing under contention --\n");
@@ -118,6 +134,7 @@ int main() {
     testPublishAndGeneration();
     testRejectInvalidates();
     testReset();
+    testInWorldFlag();
     testSnapshotIsNeverMixed();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

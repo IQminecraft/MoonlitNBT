@@ -46,6 +46,10 @@ namespace mc::instance {
     struct Snapshot {
         void*         ci{};
         Trust         trust{Trust::none};
+        // True when the instance was observed from an IN-GAME UI context. A
+        // menu-screen context (P1-8) may hand over another object; publishing it
+        // for LocalPlayer/GuiData would be wrong, so data accessors require it.
+        bool          inWorld{false};
         std::uint64_t generation{0};
     };
 
@@ -57,16 +61,17 @@ namespace mc::instance {
 
         [[nodiscard]] Snapshot snapshot() const {
             std::lock_guard<std::mutex> lock(mutex_);
-            return Snapshot{ci_, trust_, generation_};
+            return Snapshot{ci_, trust_, inWorld_, generation_};
         }
 
         // Publishes a validated candidate. Returns true when the published pair
         // changed (and the generation advanced).
-        bool publish(void* ci, Trust trust) {
+        bool publish(void* ci, Trust trust, bool inWorld = true) {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (ci == ci_ && trust == trust_) return false;
+            if (ci == ci_ && trust == trust_ && inWorld == inWorld_) return false;
             ci_ = ci;
             trust_ = trust;
+            inWorld_ = inWorld;
             ++generation_;
             return true;
         }
@@ -79,6 +84,7 @@ namespace mc::instance {
             if (!ci_ && trust_ == Trust::none) return false;
             ci_ = nullptr;
             trust_ = Trust::none;
+            inWorld_ = false;
             ++generation_;
             return true;
         }
@@ -89,6 +95,7 @@ namespace mc::instance {
             if (!ci_ && trust_ == Trust::none) return false;
             ci_ = nullptr;
             trust_ = Trust::none;
+            inWorld_ = false;
             ++generation_;
             return true;
         }
@@ -97,6 +104,7 @@ namespace mc::instance {
         mutable std::mutex mutex_;
         void*              ci_{};
         Trust              trust_{Trust::none};
+        bool               inWorld_{false};
         std::uint64_t      generation_{0};
     };
 

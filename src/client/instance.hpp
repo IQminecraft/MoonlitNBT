@@ -46,14 +46,21 @@ namespace mc::instance {
 
     // Reads `ctx + 0x08` and publishes the ClientInstance if it validates.
     // Called from the UI-context constructor detour (game thread).
-    bool observeContext(void* ctx);
+    // `worldContext` is false for menu/title-screen contexts (P1-8).
+    bool observeContext(void* ctx, bool worldContext = true);
 
     // Validates `ci` against the active profile and publishes it.
     //
     // Revalidates EVEN WHEN THE POINTER IS UNCHANGED: after an address reuse a
     // new object can appear at the same address. A failed validation invalidates
     // whatever was published (a world switch destroyed the old instance).
-    bool observe(void* ci);
+    //
+    // `worldContext` false marks a menu/title-screen context: such a candidate
+    // is ignored when a different instance is already published, so a menu
+    // cannot replace (or invalidate) the world instance. It is still published
+    // when nothing is known yet, but marked NOT in-world, and the data accessors
+    // below refuse it.
+    bool observe(void* ci, bool worldContext = true);
 
     // The published pair, taken in one lock. This is the accessor every consumer
     // should use.
@@ -67,7 +74,8 @@ namespace mc::instance {
     // must use snapshot().
     [[nodiscard]] void* clientInstance();
 
-    // GuiData owned by the published instance, or nullptr. Requires Trust::full.
+    // GuiData owned by the published instance, or nullptr. Requires Trust::full
+    // AND an in-world publication (P1-8).
     //
     // Read directly from the shared_ptr member instead of calling the
     // `NonOwnerPointer<GuiData>` getter: the getter returns a 24-byte object that
@@ -76,7 +84,7 @@ namespace mc::instance {
     [[nodiscard]] void* guiData();
 
     // LocalPlayer from CI slot 31 (Education) / 13 (retail), or nullptr.
-    // Requires Trust::full.
+    // Requires Trust::full and an in-world publication.
     [[nodiscard]] void* localPlayer();
 
     // Slot targets, for the grab-suppression hook. nullptr when unpinned.

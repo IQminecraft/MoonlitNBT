@@ -548,8 +548,16 @@ namespace mc::renderbridge {
                     std::scoped_lock lock(g_cursorMutex);
                     had = g_cursor.uiOwns;
                 }
-                if (!instance::observe(clientInstance)) {
-                    (void)instance::observeContext(self);
+                // The old cursorContext gate (P1-8): only a context that belongs
+                // to the running world may publish/replace the data instance. A
+                // menu/title-screen context is marked worldContext=false and is
+                // ignored while a different instance is published.
+                const bool worldContext =
+                    g_inGame.load(std::memory_order_relaxed) ||
+                    screenContext == g_sceneScreenContext.load(
+                                         std::memory_order_relaxed);
+                if (!instance::observe(clientInstance, worldContext)) {
+                    (void)instance::observeContext(self, worldContext);
                 }
                 const instance::Snapshot snap = instance::snapshot();
 
@@ -580,7 +588,7 @@ namespace mc::renderbridge {
                                 log::info("cursor: ワールド切替のためカーソル状態を"
                                           "再適用します");
                             }
-                            if (snap.trust == instance::Trust::full) {
+                            if (snap.trust == instance::Trust::full && snap.inWorld) {
                                 (void)edu::observeSceneStack(snap.ci, snap.generation);
                             }
                         } else {
