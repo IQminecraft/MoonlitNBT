@@ -23,6 +23,7 @@
 #include "../suppress.hpp"
 #include "../window.hpp"
 #include "draw.hpp"
+#include "cursor_state.hpp"
 #include "input.hpp"
 
 #include <windows.h>
@@ -31,6 +32,7 @@
 #include <atomic>
 #include <cstring>
 #include <format>
+#include <mutex>
 
 namespace mc::renderbridge {
     namespace {
@@ -69,7 +71,10 @@ namespace mc::renderbridge {
         // (it validates the CI and holds the grab/release slot targets); this
         // file only decides WHEN to call them.
         std::atomic<bool>         g_guiOpenLast{false};
-        std::atomic<bool>         g_cursorReleased{false};
+        // Cursor ownership and release success are separate facts (P1-7); the
+        // pure state machine lives in cursor_state.hpp so it can be unit-tested.
+        std::mutex                g_cursorMutex;
+        CursorState               g_cursor;
 
         // ------------------------------------------------- grab suppression
         //
@@ -262,12 +267,10 @@ namespace mc::renderbridge {
                     // The slot is not callable (Trust::cursor object whose slot
                     // moved, or a build with no pinned release). Win32 is the
                     // safety net -- it is what Education used before slot 312
-                    // was pinned.
+                    // was pinned. It counts as "system cursor may be visible".
                     ShowCursor(TRUE);
                     ClipCursor(nullptr);
                     ReleaseCapture();
-                    log::warn("cursor: release を呼べませんでした "
-                              "(Win32 フォールバックのみ。UI 中は自前カーソルを表示します)");
                 }
             } else {
                 g_grabSuppress.store(false, std::memory_order_relaxed);
@@ -289,12 +292,18 @@ namespace mc::renderbridge {
                     log::info("cursor: ゲームの grab を {} 回抑止しました", suppressed);
                 }
             }
-            // The flag means "the game's mouse is actually released by us". A
-            // failed release must not claim it: that hid the self-drawn cursor
-            // next to a mouse the game still owned, and made shutdown skip the
-            // grab because it believed the state was already clean.
-            g_cursorReleased.store(uiOpen && released, std::memory_order_relaxed);
-            if (uiOpen) {
+            {
+                std::scoped_lock lock(g_cursorMutex);
+                if (uiOpen) {
+                    g_cursor.opened(released);
+                } else {
+                    g_cursor.closed();
+                }
+            }
+            if (uiOpen && !released) {
+                log::warn("cursor: release を呼べませんでした (Win32 フォールバックのみ。"
+                          "UI 中は自前カーソルを描きません)");
+            } else if (uiOpen) {
                 log::info("cursor: {} を呼びました (uiOpen=true)",
                           instance::releaseFunction()
                               ? std::format("release(slot{})", p.ciSlotRelease)
@@ -534,7 +543,11 @@ namespace mc::renderbridge {
             // the LocalPlayer/GuiData/SceneStack caches and forgets the cursor
             // state, so the next frame re-applies release if a UI is open.
             if (clientInstance) {
-                const bool had = g_cursorReleased.load(std::memory_order_relaxed);
+                bool had = false;
+                {
+                    std::scoped_lock lock(g_cursorMutex);
+                    had = g_cursor.uiOwns;
+                }
                 if (!instance::observe(clientInstance)) {
                     (void)instance::observeContext(self);
                 }
@@ -550,7 +563,10 @@ namespace mc::renderbridge {
                     if (first && !snap.ci) {
                         // Nothing published yet: nothing to forget.
                     } else {
-                        g_cursorReleased.store(false, std::memory_order_relaxed);
+                        {
+                            std::scoped_lock lock(g_cursorMutex);
+                            g_cursor.closed();
+                        }
                         g_guiOpenLast.store(false, std::memory_order_relaxed);
                         player::reset();
                         chat::invalidate();
@@ -803,8 +819,26 @@ namespace mc::renderbridge {
         // Game-side suppression hooks are our code too.
         suppress::setActive(false);
         suppress::remove();
-        if (instance::clientInstance() && g_cursorReleased.load()) {
-            applyCursor(false);
+        // Give the mouse back before the hooks go: a released cursor that stays
+        // released makes the game unplayable. This happens whenever a UI owned
+        // the cursor, EVEN IF the release call failed -- the old flag said "not
+        // released" in that case and shutdown skipped the grab entirely (P1-7).
+        bool ownsCursor = false;
+        {
+            std::scoped_lock lock(g_cursorMutex);
+            ownsCursor = g_cursor.grabOnShutdown();
+        }
+        if (ownsCursor) {
+            if (instance::clientInstance()) {
+                applyCursor(false);
+            } else {
+                {
+                    std::scoped_lock lock(g_cursorMutex);
+                    g_cursor.closed();
+                }
+                log::warn("cursor: ClientInstance がないため grab 復帰を呼べません "
+                          "(UI がカーソルを所有したまま終了します)");
+            }
         }
         // Remove the grab hook BEFORE anything else: it must never outlive us.
         if (g_grabHook) {
@@ -841,7 +875,10 @@ namespace mc::renderbridge {
     std::uint64_t flushCount() { return g_flushes.load(); }
     void* currentContext() { return g_context.load(); }
     bool inGameRenderActive() { return g_inGame.load(); }
-    bool cursorReleased() { return g_cursorReleased.load(); }
+    bool cursorReleased() {
+        std::scoped_lock lock(g_cursorMutex);
+        return g_cursor.systemCursorVisible();
+    }
 
     std::string status() {
         return std::format("render={} frames={} flushes={} input={}",

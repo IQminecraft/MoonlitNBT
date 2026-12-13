@@ -49,10 +49,12 @@ namespace mc::renderbridge {
     // The game scene render is currently on the stack (true inside the detour).
     [[nodiscard]] bool inGameRenderActive();
 
-    // True while the game's mouse is RELEASED for one of our UIs (the OS cursor
-    // is visible and usable). The self-drawn crosshair is a fallback for the
-    // case where the release did not happen: drawing it next to a visible OS
-    // cursor shows two cursors.
+    // True while the OS cursor is (or may be) VISIBLE for one of our UIs: the
+    // game's release succeeded, or the Win32 fallback ran after it failed. The
+    // self-drawn crosshair is drawn only when this is false.
+    //
+    // This no longer means "the release call worked" -- see cursor_state.hpp
+    // for why the two facts are separate (P1-7).
     [[nodiscard]] bool cursorReleased();
 
 } // namespace mc::renderbridge

@@ -531,6 +531,8 @@ if ($Target -in @('tests', 'all')) {
                     'src\core\x64len.cpp',
                     'src\nbt\tag.cpp', 'src\nbt\mojangson.cpp',
                     'src\nbt\binary_nbt.cpp') },
+        # Cursor ownership vs release success (P1-7): pure state machine.
+        @{ Name = 'cursor_tests'; Main = 'tests\test_cursor.cpp'; Src = @() },
         # ClientInstance publication state (P1-1..3): CI/trust pairing,
         # invalidation and generation. Pure logic, no game link.
         @{ Name = 'instance_tests'; Main = 'tests\test_instance.cpp'; Src = @() },
