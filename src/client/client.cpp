@@ -89,8 +89,17 @@ namespace mc::client {
         if (!resolved.ok) {
             log::error("NBT 基盤の検証に失敗しました。このビルドには未対応です。");
             for (const auto& f : resolved.failures) log::error("  {}", f);
-            log::error("DLL は読み込まれていますが、コマンドは無効です。");
-            // Keep running so the log is readable, but do not install hooks.
+            log::error("DLL は読み込まれていますが、フックは設置しません "
+                       "(推測アドレスへの detour はプロセスを落とすため)。");
+            // The old code logged this and then went on to install every hook:
+            // signature hooks, the render bridge and the chat detours. On a build
+            // whose addresses did not validate, that is exactly the detour on a
+            // guessed address that kills the game. Nothing here is safe to arm.
+            //
+            // One visible line, then stop: the overlay needs no game address.
+            ui::init();
+            ui::fail("Moonlit NBT: このビルドには未対応です (ログ参照)");
+            return false;
         }
 
         log::info("NBT 基礎: 11 種の Tag vtable を実機で検証済み");
@@ -200,17 +209,10 @@ namespace mc::client {
         // on failure, one line that names the failing layer and points at the
         // log. The detailed report stays in the log file.
         bool chatShown = false;
-        if (resolved.ok) {
-            if (chat::available()) {
-                chatShown = chat::post("§a[Moonlit] 注入成功 (§f.nbt help§a でコマンド一覧)");
-            }
-            if (!chatShown) ui::ok("Moonlit NBT 注入成功");
-        } else {
-            if (chat::available()) {
-                chatShown = chat::post("§c[Moonlit] 注入: NBT 基盤の検証に失敗 (ログ参照)");
-            }
-            if (!chatShown) ui::fail("Moonlit NBT 注入: NBT 基盤の検証に失敗 (ログ参照)");
+        if (chat::available()) {
+            chatShown = chat::post("§a[Moonlit] 注入成功 (§f.nbt help§a でコマンド一覧)");
         }
+        if (!chatShown) ui::ok("Moonlit NBT 注入成功");
         log::info("chat: 注入メッセージ {} ({})", chatShown ? "チャットへ出力" : "オーバーレイのみ",
                   chat::status());
 
