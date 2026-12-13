@@ -43,9 +43,11 @@ namespace mc::client {
     volatile bool running = false;
     namespace {
         std::atomic<bool> g_ready{false};
+        // Set once shutdown() has done its work, so a partial initialization can
+        // still tear down the overlay/log exactly once (P1-6).
+        std::atomic<bool> g_shutdownDone{false};
         HMODULE           g_self{};
         std::thread       g_worker;
-        HANDLE            g_workersDone{};
 
         // ------------------------------------------------------- chat hook
         //
@@ -70,6 +72,20 @@ namespace mc::client {
         log::info("==================================================");
         log::info("Moonlit NBT Client - 起動");
         log::info("==================================================");
+
+        // ---- eject wiring BEFORE anything can fail.
+        //
+        // A failed profile validation must still leave the DLL unloadable: the
+        // old code wired this at the END, so a validation failure left
+        // g_ready=false, client::shutdown() a no-op and no self module / thread
+        // accounting -- MoonlitEject then waited 20 s and leaked the module.
+        // Only WorkerMain exists at this point, hence thread count 1.
+        detail::setSelfModule(self);
+        detail::setPreUnload([] {
+            renderbridge::shutdown();
+            modules::shutdown();
+        });
+        detail::setThreadCount(1);
 
         // ---- resolve memory layout
         if (!mem::mainModule().valid()) {
@@ -99,6 +115,10 @@ namespace mc::client {
             // One visible line, then stop: the overlay needs no game address.
             ui::init();
             ui::fail("Moonlit NBT: このビルドには未対応です (ログ参照)");
+            // Stay parked instead of returning control to WorkerMain: the
+            // WorkerMain loop is what signals the eject wait, and this DLL must
+            // remain unloadable from this state (eject wiring is already up).
+            running = true;
             return false;
         }
 
@@ -235,17 +255,9 @@ namespace mc::client {
         // It also MUST exit on eject: `unloadThread` waits on `g_workersDone`
         // before freeing the module, because unmapping while this thread is still
         // inside the DLL would jump into freed code.
-        g_workersDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        detail::setSelfModule(self);
-        // Teardown for the render bridge and the module manager on the eject path
-        // (F10 / `.eject`): they own objects and strings inside this DLL, and
-        // FreeLibrary would otherwise unmap them while they still exist.
-        detail::setPreUnload([] {
-            renderbridge::shutdown();
-            modules::shutdown();
-        });
-        // TWO threads run code in this DLL: this worker loop and the
-        // `WorkerMain` parking thread. The unload waits for both.
+        // Eject wiring (self module, pre-unload, workersDone event) was installed
+        // at the top of initialize() so it survives a validation failure. The
+        // second DLL thread starts now: WorkerMain + this worker loop.
         detail::setThreadCount(2);
 
         std::thread([self = g_self] {
@@ -344,10 +356,14 @@ namespace mc::client {
     }
 
     void shutdown() {
-        if (!g_ready.exchange(false)) return;
+        // A partial initialization (failed profile validation) still owns the
+        // overlay thread and the log; g_ready alone must not turn this into a
+        // no-op (P1-6). Each teardown below is idempotent.
+        if (g_shutdownDone.exchange(true)) return;
+        g_ready.store(false);
         running = false;
 
-        log::info("シャットダウン中...");
+        log::info("シャットダウン中... (部分初期化を含む)");
         // Stop the overlay first: a window outliving this DLL would leave a
         // dangling wndproc and crash the host.
         ui::shutdown();
