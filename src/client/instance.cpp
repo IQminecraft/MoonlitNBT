@@ -180,10 +180,17 @@ namespace mc::instance {
         }
 
         s_lastRejected = nullptr;
+        // A menu context that sees the SAME instance must not downgrade an
+        // in-world publication: pause/inventory screens construct UI contexts
+        // too, and the data path would otherwise lose LocalPlayer/GuiData until
+        // the next world frame.
+        const bool sameAsPublished = current.ci == ci;
+        const bool inWorld =
+            worldContext || (sameAsPublished && current.inWorld);
         // publish() replaces the whole pair (pointer, trust, in-world) in one
         // lock and bumps the generation only when something really changed
         // (including the same address coming back at a different trust level).
-        if (g_state.publish(ci, level, worldContext)) logCapture(ci, vt, level);
+        if (g_state.publish(ci, level, inWorld)) logCapture(ci, vt, level);
         return true;
     }
 
