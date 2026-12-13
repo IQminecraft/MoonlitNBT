@@ -488,9 +488,12 @@ namespace mc::game {
             .guiVtableAlt2 = 0,
             .guiClientMessages = 0,
             // Not pinned on this build: no authoritative write.
-            .serverPlayerVtable = 0,
-            .serverPlayerCtor = 0,
-            .inventoryVtable = 0,
+            // Static analysis 2026-12-13 (Preview 1.27.0.22): ServerPlayer vt
+            // RVA 0x127acc70, ctor RVA 0x8096540 (20 args), Inventory vt
+            // RVA 0x125ea3d0 (slot7 getItem).
+            .serverPlayerVtable = 0x1527ACC70,
+            .serverPlayerCtor   = 0x148096540,
+            .inventoryVtable    = 0x1525EA3D0,
         };
 
         // ---------------------------------------------------- 1.26.34.00 (Education)
@@ -644,9 +647,12 @@ namespace mc::game {
             .guiVtableAlt2 = 0x14CA77940,
             .guiClientMessages = 0x168,
             // Not pinned on this build: no authoritative write.
-            .serverPlayerVtable = 0,
-            .serverPlayerCtor = 0,
-            .inventoryVtable = 0,
+            // Static analysis 2026-12-13 (Education 1.26.34.0): ServerPlayer vt
+            // RVA 0xcbbc000, ctor RVA 0x600ea30 (20 args), Inventory vt
+            // RVA 0xc9e2f20 (slot7 getItem).
+            .serverPlayerVtable = 0x14CBBC000,
+            .serverPlayerCtor   = 0x14600EA30,
+            .inventoryVtable    = 0x14C9E2F20,
         };
 
         const Profile* g_profile = &k_1_26_70_03;
