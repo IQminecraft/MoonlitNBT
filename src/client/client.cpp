@@ -125,6 +125,13 @@ namespace mc::client {
 
         log::info("NBT 基礎: 11 種の Tag vtable を実機で検証済み");
 
+        // ---- authoritative (integrated-server) Player capture.
+        //
+        // Only builds whose ServerPlayer ctor/vtable are pinned install this
+        // hook; elsewhere it logs and the client stays display-only. The hook is
+        // owned by HookManager, so the eject/shutdown removeAll covers it.
+        (void)player::initializeAuthoritative();
+
         // ---- No heap probe and no file-based command channel.
         //
         // The diagnostic probe (2.5 GB walk on inject) raced with the game

@@ -96,6 +96,22 @@ namespace mc::player {
     // published) and logs whether it equals the pointer the CI slot produced.
     void diagnosticsTick();
 
+    // ------------------------------------------------------- authoritative
+    //
+    // The integrated server's Player (ServerPlayer). The CI slot's LocalPlayer
+    // is a CLIENT COPY: writing it is visible until the next inventory update.
+    // Only builds where the ServerPlayer ctor/vtable/inventory vtable are pinned
+    // have this; elsewhere every accessor returns nullptr and the display path
+    // is the only one.
+    bool initializeAuthoritative();
+    [[nodiscard]] bool authoritativeAvailable();
+    [[nodiscard]] void* authoritativePlayer();
+    // ItemStack in the authoritative inventory, same slot number as the display
+    // side, or nullptr.
+    [[nodiscard]] void* authoritativeInventoryItem(int slot);
+    // The stack in the authoritative player's selected slot, or nullptr.
+    [[nodiscard]] void* authoritativeSelectedItem();
+
     // ------------------------------------------------------------- inventory
     //
     // One inventory slot's ItemStack (null when the slot is unreadable). The chain

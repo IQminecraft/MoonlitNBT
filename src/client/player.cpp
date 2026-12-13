@@ -4,6 +4,7 @@
 #include "player.hpp"
 
 #include "../core/heap.hpp"
+#include "../core/hooks.hpp"
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
 #include "game.hpp"
@@ -26,6 +27,51 @@ namespace mc::player {
         // g_mutex only serialises the heap scan and its bookkeeping, so the game
         // thread NEVER waits behind a 5-second scan.
         std::atomic<void*> g_player{nullptr};
+        // The authoritative (integrated-server) Player, captured by the
+        // ServerPlayer constructor hook. Kept apart from g_player on purpose:
+        // g_player is the DISPLAY LocalPlayer (CI slot), the one whose write is
+        // overwritten by the next inventory update.
+        std::atomic<void*> g_authPlayer{nullptr};
+
+        // ServerPlayer::ServerPlayer -- 20 integer arguments (RCX/RDX/R8/R9 plus
+        // 16 stack qwords up to [rsp+0x98]), returns `this` in RAX. The caller
+        // allocates; we never construct one ourselves.
+        using ServerPlayerCtorFn = void* (__fastcall*)(
+            void*, void*, void*, void*,
+            std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t,
+            std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t,
+            std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t,
+            std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t);
+
+        ServerPlayerCtorFn g_serverCtor{};
+
+        void* __fastcall detourServerPlayerCtor(
+            void* self, void* a2, void* a3, void* a4,
+            std::uintptr_t a5, std::uintptr_t a6, std::uintptr_t a7,
+            std::uintptr_t a8, std::uintptr_t a9, std::uintptr_t a10,
+            std::uintptr_t a11, std::uintptr_t a12, std::uintptr_t a13,
+            std::uintptr_t a14, std::uintptr_t a15, std::uintptr_t a16,
+            std::uintptr_t a17, std::uintptr_t a18, std::uintptr_t a19,
+            std::uintptr_t a20) {
+            void* result = g_serverCtor
+                               ? g_serverCtor(self, a2, a3, a4, a5, a6, a7, a8,
+                                              a9, a10, a11, a12, a13, a14, a15,
+                                              a16, a17, a18, a19, a20)
+                               : self;
+            const auto& p = game::P();
+            if (!result || !p.serverPlayerVtable) return result;
+
+            // After construction the exact vtable tells ServerPlayer from
+            // SimulatedPlayer (0x103a3f00) and every other class in the chain.
+            void* vt = nullptr;
+            if (!mem::safeRead(result, &vt, sizeof(vt)) ||
+                vt != game::va(p.serverPlayerVtable)) {
+                return result;
+            }
+            g_authPlayer.store(result, std::memory_order_release);
+            log::info("authplayer: ServerPlayer を捕捉しました {:p} (ctor)", result);
+            return result;
+        }
         // The last pointer the ClientInstance slot produced (P1-4 diagnostics).
         // Stored separately so a scan-filled cache cannot be mistaken for it.
         std::atomic<void*> g_ciPlayer{nullptr};
@@ -533,6 +579,111 @@ namespace mc::player {
         // switch and must not wait behind a heap scan.
         g_generation.fetch_add(1, std::memory_order_acq_rel);
         g_player.store(nullptr, std::memory_order_release);
+        g_authPlayer.store(nullptr, std::memory_order_release);
+    }
+
+    bool authoritativeAvailable() {
+        const auto& p = game::P();
+        return p.serverPlayerVtable != 0 && p.serverPlayerCtor != 0 &&
+               p.inventoryVtable != 0;
+    }
+
+    bool initializeAuthoritative() {
+        if (!authoritativeAvailable()) {
+            log::info("authplayer: 権威側の値が未固定のビルドのため、実体書き込みは"
+                      "行いません (表示のみ)");
+            return false;
+        }
+        const auto& p = game::P();
+        void* target = game::va(p.serverPlayerCtor);
+        if (!target || !mem::inMainModule(target) || !mem::isExecutable(target)) {
+            log::warn("authplayer: ServerPlayer ctor ({:#x}) を検証できません",
+                      p.serverPlayerCtor);
+            return false;
+        }
+        auto& hm = hook::HookManager::get();
+        auto& h = hm.addInline("ServerPlayer::ctor", target,
+                               reinterpret_cast<void*>(&detourServerPlayerCtor));
+        if (!h.installed()) {
+            log::warn("authplayer: ServerPlayer ctor フックを設置できません");
+            return false;
+        }
+        g_serverCtor = reinterpret_cast<ServerPlayerCtorFn>(h.original());
+        log::info("authplayer: ServerPlayer ctor フックを設置しました ({:p})", target);
+        return true;
+    }
+
+    void* authoritativePlayer() {
+        if (!authoritativeAvailable()) return nullptr;
+        void* p = g_authPlayer.load(std::memory_order_acquire);
+        if (!p) return nullptr;
+        const auto& prof = game::P();
+        void* vt = nullptr;
+        if (!mem::isReadable(p, 0x10) || !mem::safeRead(p, &vt, sizeof(vt)) ||
+            vt != game::va(prof.serverPlayerVtable) || !validPlayer(p)) {
+            // Freed, reused, or demoted (SimulatedPlayer): forget it.
+            g_authPlayer.store(nullptr, std::memory_order_release);
+            return nullptr;
+        }
+        if (p == instance::localPlayer()) return nullptr;   // display copy
+        return p;
+    }
+
+    void* authoritativeInventoryItem(int slot) {
+        if (slot < 0 || slot > 63) return nullptr;
+        void* p = authoritativePlayer();
+        if (!p) return nullptr;
+        const auto& prof = game::P();
+        const auto* b = static_cast<const std::uint8_t*>(p);
+        void* proxy = nullptr;
+        if (!mem::safeRead(b + prof.playerInventoryProxy, &proxy, sizeof(proxy)) ||
+            !proxy) {
+            return nullptr;
+        }
+        void* inventory = nullptr;
+        if (!mem::safeRead(static_cast<std::uint8_t*>(proxy) + prof.proxyInventory,
+                           &inventory, sizeof(inventory)) ||
+            !inventory) {
+            return nullptr;
+        }
+        void* vt = nullptr;
+        if (!mem::safeRead(inventory, &vt, sizeof(vt)) ||
+            vt != game::va(prof.inventoryVtable)) {
+            static bool s_badInventory = false;
+            if (!s_badInventory) {
+                s_badInventory = true;
+                log::warn("authplayer: Inventory vtable が一致しません ({:p}, 期待 {:p})",
+                          vt, game::va(prof.inventoryVtable));
+            }
+            return nullptr;
+        }
+        void* getItem = nullptr;
+        if (!mem::safeRead(static_cast<void**>(vt) + 7, &getItem, sizeof(getItem)) ||
+            !getItem || !mem::inMainModule(getItem) || !mem::isExecutable(getItem)) {
+            return nullptr;
+        }
+        auto fn = reinterpret_cast<void* (*)(void*, int)>(getItem);
+        void* stack = fn(inventory, slot);
+        return (looksLikeItemStack(stack) && !mem::inMainModule(stack)) ? stack
+                                                                        : nullptr;
+    }
+
+    void* authoritativeSelectedItem() {
+        void* p = authoritativePlayer();
+        if (!p) return nullptr;
+        const auto& prof = game::P();
+        void* proxy = nullptr;
+        int slot = -1;
+        if (!mem::safeRead(static_cast<std::uint8_t*>(p) + prof.playerInventoryProxy,
+                           &proxy, sizeof(proxy)) ||
+            !proxy) {
+            return nullptr;
+        }
+        if (!mem::safeRead(static_cast<std::uint8_t*>(proxy) + prof.proxySelectedSlot,
+                           &slot, sizeof(slot))) {
+            return nullptr;
+        }
+        return authoritativeInventoryItem(slot);
     }
 
     bool isHeapItemStack(const void* p) {
