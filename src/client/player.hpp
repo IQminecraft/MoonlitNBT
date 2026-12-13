@@ -91,6 +91,11 @@ namespace mc::player {
     // MUST run on the game thread: the CI slot is a game virtual.
     void observeClientInstancePlayer();
 
+    // P1-4 identity diagnostics (opt-in via `cidiag=1`). Called from the worker
+    // loop: at most once per 5 s it runs a FRESH scan (not the cache, not
+    // published) and logs whether it equals the pointer the CI slot produced.
+    void diagnosticsTick();
+
     // ------------------------------------------------------------- inventory
     //
     // One inventory slot's ItemStack (null when the slot is unreadable). The chain

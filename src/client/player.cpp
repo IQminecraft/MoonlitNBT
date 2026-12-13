@@ -7,6 +7,7 @@
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
 #include "game.hpp"
+#include "flags.hpp"
 #include "instance.hpp"
 #include "item_finder.hpp"
 
@@ -25,6 +26,9 @@ namespace mc::player {
         // g_mutex only serialises the heap scan and its bookkeeping, so the game
         // thread NEVER waits behind a 5-second scan.
         std::atomic<void*> g_player{nullptr};
+        // The last pointer the ClientInstance slot produced (P1-4 diagnostics).
+        // Stored separately so a scan-filled cache cannot be mistaken for it.
+        std::atomic<void*> g_ciPlayer{nullptr};
         // Bumped by reset(). A scan that started before the reset must not
         // publish its result afterwards: that would resurrect the player of the
         // previous world right after the caches were dropped.
@@ -272,7 +276,11 @@ namespace mc::player {
         }
 
         // Finds the live player by scanning the heap for its vtable.
-        void* findPlayer() {
+        //
+        // `publish` false is for the P1-4 diagnostics: the scan result is
+        // returned (via `playerOut`) but never stored, so a measurement cannot
+        // change which player the client uses.
+        void* findPlayer(bool publish, void** playerOut) {
             // A reset during the (multi-second) walk means the result belongs to
             // the previous world; it must not be published.
             const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
@@ -381,7 +389,9 @@ namespace mc::player {
                 if (looksLikeItemStack(item) && heapItem) {
                     log::info("player: LocalPlayer を特定 {:p} (vtable {:p}) -> item {:p}",
                               obj, static_cast<void*>(vt), item);
-                    if (generation == g_generation.load(std::memory_order_acquire)) {
+                    if (playerOut) *playerOut = obj;
+                    if (publish &&
+                        generation == g_generation.load(std::memory_order_acquire)) {
                         g_player.store(obj, std::memory_order_release);
                     }
                     // Return the ITEM, not the player. Returning `obj` here is a
@@ -413,7 +423,9 @@ namespace mc::player {
             if (fallbackPlayer) {
                 log::warn("player: 手持ちが空のため静的 ItemStack {:p} を使用します "
                           "(player {:p})", fallbackItem, fallbackPlayer);
-                if (generation == g_generation.load(std::memory_order_acquire)) {
+                if (playerOut) *playerOut = fallbackPlayer;
+                if (publish &&
+                    generation == g_generation.load(std::memory_order_acquire)) {
                     g_player.store(fallbackPlayer, std::memory_order_release);
                 }
                 return fallbackItem;
@@ -457,7 +469,7 @@ namespace mc::player {
             const std::uint64_t now = GetTickCount64();
             if (g_scanFailed && now - g_lastScanMs < kScanRetryMs) return nullptr;
             g_lastScanMs = now;
-            (void)findPlayer();
+            (void)findPlayer(true, nullptr);
             void* found = g_player.load(std::memory_order_acquire);
             g_scanFailed = (found == nullptr);
             return found;
@@ -607,6 +619,8 @@ namespace mc::player {
     void observeClientInstancePlayer() {
         // Game thread only: instance::localPlayer() calls the CI slot.
         void* fromCi = instance::localPlayer();
+        // Recorded for the P1-4 diagnostics (compare against a fresh scan).
+        g_ciPlayer.store(fromCi, std::memory_order_release);
         if (!fromCi) {
             // No CI-based player (1.26.63.01, or not in a world yet). The heap
             // scan remains the fallback; log the transition once.
@@ -647,6 +661,50 @@ namespace mc::player {
         // world; publishing then would bring the stale object back.
         if (generation != g_generation.load(std::memory_order_acquire)) return;
         g_player.store(fromCi, std::memory_order_release);
+    }
+
+    // P1-4: opt-in identity measurement. Runs a FRESH scan (never the cache) and
+    // compares it with the pointer the CI slot produced. Diagnostic only: the
+    // scan is not published, and nothing here changes the resolution path.
+    void diagnosticsTick() {
+        if (!mc::flags::get().ciDiag) return;
+        static std::atomic<std::uint64_t> s_last{0};
+        const std::uint64_t now = GetTickCount64();
+        std::uint64_t prev = s_last.load(std::memory_order_relaxed);
+        if (prev != 0 && now - prev < 5000) return;
+        if (!s_last.compare_exchange_strong(prev, now)) return;
+
+        const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
+        const void* fromCi = g_ciPlayer.load(std::memory_order_acquire);
+
+        void* scanned = nullptr;
+        {
+            std::scoped_lock lock(g_mutex);
+            if (!g_checked) {
+                g_ok = verifyChain();
+                g_checked = true;
+            }
+            if (!g_ok) return;
+            // publish=false: the fresh scan is a measurement, not a resolution.
+            (void)findPlayer(false, &scanned);
+        }
+        // A world switch during the scan makes both values meaningless.
+        if (generation != g_generation.load(std::memory_order_acquire)) return;
+
+        if (fromCi && scanned) {
+            if (fromCi == scanned) {
+                log::info("measure: LocalPlayer 一致 (CI slot={:p})", fromCi);
+            } else {
+                log::warn("measure: LocalPlayer 不一致 (CI slot={:p} / 走査={:p})",
+                          fromCi, scanned);
+            }
+        } else if (fromCi) {
+            log::info("measure: CI slot のみ LocalPlayer={:p} (走査は未解決)", fromCi);
+        } else if (scanned) {
+            log::warn("measure: 走査のみ LocalPlayer={:p} (CI slot は未取得)", scanned);
+        } else {
+            log::info("measure: LocalPlayer は CI slot / 走査とも未取得");
+        }
     }
 
 } // namespace mc::player

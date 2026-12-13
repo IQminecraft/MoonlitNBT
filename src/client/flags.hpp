@@ -55,6 +55,11 @@ namespace mc::flags {
         // counter is one relaxed load, so the measurement cannot become the cost.
         // `perf=1` turns on a single summary line every 5 seconds.
         bool perf{false};
+        // P1-4 identity diagnostics. When on, a worker tick (5 s) runs a FRESH
+        // LocalPlayer heap scan and compares it with the pointer the
+        // ClientInstance slot produced, logging match / mismatch / one-sided.
+        // Diagnostic only: it never changes the resolution path. Default OFF.
+        bool ciDiag{false};
     };
 
     // Reads the file on first use; never throws.

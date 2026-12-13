@@ -80,6 +80,7 @@ namespace mc::flags {
                 else if (key == "boxscan") g_flags.boxScan = (n != 0);
                 else if (key == "itemicon") g_flags.itemIcon = (n <= 0 ? 0 : (n >= 2 ? 2 : 1));
                 else if (key == "perf") g_flags.perf = (n != 0);
+                else if (key == "cidiag") g_flags.ciDiag = (n != 0);
             }
             log::info("flags: {} を読みました", g_source);
         }
@@ -104,6 +105,7 @@ namespace mc::flags {
                " boxscan=" + (f.boxScan ? "1" : "0") +
                " itemicon=" + std::to_string(f.itemIcon) +
                " perf=" + (f.perf ? "1" : "0") +
+               " cidiag=" + (f.ciDiag ? "1" : "0") +
                " (" + g_source + ")";
     }
 

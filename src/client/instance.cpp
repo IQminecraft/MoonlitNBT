@@ -90,6 +90,15 @@ namespace mc::instance {
             if (p.ciGuiData == 0 || p.guiVtable == 0) {
                 log::info("instance: ciGuiData/guiVtable 未固定のため、GuiData は"
                           "従来のヒープ走査で解決します");
+            } else {
+                // P1-4: record the LIVE GuiData pointer when the offset is
+                // pinned, next to the profile value.
+                void* gui = nullptr;
+                if (mem::safeRead(static_cast<const std::uint8_t*>(ci) + p.ciGuiData,
+                                  &gui, sizeof(gui)) && gui) {
+                    log::info("instance: 実測 ciGuiData(+{:#x}) => {:p}", p.ciGuiData,
+                              gui);
+                }
             }
         }
 
