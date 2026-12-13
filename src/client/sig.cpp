@@ -5,6 +5,7 @@
 
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
+#include "education_logic.hpp"
 #include "game.hpp"
 
 #include <algorithm>
@@ -538,32 +539,18 @@ namespace mc::sig {
         void*                                         g_inputCursor = nullptr;
         void*                                         g_inputLeft = nullptr;
 
-        // Reads the first three numeric components of a version string.
-        [[nodiscard]] std::array<int, 3> versionParts(std::string_view s) {
-            std::array<int, 3> out{};
-            int n = 0;
-            std::size_t i = 0;
-            while (i < s.size() && n < 3) {
-                while (i < s.size() && (s[i] < '0' || s[i] > '9')) ++i;
-                int v = 0;
-                bool any = false;
-                while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
-                    v = v * 10 + (s[i] - '0');
-                    ++i;
-                    any = true;
-                }
-                if (!any) break;
-                out[n++] = v;
-            }
-            return out;
-        }
-
+        // Version selection uses the shared parser (education_logic.hpp), so the
+        // Education gate, the profile choice and the signature table cannot
+        // disagree about what "1.26.34.0" means.
         [[nodiscard]] const BuildParams& selectParams() {
             std::string_view version = mc::game::moduleVersion();
             if (version.empty()) version = mc::game::P().id;
-            const auto p = versionParts(version);
-            if (p[0] == 1 && p[1] == 27) return k_1_27_0_22_params;
-            if (p[0] == 1 && p[1] == 26 && p[2] == 34) return k_1_26_34_00_params;
+            const auto p = edu::logic::parseVersion(version);
+            if (p.count < 3) return k_1_26_70_03_params;
+            if (p.parts[0] == 1 && p.parts[1] == 27) return k_1_27_0_22_params;
+            if (p.parts[0] == 1 && p.parts[1] == 26 && p.parts[2] == 34) {
+                return k_1_26_34_00_params;
+            }
             return k_1_26_70_03_params;
         }
 

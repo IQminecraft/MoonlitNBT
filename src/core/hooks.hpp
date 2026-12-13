@@ -2,6 +2,16 @@
 //
 // Moonlit NBT Client - function hooking
 //
+// OWNERSHIP (two hook systems coexist on purpose)
+// -----------------------------------------------
+//   hooks.cpp    this file: raw InlineHook/VtableHook + HookManager. Used by
+//                chatinput's send detour and item_finder's ItemStack capture.
+//   funchook.cpp FuncHook/HookRegistry (MinHook): used by render_bridge and
+//                suppress.
+// A subsystem removes ONLY the hooks it created. removeAll() exists for the
+// eject/shutdown path and for nothing else: calling it from one subsystem
+// silently disarms another (that bug existed in item_finder and render_bridge).
+//
 // Two strategies:
 //
 //   VtableHook  - swaps one slot of an object's vtable. Needs no code

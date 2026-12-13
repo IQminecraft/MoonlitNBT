@@ -10,6 +10,7 @@
 #include "commands.hpp"
 #include "draw/input.hpp"
 #include "flags.hpp"
+#include "window.hpp"
 
 #include <windows.h>
 #include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM / GET_WHEEL_DELTA_WPARAM
@@ -250,12 +251,8 @@ namespace mc::inputhook {
 
             // Only observe while the GAME owns the foreground window: a hook is
             // process-wide, and eating keys while the user types elsewhere would
-            // be an obvious bug.
-            HWND fg = GetForegroundWindow();
-            if (!fg) return CallNextHookEx(g_hook, code, wparam, lparam);
-            DWORD pid = 0;
-            GetWindowThreadProcessId(fg, &pid);
-            if (pid != GetCurrentProcessId()) {
+            // be an obvious bug. See window.hpp for the identity rule.
+            if (!mc::window::isGameForeground()) {
                 return CallNextHookEx(g_hook, code, wparam, lparam);
             }
 
@@ -467,26 +464,16 @@ namespace mc::inputhook {
         // mouse handling is untouched.
         // Is the foreground application the game we are injected into?
         //
-        // The PID test alone can fail for a packaged (UWP) launch, where the
-        // visible top-level window belongs to ApplicationFrameHost.exe. The window
-        // title is the fallback the overlay and the hotkey layer already use.
-        bool foregroundIsGame() {
-            HWND fg = GetForegroundWindow();
-            if (!fg) return false;
-            DWORD pid = 0;
-            GetWindowThreadProcessId(fg, &pid);
-            if (pid == GetCurrentProcessId()) return true;
-            wchar_t title[256]{};
-            GetWindowTextW(fg, title, 255);
-            if (title[0] != 0 && wcsstr(title, L"Minecraft") != nullptr) return true;
-            return false;
-        }
+        // A PID test alone fails for a packaged (UWP) launch, where the visible
+        // top-level window belongs to ApplicationFrameHost.exe. The shared rule
+        // in window.hpp handles that without the "title contains Minecraft"
+        // substring test this used to carry (C-06).
 
         LRESULT CALLBACK mouseProc(int code, WPARAM wparam, LPARAM lparam) {
             const HookTimer timer;
             if (code != HC_ACTION) return CallNextHookEx(g_mouseHook, code, wparam, lparam);
 
-            if (!foregroundIsGame()) {
+            if (!mc::window::isGameForeground()) {
                 // Not our game: never feed UI state from another application.
                 return CallNextHookEx(g_mouseHook, code, wparam, lparam);
             }

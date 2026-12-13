@@ -15,6 +15,7 @@
 #include "player.hpp"
 #include "overlay.hpp"
 #include "transfer.hpp"
+#include "window.hpp"
 
 #include <windows.h>
 
@@ -45,61 +46,9 @@ namespace mc::hotkeys {
         // the test executables, which do not link the module system.
         std::function<void(const std::string&)> g_toggleSink;
 
-        // Aiming at `pid == GetCurrentProcessId()` does NOT work for Minecraft
-        // Bedrock: it is a UWP app, so the visible top-level window usually
-        // belongs to `ApplicationFrameHost.exe` and the title/host PID differ
-        // from the game process entirely. That is exactly why the hotkeys
-        // appeared dead.
-        //
-        // Instead we accept the window when EITHER
-        //   * the foreground window's process is us (non-packaged launch), or
-        //   * the window or its owning process looks like Minecraft.
-        bool windowIsOurs(HWND hwnd) {
-            if (!hwnd) return false;
-
-            DWORD pid = 0;
-            GetWindowThreadProcessId(hwnd, &pid);
-
-            // Direct hit: the foreground window belongs to this process.
-            if (pid == GetCurrentProcessId()) return true;
-
-            // UWP host: check the window title.
-            wchar_t title[256]{};
-            GetWindowTextW(hwnd, title, 255);
-            if (title[0]) {
-                if (wcsstr(title, L"Minecraft") != nullptr) return true;
-            }
-
-            // The window may be a child of the real game window (UWP apps host
-            // their surface in a child of ApplicationFrameHost). Walk up.
-            HWND root = GetAncestor(hwnd, GA_ROOT);
-            if (root && root != hwnd) {
-                wchar_t rt[256]{};
-                GetWindowTextW(root, rt, 255);
-                if (rt[0] && wcsstr(rt, L"Minecraft") != nullptr) return true;
-                DWORD rpid = 0;
-                GetWindowThreadProcessId(root, &rpid);
-                if (rpid == GetCurrentProcessId()) return true;
-            }
-
-            // Last resort: check the foreground window's process NAME. This
-            // catches the case where the title is empty during loading.
-            if (pid) {
-                HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-                if (h) {
-                    wchar_t exe[MAX_PATH]{};
-                    DWORD n = MAX_PATH;
-                    if (QueryFullProcessImageNameW(h, 0, exe, &n)) {
-                        if (wcsstr(exe, L"Minecraft") != nullptr) {
-                            CloseHandle(h);
-                            return true;
-                        }
-                    }
-                    CloseHandle(h);
-                }
-            }
-            return false;
-        }
+        // Window identity lives in window.hpp: the pid/title/process-name rule
+        // used to be duplicated here, in the overlay and in the input hooks, and
+        // the title test was a substring match (C-06).
 
         bool down(int vk) {
             // High bit set == currently pressed. GetAsyncKeyState observes the
@@ -125,7 +74,7 @@ namespace mc::hotkeys {
     void setConfig(const Config& c) { g_cfg = c; }
 
     bool gameFocused() {
-        return windowIsOurs(GetForegroundWindow());
+        return mc::window::isGameForeground();
     }
 
     void init() {

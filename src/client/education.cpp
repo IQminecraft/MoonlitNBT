@@ -317,7 +317,7 @@ namespace mc::edu {
                 g_build = false;
                 return;
             }
-            if (game::uiProfile().id != "1.26.34.00") {
+            if (!game::isEducationVersion()) {
                 g_detectDetail = "UI profile is not Education 1.26.34.00";
                 g_build = false;
                 return;

@@ -8,6 +8,7 @@
 #include "overlay.hpp"
 
 #include "../core/log.hpp"
+#include "window.hpp"
 
 #include <windows.h>
 
@@ -121,30 +122,9 @@ namespace mc::ui {
             return kInfoColor;
         }
 
-        // Is the game the foreground application?
-        //
-        // Minecraft Bedrock is a UWP app: the visible top-level window can belong
-        // to ApplicationFrameHost.exe, so the PID test alone is not enough. The
-        // same three checks the hotkey layer uses are repeated here rather than
-        // linking the overlay against it (the overlay is also linked into the
-        // command-layer tests, and this needs nothing but user32).
-        bool gameForeground() {
-            HWND fg = GetForegroundWindow();
-            if (!fg) return false;
-            DWORD pid = 0;
-            GetWindowThreadProcessId(fg, &pid);
-            if (pid == GetCurrentProcessId()) return true;
-            wchar_t title[256]{};
-            GetWindowTextW(fg, title, 255);
-            if (title[0] && wcsstr(title, L"Minecraft")) return true;
-            HWND root = GetAncestor(fg, GA_ROOT);
-            if (root && root != fg) {
-                wchar_t rt[256]{};
-                GetWindowTextW(root, rt, 255);
-                if (rt[0] && wcsstr(rt, L"Minecraft")) return true;
-            }
-            return false;
-        }
+        // Is the game the foreground application? The shared rule in window.hpp
+        // answers this for every subsystem (C-06); this file no longer keeps its
+        // own "title contains Minecraft" test.
 
         void paint(HWND hwnd) {
             PAINTSTRUCT ps{};
@@ -287,7 +267,7 @@ namespace mc::ui {
                 // only shown while the game owns the foreground. The messages are
                 // kept, so a save that finishes while the player is alt-tabbed
                 // appears as soon as the game is back in front -- until it expires.
-                if (any && gameForeground()) {
+                if (any && mc::window::isGameForeground()) {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else {

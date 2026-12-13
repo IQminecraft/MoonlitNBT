@@ -22,11 +22,13 @@
 #include "../core/hooks.hpp"
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
+#include "../core/msvc_string.hpp"
 #include "commands.hpp"
 #include "flags.hpp"
 #include "gamechat.hpp"
 #include "game.hpp"
 #include "sig.hpp"
+#include "window.hpp"
 
 #include <windows.h>
 
@@ -47,64 +49,7 @@ namespace mc::chatinput {
         // pinned for that build; the chat-command path then falls back to the
         // keyboard hook's own accumulation and must never guess an object.
         //
-        // MSVC std::string: buffer-or-pointer, size, capacity.
-        struct MsvcString {
-            char          buf[16];
-            std::uint64_t size;
-            std::uint64_t capacity;
-        };
-        static_assert(sizeof(MsvcString) == 32);
-
-        // Reads an MSVC std::string, whichever representation it uses.
-        //
-        // `strict` additionally requires the REAL MSVC invariants, which is what
-        // tells a genuine string apart from 32 bytes of unrelated data that happen
-        // to be readable:
-        //
-        //   inline (SSO) form : capacity is EXACTLY 15 and size <= 15
-        //   heap form         : capacity >= 16, buffer pointer outside the string,
-        //                       and size < capacity + 1
-        //
-        // MSVC never reports any other capacity for an inline string -- it is the
-        // array size, `_BUF_SIZE - 1`. Loose mode (used when reading text we have
-        // already committed to) accepts anything readable so a small layout
-        // difference on a future build degrades instead of breaking.
-        bool readStringImpl(const void* p, std::string* out, bool strict) {
-            if (!p || !mem::isReadable(p, sizeof(MsvcString))) return false;
-            MsvcString s{};
-            std::memcpy(&s, p, sizeof(s));
-            if (s.size > 4096) return false;
-            out->clear();
-            if (s.size == 0) {
-                // An empty string is legal in both forms, but the capacity still has
-                // to be one of the two legal shapes.
-                if (strict && s.capacity != 15 && s.capacity < 16) return false;
-                return true;
-            }
-            if (s.capacity >= 0x10) {
-                std::uint64_t ptr = 0;
-                std::memcpy(&ptr, s.buf, sizeof(ptr));
-                if (ptr < 0x10000 || ptr >= 0x7FFFFFFFFFFF) return false;
-                if (!mem::isReadable(reinterpret_cast<void*>(ptr), s.size)) return false;
-                if (strict) {
-                    if (s.size >= s.capacity + 1) return false;
-                    // The buffer must not overlap the header itself.
-                    const auto lo = reinterpret_cast<std::uint64_t>(p);
-                    if (ptr >= lo && ptr < lo + sizeof(MsvcString)) return false;
-                }
-                out->resize(s.size);
-                std::memcpy(out->data(), reinterpret_cast<void*>(ptr), s.size);
-            } else {
-                if (strict && (s.capacity != 15 || s.size > 15)) return false;
-                const std::size_t n = s.size < sizeof(s.buf) ? s.size : sizeof(s.buf);
-                out->assign(s.buf, n);
-            }
-            return true;
-        }
-
-        bool readString(const void* p, std::string* out) {
-            return readStringImpl(p, out, /*strict=*/false);
-        }
+        // The MSVC std::string layout itself lives in core/msvc_string.hpp (C-07).
 
         // ------------------------------------------------ chat SEND detour
         //
@@ -118,71 +63,11 @@ namespace mc::chatinput {
         std::atomic<unsigned long long> g_sendSeen{0};
         std::atomic<unsigned long long> g_sendBlocked{0};
 
-        // Reads an MSVC std::string living in game memory. Returns "" when the
-        // object cannot be read; never faults (safeRead only).
-        std::string readMsvcString(void* object) {
-            if (!object) return {};
-            char buf[16]{};
-            std::uint64_t size = 0;
-            std::uint64_t capacity = 0;
-            if (!mem::safeRead(object, buf, sizeof(buf))) return {};
-            if (!mem::safeRead(static_cast<std::uint8_t*>(object) + 0x10, &size,
-                               sizeof(size))) {
-                return {};
-            }
-            if (!mem::safeRead(static_cast<std::uint8_t*>(object) + 0x18, &capacity,
-                               sizeof(capacity))) {
-                return {};
-            }
-            if (size > 8192) return {};   // not a chat line
-            // MSVC invariant: size <= capacity, and SSO (capacity <= 15) also
-            // means size <= 15. Without these checks a corrupt/foreign object
-            // could make us read past buf[16] or past the heap allocation.
-            if (size > capacity) return {};
-            if (capacity <= 15) {
-            if (size > 15) return {};
-                return std::string(buf, static_cast<std::size_t>(size));
-            }
-            void* data = nullptr;
-            std::memcpy(&data, buf, sizeof(data));
-            if (!data || !mem::isReadable(data, static_cast<std::size_t>(size))) return {};
-            std::string out(static_cast<std::size_t>(size), '\0');
-            if (!mem::safeRead(data, out.data(), out.size())) return {};
-            return out;
-        }
-
-        // Empties an MSVC std::string IN PLACE (size = 0, first char = NUL, the
-        // allocation is left alone so the game's own destructor still frees it).
-        //
-        // Why: the send detour stops the send, but the chat screen keeps its text,
-        // so the NEXT Enter sends the SAME line again -- measured live as "whatever
-        // I type, the command that runs is the previous one".
-        void blankMsvcString(void* object) {
-            if (!object) return;
-            auto* b = static_cast<std::uint8_t*>(object);
-            std::uint64_t size = 0;
-            std::uint64_t capacity = 0;
-            if (!mem::safeRead(b + 0x10, &size, sizeof(size)) ||
-                !mem::safeRead(b + 0x18, &capacity, sizeof(capacity))) {
-                return;
-            }
-            if (size == 0) return;
-            std::uint8_t* data = b;
-            if (capacity > 15) {
-                void* heap = nullptr;
-                if (!mem::safeRead(b, &heap, sizeof(heap)) || !heap) return;
-                data = static_cast<std::uint8_t*>(heap);
-            }
-            const std::uint8_t zero = 0;
-            if (!mem::safeWrite(data, &zero, 1)) return;
-            const std::uint64_t newSize = 0;
-            (void)mem::safeWrite(b + 0x10, &newSize, sizeof(newSize));
-        }
-
         // The send choke point. `message` is an MSVC std::string&.
         bool detourSendChat(void* self, void* message) {
             const unsigned long long n = ++g_sendSeen;
-            const std::string text = readMsvcString(message);
+            std::string text;
+            (void)mc::msvc::read(message, &text);
             const auto& flags = mc::flags::get();
             const bool ours = !text.empty() && commands::isClientCommand(text);
 
@@ -199,13 +84,11 @@ namespace mc::chatinput {
                 ++g_sendBlocked;
                 log::info("[chatsend] 遮断してローカル実行へ: '{}'", text);
                 // Clear the box so the next Enter does not resend this line.
-                blankMsvcString(message);
+                (void)mc::msvc::clear(message);
                 return false;
             }
             return g_sendChatOriginal ? g_sendChatOriginal(self, message) : false;
         }
-        // (this, message*, int channel, bool flag)
-        using ChatSendFn = void (*)(void* self, void* msg, int channel, bool flag);
 
         // ---- the live chat text box object
         //
@@ -298,8 +181,9 @@ namespace mc::chatinput {
         // strict MSVC invariants. This is the "文字列バッファが妥当" condition.
         bool stringFieldLooksValid(std::uintptr_t obj) {
             std::string probe;
-            if (!readStringImpl(reinterpret_cast<const void*>(obj + game::P().boxString),
-                                &probe, /*strict=*/true)) {
+            if (!mc::msvc::read(
+                    reinterpret_cast<const void*>(obj + game::P().boxString),
+                    &probe, /*strict=*/true)) {
                 return false;
             }
             // A chat line is at most a few hundred characters; anything larger is
@@ -322,14 +206,7 @@ namespace mc::chatinput {
         // The game window must own the foreground for a search to mean anything:
         // the chat screen (and therefore the box) only exists while the player is
         // in the game, and scanning megabytes of some other app's heap would be
-        // pointless work.
-        bool gameIsForeground() {
-            const HWND fg = GetForegroundWindow();
-            if (!fg) return false;
-            DWORD pid = 0;
-            GetWindowThreadProcessId(fg, &pid);
-            return pid == GetCurrentProcessId();
-        }
+        // pointless work. See window.hpp for the identity rule.
 
         // Slot 4 of the chat box vtable used to be hooked here (onTextOut); the
         // hook crashed the game when a line was sent and was disabled in
@@ -442,7 +319,7 @@ namespace mc::chatinput {
         //    on every worker pass.
         if (scanCoolingDown()) return false;
 
-        if (!gameIsForeground()) {
+        if (!mc::window::isGameForeground()) {
             // The box only means anything while the game owns the foreground.
             //
             // THIS COUNTS AS AN ATTEMPT for the backoff. It used to return without
@@ -510,7 +387,8 @@ namespace mc::chatinput {
             if (!boxObjectValid(obj)) continue;
             ++plausible;
             Candidate c{obj, {}};
-            readString(reinterpret_cast<const void*>(obj + game::P().boxString), &c.text);
+            (void)mc::msvc::read(
+                reinterpret_cast<const void*>(obj + game::P().boxString), &c.text);
             // Structural-only: every valid text box is a candidate. The
             // exactly-one rule below is then what makes this safe.
             if (structuralOnly || matches(c.text)) matching.push_back(std::move(c));
@@ -547,7 +425,8 @@ namespace mc::chatinput {
         if (!out) return false;
         const std::uintptr_t box = g_boxObject.load();
         if (!boxObjectValid(box)) return false;
-        return readString(reinterpret_cast<const void*>(box + game::P().boxString), out);
+        return mc::msvc::read(reinterpret_cast<const void*>(box + game::P().boxString),
+                              out);
     }
 
     bool boxObjectKnown() { return boxObjectValid(g_boxObject.load()); }
@@ -555,26 +434,8 @@ namespace mc::chatinput {
     bool clearBoxText() {
         const std::uintptr_t box = g_boxObject.load();
         if (!boxObjectValid(box)) return false;
-        auto* hdr = reinterpret_cast<std::uint8_t*>(box + game::P().boxString);
-        if (!mem::isReadable(hdr, sizeof(MsvcString))) return false;
-
-        MsvcString s{};
-        std::memcpy(&s, hdr, sizeof(s));
-        if (s.capacity >= 0x10) {
-            std::uint64_t ptr = 0;
-            std::memcpy(&ptr, s.buf, sizeof(ptr));
-            if (ptr < 0x10000) return false;
-            auto* dst = reinterpret_cast<char*>(ptr);
-            if (!mem::isReadable(dst, 1)) return false;
-            *dst = '\0';
-        } else {
-            hdr[0] = '\0';
-        }
-        // size = 0 LAST: while size is non-zero the buffer must be readable, so the
-        // order matters if the game thread reads it in between.
-        const std::uint64_t zero = 0;
-        std::memcpy(hdr + 16, &zero, sizeof(zero));
-        return true;
+        return mc::msvc::clear(
+            reinterpret_cast<void*>(box + game::P().boxString));
     }
 
     void requestBoxScan(const std::string& typedHint) {

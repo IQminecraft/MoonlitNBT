@@ -11,6 +11,7 @@
 
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
+#include "education_logic.hpp"
 
 #include <windows.h>
 
@@ -628,51 +629,14 @@ namespace mc::game {
         }
 
         bool versionMatches(const std::string& version, std::string_view id) {
-            // "1.26.70.3" vs "1.26.70.03": compare the numeric components.
-            auto parts = [](std::string_view s) {
-                std::array<int, 4> out{};
-                int n = 0;
-                std::size_t i = 0;
-                while (i < s.size() && n < 4) {
-                    while (i < s.size() && (s[i] < '0' || s[i] > '9')) ++i;
-                    int v = 0;
-                    bool any = false;
-                    while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
-                        v = v * 10 + (s[i] - '0');
-                        ++i;
-                        any = true;
-                    }
-                    if (!any) break;
-                    out[n++] = v;
-                }
-                return out;
-            };
-            const auto a = parts(version);
-            const auto b = parts(id);
-            // Compare major.minor.build (the last component is the patch build
-            // that the launcher shows as .01 / .03).
-            return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
-        }
-
-        // Full four-component parse. The Education gate needs the last
-        // component too, so "1.26.34.1" is not accepted as 1.26.34.0.
-        std::array<int, 4> versionParts4(std::string_view s) {
-            std::array<int, 4> out{};
-            int n = 0;
-            std::size_t i = 0;
-            while (i < s.size() && n < 4) {
-                while (i < s.size() && (s[i] < '0' || s[i] > '9')) ++i;
-                int v = 0;
-                bool any = false;
-                while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
-                    v = v * 10 + (s[i] - '0');
-                    ++i;
-                    any = true;
-                }
-                if (!any) break;
-                out[n++] = v;
-            }
-            return out;
+            // "1.26.70.3" vs "1.26.70.03": compare the numeric components through
+            // the ONE parser (edu::logic::parseVersion, also used by the Education
+            // gate). The launcher's patch field is compared by isEducationVersion
+            // when it matters; the profile choice only needs major.minor.build.
+            const auto a = edu::logic::parseVersion(version);
+            const auto b = edu::logic::parseVersion(id);
+            return a.count >= 3 && b.count >= 3 && a.parts[0] == b.parts[0] &&
+                   a.parts[1] == b.parts[1] && a.parts[2] == b.parts[2];
         }
 
     } // namespace
@@ -680,9 +644,8 @@ namespace mc::game {
     const Profile& profile() { return *g_profile; }
 
     bool isEducationVersion() {
-        if (g_moduleVersion.empty()) return false;
-        const auto p = versionParts4(g_moduleVersion);
-        return p[0] == 1 && p[1] == 26 && p[2] == 34 && p[3] == 0;
+        return !g_moduleVersion.empty() &&
+               edu::logic::isEducationVersion(g_moduleVersion);
     }
 
     const Profile& uiProfile() {

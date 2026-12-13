@@ -6,6 +6,7 @@
 #include "../core/heap.hpp"
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
+#include "../core/msvc_string.hpp"
 #include "../core/perf.hpp"
 #include "game.hpp"
 #include "instance.hpp"
@@ -62,14 +63,10 @@ namespace mc::chat {
         using CopyCtorFn   = void (*)(void* dst, const void* src);
         using DtorFn       = void (*)(void* msg);
 
-        // MSVC std::string: 16-byte SSO buffer, size at +0x10, capacity at +0x18.
-        // Identical to the layout `tagbuild` already builds for NBT keys.
-        struct MsvcString {
-            char          buf[16];
-            std::uint64_t size;
-            std::uint64_t capacity;
-        };
-        static_assert(sizeof(MsvcString) == 32);
+        // The MSVC std::string layout is shared with chatinput through
+        // core/msvc_string.hpp (C-07); tagbuild builds the same layout for NBT
+        // keys.
+        using MsvcString = mc::msvc::String;
 
         std::atomic<void*> g_guiData{nullptr};
         std::mutex         g_postMutex;
@@ -112,7 +109,7 @@ namespace mc::chat {
             if (!p || !mem::isReadable(p, 0x200)) return false;
             const auto& prof = game::P();
             const auto* b = static_cast<const std::uint8_t*>(p);
-            const bool education = prof.id == "1.26.34.00";
+            const bool education = game::isEducationVersion();
 
             if (prof.guiVtable) {
                 const auto primary =
@@ -408,23 +405,13 @@ namespace mc::chat {
         // them with its own sized delete, and mixing the DLL's CRT heap into it
         // would corrupt the process -- the same trap `tagbuild` documents.
         bool setString(MsvcString& s, const std::string& value) {
-            std::memset(&s, 0, sizeof(s));
-            s.size = value.size();
-            if (value.size() <= 15) {
-                std::memcpy(s.buf, value.data(), value.size());
-                s.capacity = 15;
-                return true;
-            }
-            void* mem = tagbuild::gameAllocate(value.size() + 1);
-            if (!mem) {
+            const bool ok = mc::msvc::write(
+                &s, value,
+                [](std::size_t n) { return tagbuild::gameAllocate(n); });
+            if (!ok) {
                 log::error("chat: 文字列用メモリを確保できません ({} バイト)", value.size());
-                return false;
             }
-            std::memcpy(mem, value.data(), value.size());
-            static_cast<char*>(mem)[value.size()] = '\0';
-            std::memcpy(s.buf, &mem, sizeof(void*));
-            s.capacity = value.size();     // MSVC allocates capacity+1
-            return true;
+            return ok;
         }
 
         // Builds a GuiMessage from nothing, for when the log is empty.

@@ -2,6 +2,12 @@
 //
 // Moonlit Client - FuncHook: one hook = target / detour / original
 // ---------------------------------------------------------------
+// OWNERSHIP: this is the MinHook-backed system (FuncHook/HookRegistry), used by
+// render_bridge and suppress. core/hooks.cpp owns the other one (raw
+// InlineHook/VtableHook + HookManager, used by chatinput and item_finder).
+// HookRegistry::removeAll() is for shutdown only; a subsystem must remove the
+// hooks it created so a failed init cannot disarm another subsystem.
+//
 // Horion-style hook bookkeeping on top of MinHook.
 //
 // Every hook in the client is owned by exactly one FuncHook, which remembers

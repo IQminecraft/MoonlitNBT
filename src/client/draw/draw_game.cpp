@@ -547,7 +547,7 @@ namespace mc::draw::backend {
                 // yet, derive the UI size from the client area and the same
                 // auto-scale rule the game uses (min 320x240, capped at 4), so
                 // the draw layer and the mouse hook agree until GuiData is up.
-                if (active.id == "1.26.34.00") {
+                if (game::isEducationVersion()) {
                     HWND fg = GetForegroundWindow();
                     RECT rc{};
                     if (fg && GetClientRect(fg, &rc) && rc.right > 1 && rc.bottom > 1) {

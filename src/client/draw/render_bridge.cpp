@@ -21,6 +21,7 @@
 #include "../player.hpp"
 #include "../sig.hpp"
 #include "../suppress.hpp"
+#include "../window.hpp"
 #include "draw.hpp"
 #include "input.hpp"
 
@@ -130,6 +131,25 @@ namespace mc::renderbridge {
         GetRawInputDataFn    g_rawOriginal{nullptr};
         std::atomic<std::uint64_t> g_rawSuppressedCount{0};
         int                  g_rawLogs{0};
+
+        // Removes the hooks THIS file owns. Never HookRegistry::removeAll():
+        // suppress.cpp registers in the same registry, and a failed render-bridge
+        // init must not disarm another subsystem.
+        void removeOwnHooks() {
+            for (hook::FuncHook** h : {&g_renderHook, &g_eduUiSceneHook, &g_ctorHook,
+                                       &g_flushHook, &g_grabHook, &g_rawHook}) {
+                if (*h) {
+                    (*h)->remove();
+                    *h = nullptr;
+                }
+            }
+            g_originalRender = nullptr;
+            g_originalUiScene = nullptr;
+            g_originalCtor = nullptr;
+            g_originalFlushText = nullptr;
+            g_grabOriginal = nullptr;
+            g_rawOriginal = nullptr;
+        }
 
         UINT WINAPI detourGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data,
                                           PUINT size, UINT headerSize) {
@@ -286,16 +306,6 @@ namespace mc::renderbridge {
             return list && list->isOpen();
         }
 
-        // Is OUR process the foreground window? The overlay is a no-activate
-        // window, so it can never be, which is what makes this a reliable test.
-        [[nodiscard]] bool gameIsForeground() {
-            const HWND fg = GetForegroundWindow();
-            if (!fg) return false;
-            DWORD pid = 0;
-            GetWindowThreadProcessId(fg, &pid);
-            return pid == GetCurrentProcessId();
-        }
-
         // Key priority, highest first:
         //   1. the ClickGui's keybind CAPTURE (so Insert can be re-assigned while
         //      a keybind capture is listening; it is a normal key then),
@@ -367,7 +377,7 @@ namespace mc::renderbridge {
             ++g_frames;
             g_inGame.store(true, std::memory_order_relaxed);
             mc::edu::noteWorldFrame();
-            if (game::P().id == "1.26.34.00") {
+            if (game::isEducationVersion()) {
                 static std::uint64_t s_lastMs = 0;
                 static std::uint64_t s_lastFrames = 0;
                 const std::uint64_t nowMs = GetTickCount64();
@@ -406,7 +416,7 @@ namespace mc::renderbridge {
             // launcher, ...) they close themselves. Otherwise every input bridge
             // would keep running -- keyboard swallowed, cursor released, game-side
             // suppression active -- for a window nobody is looking at.
-            if (uiOpen && !gameIsForeground()) {
+            if (uiOpen && !mc::window::isGameForeground()) {
                 auto* gui = modules::ClickGui::instance();
                 auto* list = modules::ItemList::instance();
                 const bool guiWasOpen = gui && gui->isOpen();
@@ -698,7 +708,10 @@ namespace mc::renderbridge {
             g_renderHook = hook::HookRegistry::get().add(
                 "InGamePlayScreen::render", renderTarget,
                 reinterpret_cast<void*>(&detourSceneRender));
-            if (!g_renderHook) return false;
+            if (!g_renderHook) {
+                removeOwnHooks();
+                return false;
+            }
             g_originalRender = g_renderHook->original<RenderSceneFn>();
             g_renderHook->setMaySkipOriginal(false);
         }
@@ -709,7 +722,7 @@ namespace mc::renderbridge {
                 "UIScene::render", uiSceneTarget,
                 reinterpret_cast<void*>(&detourUiSceneRender));
             if (!g_eduUiSceneHook) {
-                hook::HookRegistry::get().removeAll();
+                removeOwnHooks();
                 return false;
             }
             g_originalUiScene = g_eduUiSceneHook->original<RenderSceneFn>();
@@ -720,7 +733,7 @@ namespace mc::renderbridge {
             "MinecraftUIRenderContext::ctor", ctorTarget,
             reinterpret_cast<void*>(&detourUiContextCtor));
         if (!g_ctorHook) {
-            hook::HookRegistry::get().removeAll();
+            removeOwnHooks();
             return false;
         }
         g_originalCtor = g_ctorHook->original<UiContextCtorFn>();
@@ -729,7 +742,7 @@ namespace mc::renderbridge {
             "MinecraftUIRenderContext::flushText", flushTarget,
             reinterpret_cast<void*>(&detourFlushText));
         if (!g_flushHook) {
-            hook::HookRegistry::get().removeAll();
+            removeOwnHooks();
             return false;
         }
         g_originalFlushText = g_flushHook->original<FlushTextFn>();
@@ -739,7 +752,7 @@ namespace mc::renderbridge {
         if (g_renderHook) enabled = enabled && g_renderHook->enable();
         if (g_eduUiSceneHook) enabled = enabled && g_eduUiSceneHook->enable();
         if (!enabled) {
-            hook::HookRegistry::get().removeAll();
+            removeOwnHooks();
             return false;
         }
 

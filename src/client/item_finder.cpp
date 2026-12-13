@@ -75,6 +75,26 @@ namespace mc::item {
         void* g_origFromTag{};
         void* g_origItemCopy{};
 
+        // The four hooks THIS module owns. Kept so stopCapture()/a failed start
+        // remove only these: HookManager also holds the chat send detour, and
+        // removeAll() here used to disarm it silently (the command path would
+        // then fall back to the keyboard hook without saying so).
+        hook::InlineHook* g_ctorHook{};
+        hook::InlineHook* g_setUserHook{};
+        hook::InlineHook* g_fromTagHook{};
+        hook::InlineHook* g_itemCopyHook{};
+
+        void removeCaptureHooks() {
+            for (hook::InlineHook** h : {&g_ctorHook, &g_setUserHook, &g_fromTagHook,
+                                         &g_itemCopyHook}) {
+                if (*h) {
+                    (*h)->remove();
+                    *h = nullptr;
+                }
+            }
+            g_origCtor = g_origSetUser = g_origFromTag = g_origItemCopy = nullptr;
+        }
+
         using Fn2 = void (*)(void*, void*);
 
         // Recent captured ItemStacks that HAD a tag, with the entry count. Used
@@ -654,33 +674,33 @@ namespace mc::item {
 
         auto& hm = hook::HookManager::get();
 
-        auto& h1 = hm.addInline("ItemStack::ctor", ctor,
-                                reinterpret_cast<void*>(&detourCtor));
-        if (!h1.installed()) {
+        g_ctorHook = &hm.addInline("ItemStack::ctor", ctor,
+                                   reinterpret_cast<void*>(&detourCtor));
+        if (!g_ctorHook->installed()) {
             log::error("ItemStack コンストラクタのフックに失敗しました");
-            hm.removeAll();
+            removeCaptureHooks();
             return false;
         }
-        g_origCtor = h1.original();
+        g_origCtor = g_ctorHook->original();
 
-        auto& h2 = hm.addInline("ItemStack::setUserData", setu,
-                                reinterpret_cast<void*>(&detourSetUserData));
-        if (!h2.installed()) {
+        g_setUserHook = &hm.addInline("ItemStack::setUserData", setu,
+                                      reinterpret_cast<void*>(&detourSetUserData));
+        if (!g_setUserHook->installed()) {
             log::error("setUserData のフックに失敗しました");
-            hm.removeAll();
+            removeCaptureHooks();
             return false;
         }
-        g_origSetUser = h2.original();
+        g_origSetUser = g_setUserHook->original();
 
         // Hook the ItemStack copy-assignment: this is what runs on a hotbar
         // switch, so it is the reliable way to see the HELD item's tag even when
         // the world was already loaded before injection.
         void* copyFn = game::va(game::P().itemCopy);
         if (mem::inMainModule(copyFn) && mem::isExecutable(copyFn)) {
-            auto& h4 = hm.addInline("ItemStack::copy", copyFn,
-                                    reinterpret_cast<void*>(&detourItemCopy));
-            if (h4.installed()) {
-                g_origItemCopy = h4.original();
+            g_itemCopyHook = &hm.addInline("ItemStack::copy", copyFn,
+                                           reinterpret_cast<void*>(&detourItemCopy));
+            if (g_itemCopyHook->installed()) {
+                g_origItemCopy = g_itemCopyHook->original();
             } else {
                 log::warn("ItemStack::copy のフックに失敗しました (他で継続)");
             }
@@ -690,10 +710,10 @@ namespace mc::item {
         // exist (inventory contents, the held item), which is the common case.
         void* fromTag = game::va(game::P().itemFromTag);
         if (mem::inMainModule(fromTag) && mem::isExecutable(fromTag)) {
-            auto& h3 = hm.addInline("ItemStack::fromTag", fromTag,
-                                    reinterpret_cast<void*>(&detourFromTag));
-            if (h3.installed()) {
-                g_origFromTag = h3.original();
+            g_fromTagHook = &hm.addInline("ItemStack::fromTag", fromTag,
+                                          reinterpret_cast<void*>(&detourFromTag));
+            if (g_fromTagHook->installed()) {
+                g_origFromTag = g_fromTagHook->original();
             } else {
                 // Not fatal: the other two hooks still work.
                 log::warn("fromTag のフックに失敗しました (他のフックで継続)");
@@ -707,8 +727,7 @@ namespace mc::item {
 
     void stopCapture() {
         if (!g_capturing.exchange(false)) return;
-        hook::HookManager::get().removeAll();
-        g_origCtor = g_origSetUser = g_origFromTag = g_origItemCopy = nullptr;
+        removeCaptureHooks();
         log::info("ItemStack 捕捉を停止しました ({} 件捕捉)", g_hits.load());
     }
 
