@@ -700,16 +700,34 @@ namespace mc::player {
         g_player.store(fromCi, std::memory_order_release);
     }
 
-    // P1-4: opt-in identity measurement. Runs a FRESH scan (never the cache) and
-    // compares it with the pointer the CI slot produced. Diagnostic only: the
-    // scan is not published, and nothing here changes the resolution path.
+    // P1-4 / stage 0: opt-in identity measurement. ONE full scan per session.
+    //
+    // It used to repeat every 5 s measured from the START of the walk. The walk
+    // takes ~12.5 s over 2.3 GB, so the next pass began ~0.1 s after the previous
+    // finished: the worker loop (hotkeys, command drain, keyboard-hook pump) was
+    // permanently inside a scan and the client looked dead after injecting.
+    // The measurement answers the stage-0 question exactly once; repeating it
+    // cannot add information.
     void diagnosticsTick() {
         if (!mc::flags::get().ciDiag) return;
-        static std::atomic<std::uint64_t> s_last{0};
+
+        static std::atomic<bool>          s_done{false};
+        static std::atomic<bool>          s_running{false};
+        static std::atomic<std::uint64_t> s_lastEnd{0};
+        if (s_done.load(std::memory_order_acquire)) return;
+
         const std::uint64_t now = GetTickCount64();
-        std::uint64_t prev = s_last.load(std::memory_order_relaxed);
-        if (prev != 0 && now - prev < 5000) return;
-        if (!s_last.compare_exchange_strong(prev, now)) return;
+        std::uint64_t lastEnd = s_lastEnd.load(std::memory_order_relaxed);
+        // After an inconclusive pass (world switch during the walk) try again,
+        // but never back-to-back: the walk itself is the stall.
+        if (lastEnd != 0 && now - lastEnd < 30000) return;
+        if (s_running.exchange(true, std::memory_order_acq_rel)) return;
+
+        const auto finish = [&](bool done) {
+            s_lastEnd.store(GetTickCount64(), std::memory_order_release);
+            s_running.store(false, std::memory_order_release);
+            if (done) s_done.store(true, std::memory_order_release);
+        };
 
         const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
         const void* fromCi = g_ciPlayer.load(std::memory_order_acquire);
@@ -717,9 +735,7 @@ namespace mc::player {
         // Stage 0: log the CI-side chain once, then a full verbose scan. This is
         // the evidence the authoritative-write work branches on; it never changes
         // the resolution path.
-        static bool s_candidatesLogged = false;
-        const bool verbose = !s_candidatesLogged;
-        if (verbose && fromCi) {
+        if (fromCi) {
             void* proxy = nullptr;
             void* inventory = nullptr;
             int slot = -1;
@@ -745,15 +761,21 @@ namespace mc::player {
                 g_ok = verifyChain();
                 g_checked = true;
             }
-            if (!g_ok) return;
+            if (!g_ok) {
+                finish(/*done=*/true);
+                return;
+            }
             // publish=false: the fresh scan is a measurement, not a resolution.
-            // The first pass is verbose so every candidate and its vtable RVA
-            // appear in the log (stage-0 evidence).
-            (void)findPlayer(false, &scanned, verbose);
+            // Verbose so every candidate and its vtable RVA appear in the log.
+            (void)findPlayer(false, &scanned, /*verbose=*/true);
         }
-        if (verbose) s_candidatesLogged = true;
-        // A world switch during the scan makes both values meaningless.
-        if (generation != g_generation.load(std::memory_order_acquire)) return;
+        // A world switch during the scan makes both values meaningless. Retry
+        // once later rather than burning the measurement.
+        if (generation != g_generation.load(std::memory_order_acquire)) {
+            log::info("measure: 走査中にワールドが切り替わったため、診断を後で再試行します");
+            finish(/*done=*/false);
+            return;
+        }
 
         if (fromCi && scanned) {
             if (fromCi == scanned) {
@@ -769,6 +791,9 @@ namespace mc::player {
         } else {
             log::info("measure: LocalPlayer は CI slot / 走査とも未取得");
         }
+        finish(/*done=*/true);
+        log::info("measure: 診断は1回で完了しました "
+                  "(MoonlitFlags.txt の cidiag=1 を外してください)");
     }
 
 } // namespace mc::player
