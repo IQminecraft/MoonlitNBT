@@ -7,6 +7,7 @@
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
 #include "game.hpp"
+#include "instance.hpp"
 #include "item_finder.hpp"
 
 #include <windows.h>
@@ -534,6 +535,39 @@ namespace mc::player {
             return slot;   // empty (no item in the stack)
         }
         return -1;
+    }
+
+    void compareWithClientInstance() {
+        // Game thread only: instance::localPlayer() calls the CI slot.
+        void* fromCi = instance::localPlayer();
+        void* fromScan = nullptr;
+        {
+            std::scoped_lock lock(g_mutex);
+            fromScan = g_player;
+        }
+
+        // Called every few seconds; only a change of the picture is worth a
+        // line. A repeated "both null" would otherwise idle in the log.
+        static bool  s_have = false;
+        static void* s_ci = nullptr;
+        static void* s_scan = nullptr;
+        if (s_have && fromCi == s_ci && fromScan == s_scan) return;
+        s_have = true;
+        s_ci = fromCi;
+        s_scan = fromScan;
+
+        if (fromCi && fromScan) {
+            if (fromCi == fromScan) {
+                log::info("measure: LocalPlayer 一致 (CI slot={:p})", fromCi);
+            } else {
+                log::warn("measure: LocalPlayer 不一致 (CI slot={:p} / 走査={:p})",
+                          fromCi, fromScan);
+            }
+        } else if (fromCi) {
+            log::info("measure: CI slot のみ LocalPlayer={:p} (走査は未解決)", fromCi);
+        } else if (fromScan) {
+            log::warn("measure: 走査のみ LocalPlayer={:p} (CI slot は未取得)", fromScan);
+        }
     }
 
 } // namespace mc::player

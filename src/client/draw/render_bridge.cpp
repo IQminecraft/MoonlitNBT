@@ -17,6 +17,7 @@
 #include "../hotkeys.hpp"
 #include "../inputhook.hpp"
 #include "../instance.hpp"
+#include "../player.hpp"
 #include "../sig.hpp"
 #include "../suppress.hpp"
 #include "draw.hpp"
@@ -439,6 +440,19 @@ namespace mc::renderbridge {
             // Refresh the game's UI metrics FIRST: the input bridge divides the
             // cursor pixels by the GUI scale.
             draw::refreshMetrics();
+
+            // Stage 0 measurement only: every 5 s, compare the LocalPlayer the
+            // ClientInstance slot returns with the one the heap scan found. It
+            // logs on change and never acts on the result, so it cannot alter
+            // behaviour. Game thread on purpose: the slot is a game virtual.
+            {
+                static std::uint64_t s_lastMeasureMs = 0;
+                const std::uint64_t nowMs = GetTickCount64();
+                if (s_lastMeasureMs == 0 || nowMs - s_lastMeasureMs >= 5000) {
+                    s_lastMeasureMs = nowMs;
+                    player::compareWithClientInstance();
+                }
+            }
             // "Open" = ClickGui OR the Items window (they are separate windows and
             // either one needs the mouse). It is read here so the input bridges can
             // be told BEFORE this frame's input snapshot: while a window is open

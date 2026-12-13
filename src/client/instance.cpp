@@ -108,8 +108,31 @@ namespace mc::instance {
         s_lastRejected = nullptr;
         void* previous = g_ci.exchange(ci, std::memory_order_acq_rel);
         if (previous != ci) {
-            log::info("instance: ClientInstance={:p} を捕捉しました (vtable={:p})",
-                      ci, vt);
+            const auto& mod = mem::mainModule();
+            const auto rva = [&](const void* ptr) {
+                return reinterpret_cast<std::uintptr_t>(ptr) -
+                       reinterpret_cast<std::uintptr_t>(mod.base);
+            };
+            // Stage 0 measurement: record what the live module actually showed
+            // next to what the profile claims. The profile values are only ever
+            // changed from this line's evidence (see game_profile.cpp).
+            log::info("instance: ClientInstance={:p} を捕捉しました", ci);
+            log::info("instance: profile={} 実測 vtable RVA={:#x} "
+                      "(ciVtable={:#x}/RVA {:#x}) ciGuiData=+{:#x} "
+                      "guiVtable={:#x} slotLocalPlayer={}",
+                      p.id, rva(vt),
+                      p.ciVtable,
+                      p.ciVtable ? rva(game::va(p.ciVtable)) : 0,
+                      p.ciGuiData, p.guiVtable, p.ciSlotLocalPlayer);
+            if (p.ciVtable == 0) {
+                log::warn("instance: このビルドは ciVtable 未固定のため、"
+                          "スロット形状だけで捕捉しています (LocalPlayer/GuiData の"
+                          "信頼済み経路には使いません)");
+            }
+            if (p.ciGuiData == 0 || p.guiVtable == 0) {
+                log::info("instance: ciGuiData/guiVtable 未固定のため、GuiData は"
+                          "従来のヒープ走査で解決します");
+            }
         }
         return true;
     }

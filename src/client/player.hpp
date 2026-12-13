@@ -91,6 +91,18 @@ namespace mc::player {
     // 1.26.70.3, so the HUD draws these names as text (documented TODO).
     [[nodiscard]] std::vector<std::string> armorNames();
 
+    // ----------------------------------------------------------- diagnostics
+    //
+    // Stage 0 measurement (no behaviour change): calls the ClientInstance slot
+    // that returns LocalPlayer and compares it with the object the heap scan
+    // found. Logs only when the picture changes, so it can run every few
+    // seconds.
+    //
+    // MUST run on the game thread (a game virtual is called). The render
+    // detour calls it; the worker must not, until a live run has shown that
+    // calling the slot off-thread is safe.
+    void compareWithClientInstance();
+
     // ------------------------------------------------------------- inventory
     //
     // One inventory slot's ItemStack (null when the slot is unreadable). The chain
