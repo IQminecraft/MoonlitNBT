@@ -224,6 +224,26 @@ namespace mc::game {
         std::uintptr_t guiVtableAlt1;
         std::uintptr_t guiVtableAlt2;
         std::ptrdiff_t guiClientMessages; // +0x168 Education, usually empty
+
+        // ------------------------------------------- authoritative side (static)
+        //
+        // The integrated server's Player. 1.26.63.01..1.27 are client-side only
+        // for this purpose: the CI slot returns LocalPlayer (a client copy), so
+        // a write there disappears on the next inventory update.
+        //
+        // Only 1.26.70.03 is pinned (static analysis, 2026-12-13):
+        //   ServerPlayer vtable RVA 0x10381900 -- slot 227 body references
+        //     "ServerPlayer::sendComplexInventoryTransaction" (RVA 0x10875748);
+        //   ServerPlayer ctor RVA 0x2062760 -- 20 integer arguments (RCX/RDX/
+        //     R8/R9 + 16 stack qwords up to [rsp+0x98]), returns `this`;
+        //   Inventory vtable RVA 0x103eee30 -- Player base ctor builds the same
+        //     `player+0x5f8 -> proxy+0xb8 -> Inventory` chain for every class.
+        //
+        // All three are 0 on builds where they were NOT pinned; the
+        // authoritative write is then disabled (display path only).
+        std::uintptr_t serverPlayerVtable;
+        std::uintptr_t serverPlayerCtor;
+        std::uintptr_t inventoryVtable;
     };
 
     // Converts a file VA to a runtime pointer (defined in game.cpp).
