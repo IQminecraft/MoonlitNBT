@@ -130,6 +130,15 @@ namespace mc::modules {
         : IModule("ItemList", Category::World,
                   "ゲームの ItemRegistry をアイコングリッドで表示します。"
                   "検索・スクロール・クリックで give ができます。") {
+        // P1 dispatcher fix: the request slot lives in onRenderPost(), and the
+        // module dispatcher skips disabled modules. Without this gate a request
+        // queued while the FEATURE was off (`.items`, or a ClickGui row click
+        // racing a disable) was never consumed -- it stayed pending and fired a
+        // surprise toggle the next time the feature was enabled, and the
+        // "feature is disabled" warning in applyRequest() never ran.
+        // onRenderPost() still refuses to draw (and closes) when disabled.
+        setDispatchWhenDisabled(true);
+
         // Live tuning of the game-side icon: the renderer's natural size is
         // bigger than the 22-unit cell, and its anchor is not the cell's corner.
         //
