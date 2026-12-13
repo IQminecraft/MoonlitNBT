@@ -119,12 +119,15 @@ namespace mc::draw {
             if (ok) {
                 g_ready = true;
                 if (phase == backend::Phase::FillOnly) {
-                    // Fills are done; the TEXT commands (and the OVERLAY fills,
+                    // Fills are done; TEXT commands (and the OVERLAY fills,
                     // which belong above the icons) must stay queued for the
                     // game's flushText, and the normal fill commands must NOT be
-                    // replayed.
+                    // replayed. ITEM commands are also skipped by the fill-only
+                    // pass, so dropping them here made every icon disappear when
+                    // fillmode=2 was used (the icons are drawn in the text pass).
                     for (auto& cmd : copy) {
                         if (cmd.kind == Command::Kind::Text ||
+                            cmd.kind == Command::Kind::Item ||
                             (cmd.kind == Command::Kind::Fill && cmd.overlay)) {
                             g_commands.push_back(std::move(cmd));
                         }
