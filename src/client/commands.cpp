@@ -380,6 +380,17 @@ namespace mc::commands {
             if (!transfer::loadFromSnbt(target, snbt, &note)) {
                 return std::format("{} の付与に失敗: {}", job.id, note);
             }
+            // Diagnostics: is the slot's ItemStack the container's REAL stack or a
+            // temporary copy returned by getItem? A second call for the same slot
+            // must produce the same address when the stack is the stored one.
+            // (Education: reported items that vanish on the next inventory update,
+            // which is what a copy looks like.)
+            if (slot >= 0) {
+                void* again = player::inventoryItem(slot);
+                log::info("[cmd] give: slot {} の ItemStack 再取得 {:p} (元 {:p}, {})",
+                          slot, again, target,
+                          again == target ? "同一" : "別オブジェクト (コピー)");
+            }
             const std::string variant =
                 (job.aux != 0 || !job.tagSnbt.empty())
                     ? std::format(" (aux={}{})", job.aux,
