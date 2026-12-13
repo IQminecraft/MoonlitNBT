@@ -114,13 +114,19 @@ namespace mc::inputhook {
         // Returns the value the hook must return (1 to swallow the keystroke, or
         // the chained result to let it through).
         LRESULT handleEnter(int code, WPARAM wparam, LPARAM lparam) {
-            // STAGE A: with the send detour intercepting (`sendhook>=2`) this whole
-            // path must stay OUT of the way. It used to enqueue the line itself AND
-            // swallow Enter, which (a) executed every command twice once the detour
-            // was enabled and (b) prevented the detour from ever seeing the send,
-            // because the game never received the keystroke. Letting Enter through
-            // makes sendChat the single choke point.
-            if (mc::flags::get().sendHook >= 2) {
+            // STAGE A: with the send detour installed and intercepting
+            // (`sendhook>=2`) this whole path must stay OUT of the way. It used
+            // to enqueue the line itself AND swallow Enter, which (a) executed
+            // every command twice once the detour was enabled and (b) prevented
+            // the detour from ever seeing the send, because the game never
+            // received the keystroke. Letting Enter through makes sendChat the
+            // single choke point.
+            //
+            // P1-5: the bypass is conditional on the detour ACTUALLY being
+            // installed. On 1.26.63.01 the signature table is absent, so
+            // `active()` is false and this keyboard path remains the interceptor
+            // instead of leaving the command fail-open.
+            if (mc::flags::get().sendHook >= 2 && mc::chatinput::active()) {
                 return CallNextHookEx(g_hook, code, wparam, lparam);
             }
 

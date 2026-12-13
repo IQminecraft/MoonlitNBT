@@ -67,8 +67,19 @@ namespace mc::chatinput {
         bool detourSendChat(void* self, void* message) {
             const unsigned long long n = ++g_sendSeen;
             std::string text;
-            (void)mc::msvc::read(message, &text);
+            const bool readable = mc::msvc::read(message, &text);
             const auto& flags = mc::flags::get();
+            // P1-5: in intercept mode an unreadable message string is treated as
+            // a command rather than forwarded. A chat line is capped at 256
+            // characters, so "unreadable" is an anomaly, and forwarding it is
+            // exactly the leak this detour exists to prevent.
+            if (!readable && flags.sendHook >= 2) {
+                ++g_sendBlocked;
+                if (n <= 12) {
+                    log::warn("[chatsend] #{} 送信テキストを読めないため遮断しました", n);
+                }
+                return false;
+            }
             const bool ours = !text.empty() && commands::isClientCommand(text);
 
             if (flags.probe || n <= 12 || ours) {
@@ -249,6 +260,11 @@ namespace mc::chatinput {
         if (!g_sendChat) {
             log::info("chatinput: ゲーム側チャットフックは無効です "
                       "(遮断はキーボードフックで行います)");
+            // P1-5: make the effective mode explicit. With no detour, the
+            // keyboard hook does NOT step aside (inputhook checks active()), so
+            // known commands are still swallowed and the box cleared.
+            log::warn("chatinput: 送信デツアー未設置のため、キーボード遮断が"
+                      "有効な遮断経路です (既知コマンドのみ遮断、未知の .foo は素通し)");
         }
 
         // ---- the box scanner thread

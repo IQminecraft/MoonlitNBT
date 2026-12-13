@@ -49,7 +49,11 @@ namespace mc::msvc {
         if (!object || !out || !mem::isReadable(object, sizeof(String))) return false;
         String s{};
         std::memcpy(&s, object, sizeof(s));
-        if (s.size > 4096) return false;
+        // A chat line is at most a few hundred characters; 8 KiB is the old
+        // reader's limit and is generous enough that a long command line is
+        // still read (a 4 KiB cap here silently made long commands unreadable,
+        // which the send detour would then have forwarded -- P1-5).
+        if (s.size > 8192) return false;
         if (s.size > s.capacity) return false;
         out->clear();
         if (s.size == 0) {
