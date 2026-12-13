@@ -25,6 +25,10 @@ namespace mc::player {
         // g_mutex only serialises the heap scan and its bookkeeping, so the game
         // thread NEVER waits behind a 5-second scan.
         std::atomic<void*> g_player{nullptr};
+        // Bumped by reset(). A scan that started before the reset must not
+        // publish its result afterwards: that would resurrect the player of the
+        // previous world right after the caches were dropped.
+        std::atomic<std::uint64_t> g_generation{0};
         std::mutex g_mutex;
         bool       g_checked{false};
         bool       g_ok{false};
@@ -269,6 +273,9 @@ namespace mc::player {
 
         // Finds the live player by scanning the heap for its vtable.
         void* findPlayer() {
+            // A reset during the (multi-second) walk means the result belongs to
+            // the previous world; it must not be published.
+            const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
             const std::vector<std::uintptr_t> vtables = runtimeVtables();
             if (vtables.empty()) {
                 log::error("player: LocalPlayer の vtable アドレスを解決できません");
@@ -374,7 +381,9 @@ namespace mc::player {
                 if (looksLikeItemStack(item) && heapItem) {
                     log::info("player: LocalPlayer を特定 {:p} (vtable {:p}) -> item {:p}",
                               obj, static_cast<void*>(vt), item);
-                    g_player.store(obj, std::memory_order_release);
+                    if (generation == g_generation.load(std::memory_order_acquire)) {
+                        g_player.store(obj, std::memory_order_release);
+                    }
                     // Return the ITEM, not the player. Returning `obj` here is a
                     // bug that has already cost one game process: the caller
                     // passed the player object to `saveLive`, which read its
@@ -404,7 +413,9 @@ namespace mc::player {
             if (fallbackPlayer) {
                 log::warn("player: 手持ちが空のため静的 ItemStack {:p} を使用します "
                           "(player {:p})", fallbackItem, fallbackPlayer);
-                g_player.store(fallbackPlayer, std::memory_order_release);
+                if (generation == g_generation.load(std::memory_order_acquire)) {
+                    g_player.store(fallbackPlayer, std::memory_order_release);
+                }
                 return fallbackItem;
             }
 
@@ -484,6 +495,7 @@ namespace mc::player {
     void reset() {
         // Non-blocking on purpose: the render thread calls this on a world
         // switch and must not wait behind a heap scan.
+        g_generation.fetch_add(1, std::memory_order_acq_rel);
         g_player.store(nullptr, std::memory_order_release);
     }
 
@@ -608,6 +620,8 @@ namespace mc::player {
         }
 
         // No lock: the game thread must never wait for a running scan.
+        const std::uint64_t generation =
+            g_generation.load(std::memory_order_acquire);
         void* current = g_player.load(std::memory_order_acquire);
         if (fromCi == current) return;
 
@@ -629,6 +643,9 @@ namespace mc::player {
         } else {
             log::info("player: CI slot から LocalPlayer={:p} を採用しました", fromCi);
         }
+        // A reset between the CI read and this store belongs to the previous
+        // world; publishing then would bring the stale object back.
+        if (generation != g_generation.load(std::memory_order_acquire)) return;
         g_player.store(fromCi, std::memory_order_release);
     }
 

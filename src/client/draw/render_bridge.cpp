@@ -526,43 +526,53 @@ namespace mc::renderbridge {
 
             // Publish the ClientInstance in the ONE module that owns it. The ctor
             // argument is authoritative; ctx+0x08 is the fallback the static
-            // analysis pinned. instance::observe() returns immediately once the
-            // same pointer is published, so this costs one atomic load per frame.
+            // analysis pinned. observe() revalidates even when the pointer is
+            // unchanged, so an address reuse cannot keep a stale trust level.
             //
-            // A world switch destroys and rebuilds the instance: the new object
-            // is re-validated (a freed one must never receive grab/release), and
-            // the cursor state is forgotten so the next frame re-applies the
-            // release if one of our UIs is open.
+            // Everything downstream is keyed on the GENERATION, not the pointer:
+            // a world switch (or an invalidation after a failed validation) drops
+            // the LocalPlayer/GuiData/SceneStack caches and forgets the cursor
+            // state, so the next frame re-applies release if a UI is open.
             if (clientInstance) {
                 const bool had = g_cursorReleased.load(std::memory_order_relaxed);
                 if (!instance::observe(clientInstance)) {
                     (void)instance::observeContext(self);
                 }
-                void* ci = instance::clientInstance();
-                static void* s_lastCursorCi = nullptr;
-                if (ci && ci != s_lastCursorCi) {
-                    s_lastCursorCi = ci;
-                    g_cursorReleased.store(false, std::memory_order_relaxed);
-                    g_guiOpenLast.store(false, std::memory_order_relaxed);
-                    // A world switch rebuilds the instance, and both caches point
-                    // into the OLD one (LocalPlayer, GuiData). Drop them here so
-                    // the next lookup resolves against the new instance instead
-                    // of a freed pointer.
-                    player::reset();
-                    chat::invalidate();
-                    log::info("cursor: ClientInstance={:p} を採用しました "
-                              "(信頼={}, LocalPlayer slot={})",
-                              ci, instance::trustName(instance::trust()),
-                              game::P().ciSlotLocalPlayer);
-                    if (had) {
-                        log::info("cursor: ワールド切替のためカーソル状態を再適用します");
+                const instance::Snapshot snap = instance::snapshot();
+
+                static bool          s_haveGeneration = false;
+                static std::uint64_t s_lastGeneration = 0;
+                const bool first = !s_haveGeneration;
+                const bool changed = !first && snap.generation != s_lastGeneration;
+                if (first || changed) {
+                    s_haveGeneration = true;
+                    s_lastGeneration = snap.generation;
+                    if (first && !snap.ci) {
+                        // Nothing published yet: nothing to forget.
+                    } else {
+                        g_cursorReleased.store(false, std::memory_order_relaxed);
+                        g_guiOpenLast.store(false, std::memory_order_relaxed);
+                        player::reset();
+                        chat::invalidate();
+                        edu::resetSceneStack();
+                        if (snap.ci) {
+                            log::info("cursor: ClientInstance={:p} を採用しました "
+                                      "(信頼={}, 世代={}, LocalPlayer slot={})",
+                                      snap.ci, instance::trustName(snap.trust),
+                                      snap.generation, game::P().ciSlotLocalPlayer);
+                            if (had) {
+                                log::info("cursor: ワールド切替のためカーソル状態を"
+                                          "再適用します");
+                            }
+                            if (snap.trust == instance::Trust::full) {
+                                (void)edu::observeSceneStack(snap.ci, snap.generation);
+                            }
+                        } else {
+                            log::warn("cursor: ClientInstance を無効化しました "
+                                      "(世代={})。player/GuiData キャッシュを破棄し、"
+                                      "grab/release は行いません", snap.generation);
+                        }
                     }
-                }
-                // Education's Play overlay additionally reads the live
-                // SceneStack member. That validation (read-only) stays in
-                // education.cpp; the CI identity itself is instance's job.
-                if (ci && instance::trust() == instance::Trust::full) {
-                    (void)edu::observeSceneStack(ci);
                 }
             }
             const bool ours = g_inGame.load(std::memory_order_relaxed) ||

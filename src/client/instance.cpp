@@ -8,14 +8,14 @@
 #include "../core/memory.hpp"
 #include "game.hpp"
 
-#include <atomic>
 #include <cstdint>
 
 namespace mc::instance {
     namespace {
 
-        std::atomic<void*> g_ci{nullptr};
-        std::atomic<Trust> g_trust{Trust::none};
+        // The one published pair. Every reader takes a snapshot; every writer
+        // (observe/reset) replaces the pair and the generation together.
+        State g_state;
 
         [[nodiscard]] bool executableInModule(const void* p) {
             return p && mem::inMainModule(p) && mem::isExecutable(p);
@@ -43,17 +43,17 @@ namespace mc::instance {
         }
 
         bool callSlot(int slot, const char* what) {
-            void* ci = g_ci.load(std::memory_order_acquire);
-            if (!ci || g_trust.load(std::memory_order_acquire) == Trust::none) {
+            const Snapshot s = g_state.snapshot();
+            if (!s.ci || s.trust == Trust::none) {
                 log::warn("instance: {} を呼べません (ClientInstance 未捕捉)", what);
                 return false;
             }
-            void* fn = slotTarget(ci, slot);
+            void* fn = slotTarget(s.ci, slot);
             if (!fn) {
                 log::warn("instance: {} スロット {} を呼べません (未固定/不正)", what, slot);
                 return false;
             }
-            reinterpret_cast<void (*)(void*)>(fn)(ci);
+            reinterpret_cast<void (*)(void*)>(fn)(s.ci);
             return true;
         }
 
@@ -66,8 +66,7 @@ namespace mc::instance {
         }
 
         // Logs what the live module showed next to what the profile claims.
-        // The profile values are only ever changed from this evidence (see
-        // game_profile.cpp).
+        // The profile values are only ever changed from this evidence (P1-4).
         void logCapture(const void* ci, const void* vt, Trust level) {
             const auto& p = game::P();
             const auto& mod = mem::mainModule();
@@ -96,23 +95,8 @@ namespace mc::instance {
 
     } // namespace
 
-    const char* trustName(Trust t) {
-        switch (t) {
-            case Trust::full:   return "full";
-            case Trust::cursor: return "cursor";
-            case Trust::none:   break;
-        }
-        return "none";
-    }
-
     bool observe(void* ci) {
         if (!ci || mem::inMainModule(ci)) return false;
-        // The constructor runs on every frame; once this exact pointer is
-        // published there is nothing left to validate.
-        if (ci == g_ci.load(std::memory_order_acquire) &&
-            g_trust.load(std::memory_order_acquire) != Trust::none) {
-            return true;
-        }
         const auto& p = game::P();
         void* vt = vtableOf(ci);
 
@@ -120,6 +104,7 @@ namespace mc::instance {
         // once per distinct pointer instead of flooding the log at frame rate.
         static void* s_lastRejected = nullptr;
         const auto reject = [&](const char* why, const void* a, const void* b) {
+            const bool invalidated = g_state.reject(ci);
             if (ci != s_lastRejected) {
                 s_lastRejected = ci;
                 if (b) {
@@ -127,9 +112,11 @@ namespace mc::instance {
                 } else {
                     log::warn("instance: {} ({:p})", why, a);
                 }
+                if (invalidated) {
+                    log::warn("instance: 検証に失敗したため公開中の ClientInstance を"
+                              "無効化しました (世代を進めます)");
+                }
             }
-            // A rejected pointer never replaces what is already published: the
-            // published one was validated, this one was not.
             return false;
         };
 
@@ -145,11 +132,10 @@ namespace mc::instance {
             level = Trust::full;
         }
 
-        // A pinned grab/release pair is a second, independent shape check: the
-        // slots must point at executable code and must not be the same stub.
-        // When the vtable could not prove identity (1.26.63.01), this slot
-        // shape is the ONLY check, which is why it is accepted as Trust::cursor
-        // and never as Trust::full.
+        // A pinned grab/release pair is a second, independent shape check. When
+        // the vtable could not prove identity (1.26.63.01), this slot shape is
+        // the ONLY check, which is why it is accepted as Trust::cursor and never
+        // as Trust::full.
         if (p.ciSlotGrab > 0 && p.ciSlotRelease > 0) {
             void* grab = slotTarget(ci, p.ciSlotGrab);
             void* release = slotTarget(ci, p.ciSlotRelease);
@@ -170,12 +156,10 @@ namespace mc::instance {
         }
 
         s_lastRejected = nullptr;
-        const void* previous = g_ci.load(std::memory_order_acquire);
-        // Publish the trust FIRST: a reader that sees the new pointer must
-        // never see a lower trust than the one it was accepted at.
-        g_trust.store(level, std::memory_order_release);
-        g_ci.store(ci, std::memory_order_release);
-        if (previous != ci) logCapture(ci, vt, level);
+        // publish() replaces pointer and trust in one lock and bumps the
+        // generation only when the pair really changed (including the same
+        // address coming back at a different trust level).
+        if (g_state.publish(ci, level)) logCapture(ci, vt, level);
         return true;
     }
 
@@ -188,19 +172,20 @@ namespace mc::instance {
         return observe(ci);
     }
 
-    Trust trust() { return g_trust.load(std::memory_order_acquire); }
+    Snapshot snapshot() { return g_state.snapshot(); }
 
-    void* clientInstance() { return g_ci.load(std::memory_order_acquire); }
+    Trust trust() { return g_state.snapshot().trust; }
+
+    void* clientInstance() { return g_state.snapshot().ci; }
 
     void* guiData() {
-        if (trust() != Trust::full) return nullptr;
-        void* ci = clientInstance();
-        if (!ci) return nullptr;
+        const Snapshot s = g_state.snapshot();
+        if (s.trust != Trust::full || !s.ci) return nullptr;
         const auto& p = game::P();
         if (p.ciGuiData <= 0 || p.guiVtable == 0) return nullptr;
 
         void* gui = nullptr;
-        if (!mem::safeRead(static_cast<std::uint8_t*>(ci) + p.ciGuiData, &gui,
+        if (!mem::safeRead(static_cast<std::uint8_t*>(s.ci) + p.ciGuiData, &gui,
                            sizeof(gui))) {
             return nullptr;
         }
@@ -213,14 +198,14 @@ namespace mc::instance {
     }
 
     void* localPlayer() {
-        if (trust() != Trust::full) return nullptr;
-        void* ci = clientInstance();
+        const Snapshot s = g_state.snapshot();
+        if (s.trust != Trust::full || !s.ci) return nullptr;
         const auto& p = game::P();
-        if (!ci || p.ciSlotLocalPlayer <= 0) return nullptr;
-        void* fn = slotTarget(ci, p.ciSlotLocalPlayer);
+        if (p.ciSlotLocalPlayer <= 0) return nullptr;
+        void* fn = slotTarget(s.ci, p.ciSlotLocalPlayer);
         if (!fn) return nullptr;
 
-        void* player = reinterpret_cast<void* (*)(void*)>(fn)(ci);
+        void* player = reinterpret_cast<void* (*)(void*)>(fn)(s.ci);
         if (!player || mem::inMainModule(player) || !mem::isReadable(player, 8)) {
             return nullptr;
         }
@@ -236,21 +221,20 @@ namespace mc::instance {
     }
 
     void* grabFunction() {
-        return slotTarget(clientInstance(), game::P().ciSlotGrab);
+        return slotTarget(g_state.snapshot().ci, game::P().ciSlotGrab);
     }
 
     void* releaseFunction() {
-        return slotTarget(clientInstance(), game::P().ciSlotRelease);
+        return slotTarget(g_state.snapshot().ci, game::P().ciSlotRelease);
     }
 
     bool grab() { return callSlot(game::P().ciSlotGrab, "grab"); }
     bool release() { return callSlot(game::P().ciSlotRelease, "release"); }
 
     void reset() {
-        if (g_ci.exchange(nullptr, std::memory_order_acq_rel)) {
+        if (g_state.reset()) {
             log::info("instance: ClientInstance を破棄しました");
         }
-        g_trust.store(Trust::none, std::memory_order_release);
     }
 
 } // namespace mc::instance

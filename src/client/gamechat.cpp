@@ -69,6 +69,9 @@ namespace mc::chat {
         using MsvcString = mc::msvc::String;
 
         std::atomic<void*> g_guiData{nullptr};
+        // Bumped by invalidate(): a scan started before it must not publish a
+        // GuiData pointer from the old instance.
+        std::atomic<std::uint64_t> g_generation{0};
         std::mutex         g_postMutex;
         // Lines posted before GuiData was located (the scan is incremental now).
         std::vector<std::string> g_pending;
@@ -548,7 +551,12 @@ namespace mc::chat {
         return g && looksLikeGuiData(g);
     }
 
-    void invalidate() { g_guiData.store(nullptr); }
+    void invalidate() {
+        // Bump the generation so a walk that is already in flight cannot publish
+        // the GuiData of the instance that just went away.
+        g_generation.fetch_add(1, std::memory_order_acq_rel);
+        g_guiData.store(nullptr);
+    }
 
     void* guiDataAddress() {
         if (!ensureGuiData()) return nullptr;
@@ -617,6 +625,7 @@ namespace mc::chat {
             return true;
         }
         if (!g_scan.active) return false;
+        const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
         const std::uint64_t started = mc::perf::nowUs();
         while (g_scan.regionIdx < g_scan.regions.size()) {
             const auto& region = g_scan.regions[g_scan.regionIdx];
@@ -634,6 +643,15 @@ namespace mc::chat {
             }
             g_scan.offset += n;
             if (hit) {
+                if (generation != g_generation.load(std::memory_order_acquire)) {
+                    // The instance was invalidated while this chunk was being
+                    // scanned; this hit belongs to the previous one.
+                    g_scan.active = false;
+                    g_scan.regions.clear();
+                    log::info("chat: 走査中に GuiData キャッシュが無効化されたため"
+                              "結果を破棄します");
+                    return false;
+                }
                 g_scan.active = false;
                 g_scan.regions.clear();
                 g_guiData.store(hit);

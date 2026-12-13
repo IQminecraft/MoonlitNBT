@@ -62,6 +62,12 @@ namespace mc::edu {
         bool          g_initialized{false};
         bool          g_build{false};
         void*         g_sceneStack{};
+        // Which (CI, generation) g_sceneStack was validated against. Pointer
+        // alone is not enough: after an address reuse the same address holds a
+        // different object (P1-3).
+        void*         g_sceneStackCi{};
+        std::uint64_t g_sceneStackGeneration{0};
+        bool          g_sceneStackKnown{false};
         std::string   g_rejectReason;
         std::string   g_detectDetail;
 
@@ -437,6 +443,9 @@ namespace mc::edu {
 
         void release() {
             g_sceneStack = nullptr;
+            g_sceneStackCi = nullptr;
+            g_sceneStackGeneration = 0;
+            g_sceneStackKnown = false;
             g_pendingClose = false;
             g_latch.reset();
             g_shouldShow = false;
@@ -456,12 +465,15 @@ namespace mc::edu {
         }
     }
 
-    bool observeSceneStack(void* ci) {
+    bool observeSceneStack(void* ci, std::uint64_t generation) {
         if (!g_build || !ci) return false;
-        // The ctor detour calls this every frame; re-validating an unchanged
-        // instance would be pointless reads. A CI change is detected by pointer.
-        static void* s_lastCi = nullptr;
-        if (ci == s_lastCi && g_sceneStack) return true;
+        // The ctor detour calls this every frame. Revalidate when the pointer OR
+        // the generation changed: the generation also moves when the same address
+        // comes back at a different trust level.
+        if (g_sceneStackKnown && ci == g_sceneStackCi &&
+            generation == g_sceneStackGeneration && g_sceneStack) {
+            return true;
+        }
 
         std::string why;
         if (!validateSceneStack(ci, &why)) {
@@ -469,18 +481,30 @@ namespace mc::edu {
                 g_rejectReason = why;
                 log::warn("edu: SceneStack を検証できません: {}", why);
             }
-            s_lastCi = nullptr;
+            g_sceneStackCi = nullptr;
+            g_sceneStackGeneration = 0;
+            g_sceneStackKnown = false;
             g_sceneStack = nullptr;
             return false;
         }
         void* stack = nullptr;
         (void)readAt(static_cast<std::uint8_t*>(ci) + kCiSceneStack, stack);
-        s_lastCi = ci;
+        g_sceneStackCi = ci;
+        g_sceneStackGeneration = generation;
+        g_sceneStackKnown = true;
         g_sceneStack = stack;
         g_rejectReason.clear();
-        log::info("edu: SceneStack={:p} を検証しました (vtable {:#x})", stack,
-                  kSceneStackVtableRva);
+        log::info("edu: SceneStack={:p} を検証しました (vtable {:#x}, 世代={})", stack,
+                  kSceneStackVtableRva, generation);
         return true;
+    }
+
+    void resetSceneStack() {
+        g_sceneStack = nullptr;
+        g_sceneStackCi = nullptr;
+        g_sceneStackGeneration = 0;
+        g_sceneStackKnown = false;
+        g_rejectReason.clear();
     }
 
     bool detected() { return g_build; }

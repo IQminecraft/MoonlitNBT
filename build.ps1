@@ -531,6 +531,9 @@ if ($Target -in @('tests', 'all')) {
                     'src\core\x64len.cpp',
                     'src\nbt\tag.cpp', 'src\nbt\mojangson.cpp',
                     'src\nbt\binary_nbt.cpp') },
+        # ClientInstance publication state (P1-1..3): CI/trust pairing,
+        # invalidation and generation. Pure logic, no game link.
+        @{ Name = 'instance_tests'; Main = 'tests\test_instance.cpp'; Src = @() },
         # Education Play: version gate, placement and the one-shot click latch
         # are pure logic (no game link).
         @{ Name = 'education_tests'; Main = 'tests\test_education.cpp'; Src = @() }

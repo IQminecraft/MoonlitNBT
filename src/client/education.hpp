@@ -32,10 +32,14 @@ namespace mc::edu {
     void initialize();
 
     // Called from the UI-context constructor detour with the ClientInstance that
-    // mc::instance already published as Trust::full. Validates the SceneStack
-    // member (read-only) and remembers it for the diagnostics close path; the CI
-    // identity itself is not re-checked here.
-    bool observeSceneStack(void* ci);
+    // mc::instance published as Trust::full, plus its generation. Validates the
+    // SceneStack member (read-only) and remembers it; the CI identity itself is
+    // not re-checked here. A generation change revalidates even when the pointer
+    // is unchanged (address reuse).
+    bool observeSceneStack(void* ci, std::uint64_t generation);
+
+    // Drops the remembered SceneStack (a rejected/invalidated ClientInstance).
+    void resetSceneStack();
 
     // True only when the executable is Education 1.26.34.0 AND every signature
     // used by the overlay resolved at the expected RVA. Unknown builds are false.
