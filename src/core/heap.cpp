@@ -276,14 +276,26 @@ namespace mc::mem {
         std::vector<VtableHit> out;
         if (lo >= hi) return out;
 
-        // A single-vtable scan is just the multi-vtable scan with one target.
+        // A range scan is for finding objects of several related classes at
+        // once. Enumerating the range is only sane for a small vtable span: the
+        // old loop built (hi - lo) entries and then kept only hits whose vtable
+        // EQUALED lo, so every hit inside the range was silently dropped, and a
+        // wide range allocated for nothing.
+        constexpr std::uintptr_t kMaxSpan = 1u << 16;
+        if (hi - lo > kMaxSpan) {
+            log::warn("vtable 範囲走査: 範囲が広すぎます ({:#x}..{:#x}, 上限 {})", lo, hi,
+                      kMaxSpan);
+            return out;
+        }
+
         std::vector<std::uintptr_t> vts;
+        vts.reserve(static_cast<std::size_t>(hi - lo));
         for (std::uintptr_t v = lo; v < hi; ++v) vts.push_back(v);
+
         auto all = findObjectsWithAnyVtable(vts, budget);
         for (auto& h : all) {
-            if (reinterpret_cast<std::uintptr_t>(h.vtable) == lo) {
-                out.push_back(h);
-            }
+            const auto v = reinterpret_cast<std::uintptr_t>(h.vtable);
+            if (v >= lo && v < hi) out.push_back(h);
         }
         return out;
     }

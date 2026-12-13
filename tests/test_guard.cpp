@@ -119,6 +119,45 @@ int main() {
         check(!s.empty(), "hexDump returned a message");
     }
 
+    // ---------------------------------------------------------------- 7
+    std::printf("\n[7] a range scan returns hits for the WHOLE range\n");
+    {
+        // Two distinct vtable-shaped values live in one page. The old
+        // implementation kept only hits equal to `lo`, so the second value was
+        // silently lost (and a wide range was enumerated for nothing).
+        auto* page = static_cast<std::uintptr_t*>(
+            VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!page) {
+            check(false, "VirtualAlloc for the range-scan page");
+        } else {
+            constexpr std::uintptr_t lo = 0x7A5F00001234ull;
+            constexpr std::uintptr_t hi = lo + 2;
+            page[0] = lo;
+            page[1] = lo + 1;
+            page[2] = 0;
+
+            mc::mem::ScanBudget budget;
+            budget.maxBytes = 64ull * 1024 * 1024;   // the page is examined early
+            budget.maxHits = 32;
+            const auto hits = mc::mem::findObjectsWithVtableIn(lo, hi, budget);
+
+            bool sawLo = false;
+            bool sawHi = false;
+            for (const auto& h : hits) {
+                if (h.address < reinterpret_cast<void*>(page) ||
+                    h.address >= reinterpret_cast<void*>(page + 0x1000 / sizeof(*page))) {
+                    continue;
+                }
+                const auto v = reinterpret_cast<std::uintptr_t>(h.vtable);
+                if (v == lo) sawLo = true;
+                if (v == lo + 1) sawHi = true;
+            }
+            check(sawLo, "the lo end of the range is reported");
+            check(sawHi, "the hi-1 end of the range is reported (was dropped)");
+            VirtualFree(page, 0, MEM_RELEASE);
+        }
+    }
+
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
