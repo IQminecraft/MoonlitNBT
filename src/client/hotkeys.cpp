@@ -5,16 +5,10 @@
 
 #include "../core/log.hpp"
 #include "binds.hpp"
-#include "clipboard.hpp"
 #include "commands.hpp"
 #include "diagout.hpp"
 #include "eject.hpp"
-#include "gamechat.hpp"
-#include "item_finder.hpp"
 #include "modules/module.hpp"
-#include "player.hpp"
-#include "overlay.hpp"
-#include "transfer.hpp"
 #include "window.hpp"
 
 #include <windows.h>
@@ -35,12 +29,7 @@ namespace mc::hotkeys {
         // Previous state of each key, so we act on the transition to pressed
         // rather than on every poll while the key is held down.
         bool g_lastFocus = false;      // for logging focus CHANGES
-        bool g_prevSave = false;
-        bool g_prevLoad = false;
-        bool g_prevToggle = false;
-        bool g_prevDump = false;
         bool g_prevEject = false;
-        bool g_prevSnbt = false;
 
         // Installed by the client: performs the actual module toggle. Left unset in
         // the test executables, which do not link the module system.
@@ -79,24 +68,16 @@ namespace mc::hotkeys {
 
     void init() {
         log::info("ホットキー:");
-        log::info("  {}  手持ちアイテムの NBT を保存 (SNBT をクリップボードへ)",
-                  describeKey(g_cfg.save));
-        log::info("  {}  保存した内容を手持ちへ丸ごと適用", describeKey(g_cfg.load));
-        log::info("  {}  クリップボードの SNBT を手持ちへ丸ごと適用 (Horion の .nbt ファイル対応)",
-                  describeKey(g_cfg.loadSnbt));
-        log::info("  {}  自動記憶の ON/OFF", describeKey(g_cfg.toggle));
-        log::info("  {}  保存した SNBT をファイルへ出力", describeKey(g_cfg.dump));
+        log::info("  {}  クライアントを外す (eject)", describeKey(g_cfg.eject));
+        log::info("  ※ NBT 操作は `.nbt save` / `.nbt load` コマンドから行います "
+                  "(F5〜F9 ショートカットは廃止)");
         log::info("  ※ アイテム一覧は `.items [検索]` または ClickGui の ItemList 行から開きます "
                   "(F4 は廃止)");
         log::info("  ※ ゲームウィンドウが前面のときだけ反応します");
 
         // Seed the previous state so a key already held at startup is not seen
         // as a fresh press.
-        g_prevSave = down(g_cfg.save);
-        g_prevLoad = down(g_cfg.load);
-        g_prevToggle = down(g_cfg.toggle);
-        g_prevDump = down(g_cfg.dump);
-        g_prevSnbt = down(g_cfg.loadSnbt);
+        g_prevEject = down(g_cfg.eject);
     }
 
     int poll() {
@@ -118,36 +99,18 @@ namespace mc::hotkeys {
             }
             if (focused) {
                 log::info("ホットキー有効: ゲームが前面です (foregroundPid={})", pid);
-                diagout::write("F8=自動記憶  F6=保存  F7=適用  F9=出力");
+                diagout::write("F10=eject  .nbt save/load");
             } else {
                 log::info("ホットキー無効: 前面は '{}' (pid={})", narrow, pid);
             }
         }
-
-        const bool s = focused && down(g_cfg.save);
-        const bool l = focused && down(g_cfg.load);
-        const bool t = focused && down(g_cfg.toggle);
-        const bool d = focused && down(g_cfg.dump);
         const bool e = focused && down(g_cfg.eject);
-        const bool snbt = focused && down(g_cfg.loadSnbt);
 
         int fired = 0;
-        // The hotkeys and the chat commands drive the SAME actions (see
-        // commands.hpp). Keeping one implementation is what stops the two paths
-        // from drifting apart now that the chat is the primary interface.
-        if (t && !g_prevToggle) { commands::actionToggleCapture(); ++fired; }
-        if (s && !g_prevSave)   { commands::actionSave();          ++fired; }
-        if (l && !g_prevLoad)   { commands::actionLoad();          ++fired; }
-        if (snbt && !g_prevSnbt){ commands::actionLoadSnbt();      ++fired; }
-        if (d && !g_prevDump)   { commands::actionDump();          ++fired; }
+        // Only eject keeps a hotkey. The NBT actions are chat-command only
+        // now (`.nbt save` / `.nbt load`); their F5-F9 shortcuts were removed.
         if (e && !g_prevEject)  { commands::actionEject();         ++fired; }
-
-        g_prevSave = s;
-        g_prevLoad = l;
-        g_prevToggle = t;
-        g_prevDump = d;
         g_prevEject = e;
-        g_prevSnbt = snbt;
 
         // Module binds: observe only. `applyPendingBinds` performs the toggle on
         // the render thread, where module state is read.
@@ -167,7 +130,7 @@ namespace mc::hotkeys {
     }
 
     const char* helpText() {
-        return "F6=save  F7=load  F8=toggle capture  F9=dump SNBT  F10=eject  "
+        return "F10=eject  .nbt save/load  "
                "/ .items=item browser  Insert=ClickGui";
     }
 

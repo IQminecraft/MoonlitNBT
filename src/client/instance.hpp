@@ -4,14 +4,14 @@
 //
 // WHY THIS EXISTS
 // ---------------
-// Retail builds locate GuiData with an incremental heap walk (gamechat.cpp).
-// On Minecraft Education 1.26.34.0 that walk never produces a hit, so it kept
-// restarting and burned frames while the player was in a world. The UI context
+// GuiData used to be located with an incremental heap walk (gamechat.cpp);
+// on builds where it never produced a hit it kept restarting and burned
+// frames while the player was in a world. The UI context
 // constructor already receives the ClientInstance (`ctx+0x08` points at the
 // same object), and ClientInstance owns GuiData in a shared_ptr:
 //
-//     ClientInstance + 0x648   shared_ptr<GuiData>::get()
-//     ClientInstance + 0x650   its control block
+//     ClientInstance + 0x678   shared_ptr<GuiData>::get() (retail; Education +0x648)
+//     ClientInstance + 0x680   its control block (Education +0x650)
 //
 // This module is the ONE place that remembers the instance, validates it and
 // turns a profile slot into a call, so the chat output, the cursor bridge and

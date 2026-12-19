@@ -7,9 +7,11 @@
 #include "../uilink.hpp"
 #include "action_module.hpp"
 #include "clickgui.hpp"
+#include "entitylist_module.hpp"
 #include "hud.hpp"
 #include "itemlist_module.hpp"
 #include "module.hpp"
+#include "photo_module.hpp"
 
 namespace mc::modules {
     namespace {
@@ -33,6 +35,7 @@ namespace mc::modules {
         auto* gui = mgr.add<ClickGui>();
         auto* hud = mgr.add<HudModule>();
         auto* items = mgr.add<ItemList>();
+        auto* entities = mgr.add<EntityList>();
 
         // ---- the EXISTING Moonlit operations, as ClickGui rows.
         //      Each row enqueues its command for the worker thread and turns
@@ -41,6 +44,9 @@ namespace mc::modules {
         // The four NBT rows ("Save NBT" / "Load NBT" / "Apply SNBT" / "Dump SNBT")
         // were REMOVED on request: those actions stay available as `.nbt`
         // commands, they are just not ClickGui rows any more.
+        // World: suppress the PhotoTransfer request (default OFF).
+        mgr.add<NoPhotoTransfer>();
+
         mgr.add<ActionModule>("Eject", Category::Misc,
                               "クライアントをアンロードします (旧 F10)。", ".eject");
 
@@ -50,6 +56,7 @@ namespace mc::modules {
         // available", not "the window is on screen".
         hud->setEnabled(true);
         items->setEnabled(true);
+        entities->setEnabled(true);
         (void)gui;
 
         uilink::setItemListOpener(&openItemListFromCommand);

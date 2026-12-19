@@ -36,7 +36,7 @@ namespace mc::ui {
 
         // Near-black band behind the text. Opaque, so no glyph pixel ever
         // blends with the colour key.
-        constexpr COLORREF kBand       = RGB(12, 12, 16);
+        constexpr COLORREF kBand       = RGB(24, 24, 28);  // OP_Inventory_plus toast
         constexpr COLORREF kOkColor    = RGB(90, 255, 120);
         constexpr COLORREF kFailColor  = RGB(255, 90, 90);
         constexpr COLORREF kInfoColor  = RGB(235, 235, 245);
@@ -160,9 +160,9 @@ namespace mc::ui {
 
                 // The band is drawn per message group so every glyph sits on an
                 // opaque background.
-                const int padX = 16;
-                const int padY = 12;
-                const int lineH = 30;
+                const int padX = 18;
+                const int padY = 10;
+                const int lineH = 26;
 
                 const auto lines = compose(live);
                 const int bandH = static_cast<int>(lines.size()) * lineH + padY * 2;
@@ -170,6 +170,11 @@ namespace mc::ui {
                 HBRUSH bandBrush = CreateSolidBrush(kBand);
                 FillRect(mem, &band, bandBrush);
                 DeleteObject(bandBrush);
+                // OP-style green accent bar on the left edge.
+                RECT bar{0, 0, 6, std::min(h, bandH)};
+                HBRUSH barBrush = CreateSolidBrush(RGB(80, 200, 120));
+                FillRect(mem, &bar, barBrush);
+                DeleteObject(barBrush);
 
                 int y = padY;
                 std::size_t mi = 0;
@@ -228,13 +233,14 @@ namespace mc::ui {
             SelectObject(dc, oldFont);
             ReleaseDC(hwnd, dc);
 
-            const int padX = 16;
-            const int padY = 12;
-            const int lineH = 30;
+            const int padX = 18;
+            const int padY = 10;
+            const int lineH = 26;
             const int w = std::min<int>(maxW + padX * 2 + 8, 2400);
             const int h = std::min<int>(lines * lineH + padY * 2, 1000);
 
-            SetWindowPos(hwnd, HWND_TOPMOST, 40, 40, w, h,
+            const int x = GetSystemMetrics(SM_CXSCREEN) - w - 24;
+            SetWindowPos(hwnd, HWND_TOPMOST, x, 24, w, h,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
 
@@ -346,7 +352,7 @@ namespace mc::ui {
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT |
                     WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 g_className, L"Moonlit NBT", WS_POPUP,
-                40, 40, 900, 200, nullptr, nullptr, inst, nullptr);
+                GetSystemMetrics(SM_CXSCREEN) - 924, 24, 900, 200, nullptr, nullptr, inst, nullptr);
             if (!hwnd) {
                 log::error("overlay: CreateWindowExW 失敗 ({})", GetLastError());
                 if (g_font) DeleteObject(g_font);
@@ -354,11 +360,25 @@ namespace mc::ui {
             }
 
             SetLayeredWindowAttributes(hwnd, kKey, 0, LWA_COLORKEY);
-            g_hwnd = hwnd;
+            {
+                std::scoped_lock lock(g_mutex);
+                g_hwnd = hwnd;
+                // toast() may have run before this window existed (the inject
+                // line is posted immediately after init() spawns this thread):
+                // its PostMessage was skipped because g_hwnd was still null,
+                // and nothing re-sent it, so the message expired unseen.
+                // Refresh pending expiries and deliver them now.
+                const auto floor = std::chrono::steady_clock::now() +
+                                   std::chrono::milliseconds(5000);
+                for (auto& m : g_msgs) {
+                    if (m.expiry < floor) m.expiry = floor;
+                }
+                if (!g_msgs.empty()) PostMessageW(hwnd, kWmToast, 0, 0);
+            }
             // Starts HIDDEN: the first WM_TIMER decides whether the game is in
             // front, and nothing is drawn before there is a message to show.
             ShowWindow(hwnd, SW_HIDE);
-            SetWindowPos(hwnd, HWND_TOPMOST, 40, 40, 900, 200,
+            SetWindowPos(hwnd, HWND_TOPMOST, GetSystemMetrics(SM_CXSCREEN) - 924, 24, 900, 200,
                          SWP_NOACTIVATE | SWP_NOZORDER);
 
             MSG msg{};

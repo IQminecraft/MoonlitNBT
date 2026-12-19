@@ -236,18 +236,20 @@ namespace mc::client {
         // is loaded (chat first, overlay only when the chat is unavailable) and,
         // on failure, one line that names the failing layer and points at the
         // log. The detailed report stays in the log file.
-        bool chatShown = false;
-        if (chat::available()) {
-            chatShown = chat::post("§a[Moonlit] 注入成功 (§f.nbt help§a でコマンド一覧)");
-        }
-        if (!chatShown) ui::ok("Moonlit NBT 注入成功");
-        log::info("chat: 注入メッセージ {} ({})", chatShown ? "チャットへ出力" : "オーバーレイのみ",
-                  chat::status());
+        // Horion-style inject notification: always show the toast first.
+        // The chat line is posted by the worker loop below, NOT here:
+        // post() waits for an ItemStack hook on the game thread, which at
+        // the title screen never fires, so posting synchronously burned
+        // the full 8 s timeout (and dropped the line) before hotkeys and
+        // the input hook even started -- the Education inject delay.
+        ui::ok("MoonlitNBT Successfully Injected! 注入成功");
 
         // ---- ItemStack capture is NOT started automatically: it installs inline
-        //      hooks in game code, so it only starts on request (F8). F6/F7 go
-        //      through the LocalPlayer lookup and do not need it.
-        log::info("ItemStack 捕捉はオプトインです: ゲーム内で F8 を押してください");
+        //      hooks in game code, so it only starts on request. The F8
+        //      shortcut that used to toggle it was removed with the other NBT
+        //      hotkeys, so capture currently has no user-facing trigger;
+        //      `.nbt save` / `.nbt load` go through the LocalPlayer lookup and
+        //      do not need it.
 
         running = true;
         g_ready.store(true);
@@ -265,29 +267,52 @@ namespace mc::client {
         // inside the DLL would jump into freed code.
         // Eject wiring (self module, pre-unload, workersDone event) was installed
         // at the top of initialize() so it survives a validation failure. The
-        // second DLL thread starts now: WorkerMain + this worker loop.
-        detail::setThreadCount(2);
+        // second/third DLL threads start now: WorkerMain + worker loop + hook pump.
+        detail::setThreadCount(3);
 
-        std::thread([self = g_self] {
-            // A WH_KEYBOARD_LL hook is serviced by the thread that INSTALLED it,
-            // through that thread's message queue. So this loop installs the hook
-            // and then pumps, which is the only combination that actually fires.
-            bool scannerStarted = false;
+        // ---- dedicated input-hook pump thread.
+        //
+        // A WH_KEYBOARD_LL / WH_MOUSE_LL callback is delivered through the
+        // message queue of the thread that INSTALLED the hook, and Windows
+        // holds the input event until the callback returns -- for EVERY
+        // application, not just the game. The hook used to live on the worker
+        // loop below, which sleeps 60 ms between iterations and only pumps at
+        // the top of each pass, so every keystroke typed in another window
+        // waited up to ~60 ms for this thread to wake ("injectしてると別ウィンドウの
+        // 文字入力がラグい"). This thread does nothing but pump: it blocks in
+        // MsgWaitForMultipleObjectsEx and wakes the instant a hook message
+        // arrives, so the callback runs immediately and other apps never wait
+        // on our polling cadence. The 100 ms timeout only bounds how often it
+        // re-checks the mouse-hook request and the eject flag.
+        std::thread([] {
             if (inputhook::install()) {
                 log::info("inputhook: {}", inputhook::status());
-                // The box is NOT searched here on purpose. A search can only tell the
-                // live box from a stale copy by the TEXT BEING TYPED, so there is
-                // nothing to find at startup -- and the old attempt here is what
-                // grabbed a wrong object and then kept re-grabbing one. The worker
-                // loop below calls `ensureBoxObject(typedText)` when there is text.
-                //
-                // No chat banner here either: whether the hook is up is internal
-                // state, so it is logged rather than printed on screen.
             } else {
                 log::warn("inputhook: 設置できませんでした (チャットコマンドは無効)");
                 chat::post("§c[Moonlit] キーボードフックを設置できませんでした。"
                            "チャットコマンドは使えません (ホットキーは動作します)");
             }
+            while (running && !ejectRequested()) {
+                // Install/uninstall the mouse hook for the ClickGui. It must live
+                // on THIS thread (the one that pumps), and it is only up while
+                // the GUI needs the wheel/right button -- an always-on low-level
+                // mouse hook made the whole desktop's mouse lag.
+                inputhook::serviceMouseHook();
+                MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT,
+                                            MWMO_INPUTAVAILABLE);
+                MSG msg;
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            inputhook::remove();
+            detail::signalWorkersDone();
+        }).detach();
+
+        std::thread([self = g_self] {
+            bool scannerStarted = false;
+            bool injectChatPending = true;
 
             if (!scannerStarted) {
                 scannerStarted = true;
@@ -302,14 +327,24 @@ namespace mc::client {
             // Counts worker iterations so the (rare) box re-request runs on a timer
             // instead of on every 60 ms pass.
             while (running && !ejectRequested()) {
-                // Non-blocking pump: the hook callback arrives here, and the hotkey
-                // poll below still runs at full speed.
-                MSG msg;
-                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
+                // No message pump here: the dedicated hook thread owns it.
                 try {
+                    if (injectChatPending) {
+                        injectChatPending = false;
+                        // Short timeout: the toast already announced the
+                        // inject, so this line is a bonus. In a world it
+                        // lands as before; at the title screen it gives up
+                        // after 500 ms instead of stalling init for 8 s.
+                        const bool chatShown =
+                            chat::available() &&
+                            chat::post("§a[Moonlit] 注入成功 "
+                                       "(§f.help§a でコマンド一覧)",
+                                       500);
+                        log::info("chat: 注入メッセージ {} ({})",
+                                  chatShown ? "チャットへ出力"
+                                            : "オーバーレイのみ",
+                                  chat::status());
+                    }
                     hotkeys::poll();
 
                     // Chat commands are INTERCEPTED by the keyboard hook and run
@@ -318,15 +353,11 @@ namespace mc::client {
                     // Close any chat the hook asked to close BEFORE running commands:
                     // the hook cannot do it itself (see inputhook::serviceClose).
                     inputhook::serviceClose();
-                    // Install/uninstall the mouse hook for the ClickGui. It lives on
-                    // THIS thread (the one that pumps), and it is only up while the
-                    // GUI needs the wheel/right button -- an always-on low-level
-                    // mouse hook made the whole desktop's mouse lag.
-                    inputhook::serviceMouseHook();
+                    // Mouse-hook install/uninstall: hook pump thread's job.
                     // Advance the incremental GuiData search with a small budget:
                     // the walk is ~10 s in total, and doing it in one call here is
                     // what made every command slow right after injecting.
-                    if (chat::scanPending()) (void)chat::scanStep(50000);
+                    if (chat::scanPending()) (void)chat::scanStep(6000);  // was 50ms/54ms: pinned a core
                     commands::drain();
 
 
@@ -349,13 +380,13 @@ namespace mc::client {
                 } catch (...) {
                     log::error("ワーカースレッドで不明な例外");
                 }
-                // When a hook is up, this thread IS the input pump: a long sleep
-                // here is a delayed mouse/keyboard event for the whole desktop, so
-                // the loop runs tight while the GUI captures the mouse.
+                // This thread no longer pumps input (the hook thread does), so
+                // its cadence cannot delay anyone's keystrokes. It only runs
+                // tight while the incremental GuiData scan is advancing.
                 std::this_thread::sleep_for(std::chrono::milliseconds(
-                    (inputhook::mouseCaptureWanted() || chat::scanPending()) ? 4 : 60));
+                    chat::scanPending() ? 4 : 60));
             }
-            inputhook::remove();
+            // Hook removal happens on the hook pump thread, which owns them.
             // Tell eject that this thread has stopped running DLL code.
             detail::signalWorkersDone();
         }).detach();

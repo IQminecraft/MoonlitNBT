@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,6 +59,17 @@ namespace mc::hook {
 
         bool enable() noexcept;
         bool disable() noexcept;
+
+        // Enables/disables several hooks with ONE MinHook thread freeze
+        // (MH_QueueEnableHook/MH_QueueDisableHook + MH_ApplyQueued).
+        // A single MH_EnableHook freezes every game thread and costs ~50 ms
+        // on this title, so toggling N hooks one by one was N freezes --
+        // half a second of inject time for the five suppression hooks
+        // alone. Null / uninstalled / already-in-state entries are skipped.
+        // Returns false when MinHook refused; per-hook state is then left
+        // as it was and the caller may fall back to individual toggles.
+        static bool setEnabledBatch(std::span<FuncHook* const> hooks,
+                                    bool enable) noexcept;
 
         // Disables (if needed) and removes the hook. MinHook's trampoline is
         // freed by MH_RemoveHook. Safe to call on an uninstalled hook.

@@ -24,6 +24,7 @@
 #include <cstring>
 #include <format>
 #include <string>
+#include <vector>
 
 namespace mc::edu {
     namespace {
@@ -77,6 +78,11 @@ namespace mc::edu {
         logic::ClickLatch g_latch;
         std::uint64_t g_lastClickMs{0};
         std::string   g_lastResult{"not pressed"};
+        // Set by repairPackAtStartup() and shown once from beginUiFrame(), i.e.
+        // after ui::init(): the repair runs on the worker thread, before the
+        // overlay exists, so it cannot post the banner itself.
+        std::string   g_packNote;
+        bool          g_packNotePending{false};
 
         [[nodiscard]] std::uintptr_t rvaOf(const void* p) {
             const auto& mod = mem::mainModule();
@@ -220,11 +226,186 @@ namespace mc::edu {
             return readText(path).find(pack::kPackId) != std::string::npos;
         }
 
-        bool packInstalled() {
+        // ---------------------------------------------- pack verification
+        //
+        // WHY THIS IS STRICTER THAN "manifest.json exists"
+        // ------------------------------------------------
+        // Education rejects a global resource pack whose contents.json disagrees
+        // with the folder, and the world then never loads. Measured on 1.26.34.0
+        // (2026-12-13): the embedded contents.json listed
+        // "Education Crack Addon.zip", which this client never writes, so the
+        // pack was rejected; the pack's ui/debug_screen.json -- the red "Play"
+        // that dismisses the access screen -- never applied, and the world never
+        // loaded.
+        //
+        // The old installed test only looked for manifest.json plus the UUID, so
+        // ANY other breakage (a stale file from an older embed, a `.bak` left in
+        // the folder, a contents.json that no longer matched) hid the Play button
+        // and was never repaired. The folder is now compared with the embedded
+        // table in BOTH directions -- every embedded file must match, and no file
+        // outside the table may exist -- and a pack that is already expected to be
+        // active heals itself on injection.
+
+        std::string narrow(const std::wstring& s) {
+            if (s.empty()) return {};
+            const int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, nullptr, 0,
+                                              nullptr, nullptr);
+            if (n <= 0) return {};
+            std::string out(static_cast<std::size_t>(n - 1), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, out.data(), n, nullptr,
+                                nullptr);
+            return out;
+        }
+
+        // The contents.json this client installs: exactly the files it writes,
+        // one entry each, nothing that is not shipped. That list is what the
+        // verified-good install uses (the old embedded copy named
+        // "Education Crack Addon.zip", a file that is never written, and the
+        // pack was then rejected). The list does not describe itself, which the
+        // game tolerates -- verified live.
+        std::string expectedContentsJson() {
+            std::string out = "{\n  \"content\": [\n";
+            bool first = true;
+            for (std::size_t i = 0; i < pack::kFileCount; ++i) {
+                const auto& f = pack::kFiles[i];
+                if (std::string(f.path) == "contents.json") continue;
+                if (!first) out += ",\n";
+                first = false;
+                out += "    { \"path\": \"";
+                out += f.path;
+                out += "\" }";
+            }
+            out += "\n  ],\n  \"version\": 1\n}\n";
+            return out;
+        }
+
+        bool embeddedFileMatches(const std::wstring& path, const pack::File& f) {
+            const std::string installed = readText(path);
+            return installed.size() == f.size &&
+                   std::memcmp(installed.data(), f.data, f.size) == 0;
+        }
+
+        bool isEmbeddedPath(const std::string& relative) {
+            const std::string norm = logic::normalizeRelativePath(relative);
+            for (std::size_t i = 0; i < pack::kFileCount; ++i) {
+                if (logic::normalizeRelativePath(pack::kFiles[i].path) == norm) return true;
+            }
+            return false;
+        }
+
+        void collectStrayFiles(const std::wstring& root, const std::wstring& relative,
+                               std::vector<std::wstring>& out) {
+            WIN32_FIND_DATAW fd{};
+            const std::wstring pattern = root + L"\\" +
+                                         (relative.empty() ? std::wstring{}
+                                                           : relative + L"\\") +
+                                         L"*";
+            HANDLE search = FindFirstFileW(pattern.c_str(), &fd);
+            if (search == INVALID_HANDLE_VALUE) return;
+            do {
+                const std::wstring name = fd.cFileName;
+                if (name == L"." || name == L"..") continue;
+                const std::wstring child =
+                    relative.empty() ? name : relative + L"\\" + name;
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                    collectStrayFiles(root, child, out);
+                } else if (!isEmbeddedPath(narrow(child))) {
+                    out.push_back(root + L"\\" + child);
+                }
+            } while (FindNextFileW(search, &fd) != 0);
+            FindClose(search);
+        }
+
+        struct PackWrite {
+            bool        ok{false};
+            int         written{0};
+            int         removed{0};
+            std::string why;
+        };
+
+        // Writes the embedded pack and leaves the folder containing EXACTLY it.
+        // `force` rewrites every file (the Play button); the repair path rewrites
+        // only what differs, so a healthy install is never touched.
+        PackWrite materializePack(bool force) {
+            PackWrite r;
+            const auto root = packRoot();
+            if (root.empty()) {
+                r.why = "com.mojang が見つかりません";
+                return r;
+            }
+            if (!ensureDirectory(root)) {
+                r.why = "パックフォルダーを作成できません";
+                return r;
+            }
+            for (std::size_t i = 0; i < pack::kFileCount; ++i) {
+                const auto& f = pack::kFiles[i];
+                if (std::string(f.path) == "contents.json") continue;  // generated below
+                std::wstring relative = widen(f.path);
+                std::replace(relative.begin(), relative.end(), L'/', L'\\');
+                const auto slash = relative.find_last_of(L'\\');
+                if (slash != std::wstring::npos &&
+                    !ensureDirectory(root + L"\\" + relative.substr(0, slash))) {
+                    r.why = std::format("{} のフォルダーを作成できません", f.path);
+                    return r;
+                }
+                const std::wstring path = root + L"\\" + relative;
+                if (!force && embeddedFileMatches(path, f)) continue;
+                if (!writeAll(path, f.data, f.size)) {
+                    r.why = std::format("{} を書き込めません", f.path);
+                    return r;
+                }
+                ++r.written;
+            }
+
+            const std::wstring contentsPath = root + L"\\contents.json";
+            const std::string contents = expectedContentsJson();
+            if (force || readText(contentsPath) != contents) {
+                if (!writeAll(contentsPath, contents.data(), contents.size())) {
+                    r.why = "contents.json を書き込めません";
+                    return r;
+                }
+                ++r.written;
+            }
+
+            std::vector<std::wstring> strays;
+            collectStrayFiles(root, {}, strays);
+            for (const auto& stray : strays) {
+                if (DeleteFileW(stray.c_str())) {
+                    ++r.removed;
+                    log::info("edu: パックに含まれないファイルを削除しました: {}",
+                              narrow(stray));
+                } else {
+                    log::warn("edu: パックに含まれないファイルを削除できません: {} "
+                              "(error {})", narrow(stray), GetLastError());
+                }
+            }
+            r.ok = true;
+            return r;
+        }
+
+        // Read-only: is the folder exactly the embedded pack? Called from
+        // packInstalled() (cached 2 s), so a broken install shows the Play button
+        // again instead of pretending to be installed forever.
+        bool packUpToDate() {
             const auto root = packRoot();
             if (root.empty()) return false;
             if (!fileExists(root + L"\\manifest.json")) return false;
-            return globalHasPack();
+            for (std::size_t i = 0; i < pack::kFileCount; ++i) {
+                const auto& f = pack::kFiles[i];
+                if (std::string(f.path) == "contents.json") continue;
+                std::wstring relative = widen(f.path);
+                std::replace(relative.begin(), relative.end(), L'/', L'\\');
+                if (!embeddedFileMatches(root + L"\\" + relative, f)) return false;
+            }
+            if (readText(root + L"\\contents.json") != expectedContentsJson()) return false;
+            std::vector<std::wstring> strays;
+            collectStrayFiles(root, {}, strays);
+            return strays.empty();
+        }
+
+        bool packInstalled() {
+            if (!globalHasPack()) return false;
+            return packUpToDate();
         }
 
         bool installGlobalEntry() {
@@ -257,31 +438,14 @@ namespace mc::edu {
         }
 
         bool installPackFiles() {
-            const auto root = packRoot();
-            if (root.empty() || !ensureDirectory(root)) return false;
-            // contents.json is GENERATED below from the files actually written.
-            // The embedded copy listed "Education Crack Addon.zip", which this
-            // client does not ship. A global resource pack whose content list
-            // references a missing file is rejected at startup, and the world
-            // then never loads (measured on Education 1.26.34.0, 2026-12-13).
-            std::string contents = "{\n  \"content\": [\n";
-            bool first = true;
-            for (std::size_t i = 0; i < pack::kFileCount; ++i) {
-                const auto& f = pack::kFiles[i];
-                if (std::string(f.path) == "contents.json") continue;
-                std::wstring rel = widen(f.path);
-                std::replace(rel.begin(), rel.end(), L'/', L'\\');
-                const auto slash = rel.find_last_of(L'\\');
-                if (slash != std::wstring::npos) {
-                    if (!ensureDirectory(root + L"\\" + rel.substr(0, slash))) return false;
-                }
-                if (!writeAll(root + L"\\" + rel, f.data, f.size)) return false;
-                if (!first) contents += ",\n";
-                first = false;
-                contents += "    { \"path\": \"" + std::string(f.path) + "\" }";
+            const PackWrite r = materializePack(/*force=*/true);
+            if (!r.ok) {
+                log::warn("edu: リソースパックを書き込めませんでした: {}", r.why);
+                return false;
             }
-            contents += "\n  ],\n  \"version\": 1\n}\n";
-            return writeAll(root + L"\\contents.json", contents.data(), contents.size());
+            log::info("edu: パックを書き込みました ({} ファイル, 余分なファイル {} 件を削除)",
+                      r.written, r.removed);
+            return true;
         }
 
         // File checks are cached for two seconds: the render detour asks every
@@ -294,6 +458,41 @@ namespace mc::edu {
             cached = packInstalled();
             checkedAt = now;
             return cached;
+        }
+
+        // Runs once from initialize(). Only a pack that is ALREADY expected to be
+        // active is repaired: a user who never pressed Play must get the button,
+        // not a silent install, and a folder the user removed on purpose is not
+        // recreated (the UUID without the folder is reported and the button is
+        // offered again).
+        void repairPackAtStartup() {
+            if (!globalHasPack()) return;
+            const auto root = packRoot();
+            if (root.empty()) return;
+            if (!fileExists(root + L"\\manifest.json")) {
+                log::warn("edu: global_resource_packs.json に UUID があるのにパック本体が"
+                          "ありません (Play ボタンを表示します)");
+                return;
+            }
+            if (packUpToDate()) {
+                log::info("edu: 導入済みパックの内容は最新です");
+                return;
+            }
+            const PackWrite r = materializePack(/*force=*/false);
+            if (!r.ok) {
+                log::warn("edu: 導入済みパックを修復できませんでした: {} "
+                          "(Play ボタンを表示します)", r.why);
+                return;
+            }
+            if (r.written == 0 && r.removed == 0) {
+                log::info("edu: 導入済みパックを検証しました (変更なし)");
+                return;
+            }
+            log::warn("edu: 導入済みパックが不正だったため修復しました "
+                      "(書き換え {} 件 / 削除 {} 件)。次回起動で適用されます",
+                      r.written, r.removed);
+            g_packNote = "Education アドオンを修復しました (次回起動で適用)";
+            g_packNotePending = true;
         }
 
         bool installPack() {
@@ -472,6 +671,10 @@ namespace mc::edu {
         if (g_build) {
             log::info("edu: {} (UIScene::render={:#x}, ctor={:#x})",
                       g_detectDetail, kUiSceneRenderRva, kUiContextCtorRva);
+            // An install that is already active is verified and, when it is not
+            // byte-for-byte the embedded pack, repaired here -- before the render
+            // hooks exist, so no frame can observe a half-repaired folder.
+            repairPackAtStartup();
         } else {
             log::info("edu: Play ボタンは無効です ({})", g_detectDetail);
         }
@@ -532,13 +735,20 @@ namespace mc::edu {
         (void)screenContext;
         if (!ready()) return;
 
+        // The repair runs before ui::init() (worker thread), so the banner is
+        // shown here, once, on the first UI frame.
+        if (g_packNotePending) {
+            g_packNotePending = false;
+            ui::ok(g_packNote);
+        }
+
         g_shouldShow = !packInstalledCached();
         if (!g_shouldShow) {
             g_hovered = false;
             static bool s_installedLogged = false;
             if (!s_installedLogged) {
                 s_installedLogged = true;
-                log::info("edu: アドオンは既に導入済みのため Play ボタンは非表示です");
+                log::info("edu: アドオンは検証済みのため Play ボタンは非表示です");
             }
             return;
         }
@@ -616,9 +826,10 @@ namespace mc::edu {
 
     std::string status() {
         if (!g_build) return std::format("Education addon button: off ({})", g_detectDetail);
-        return packInstalledCached()
-                   ? "Education addon button: installed (hidden)"
-                   : "Education addon button: ready to install";
+        if (!globalHasPack()) return "Education addon: not installed (Play button shown)";
+        return packUpToDate()
+                   ? "Education addon: installed and verified (hidden)"
+                   : "Education addon: installed but invalid (Play button shown)";
     }
 
     void shutdown() {

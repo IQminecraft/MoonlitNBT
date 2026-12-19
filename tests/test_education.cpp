@@ -54,6 +54,24 @@ namespace {
         check(fail.beginPress(2301), "failure path: retry after the short lock is allowed");
     }
 
+    void testRelativePath() {
+        std::printf("\n-- pack relative paths --\n");
+        using mc::edu::logic::normalizeRelativePath;
+        // The installed-folder walk returns '\', the embedded table uses '/',
+        // and Windows names compare case-insensitively: all three spellings must
+        // name the same file, or the pack verifier would delete/rewrite good
+        // files or miss a stray one.
+        check(normalizeRelativePath("textures\\1.png") == "textures/1.png",
+              "a backslash path matches the embedded slash spelling");
+        check(normalizeRelativePath("UI\\China.JSON") == "ui/china.json",
+              "comparison ignores case");
+        check(normalizeRelativePath("ui/china.json") == normalizeRelativePath("UI\\China.JSON"),
+              "both spellings of the same pack file compare equal");
+        check(normalizeRelativePath("contents.json.bak") != "contents.json",
+              "a backup file is NOT the pack file");
+        check(normalizeRelativePath("").empty(), "the empty path stays empty");
+    }
+
     void testClickThroughDoesNotDouble() {
         std::printf("\n-- held mouse cannot repeat --\n");
         mc::edu::logic::ClickLatch latch;
@@ -74,6 +92,7 @@ int main() {
     testVersionGate();
     testButtonRect();
     testLatch();
+    testRelativePath();
     testClickThroughDoesNotDouble();
     std::printf("\n%d passed / %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

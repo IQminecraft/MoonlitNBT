@@ -4,14 +4,12 @@
 //
 // WHY THIS EXISTS
 // ---------------
-// Operations are reachable from the game's chat, and the same actions also have
-// hotkey defaults (see hotkeys.hpp):
+// Operations are reachable from the game's chat. (The old F5-F9 NBT hotkeys
+// were removed; only F10 eject keeps a hotkey, see hotkeys.hpp.)
 //
 //     .nbt help     show the command list
 //     .nbt save     put the held item's SNBT in the chat AND on the clipboard
-//     .nbt load     apply the NBT held by the client to the held item
-//     .nbt snbt     apply the CLIPBOARD's SNBT to the held item
-//     .nbt dump     write the remembered SNBT out
+//     .nbt load     apply the CLIPBOARD's SNBT to the held item
 //     .items [f]    open the ITEM LIST panel inside the ClickGui (.item is an alias)
 //     .give <item>  give that item to an EMPTY inventory slot (held stack if full)
 //     .eject        unload the client
@@ -24,10 +22,8 @@
 //   * unknown `.` words are NOT owned (fail-open: they are ordinary chat), while
 //     every known prefix is fail-closed (never forwarded, even if execution fails).
 //
-// The ACTIONS are separated from the TRANSPORT that triggers them on purpose:
-// the SAME action is reachable from a hotkey (F6) and from a chat line
-// (`.nbt save`). Duplicating the bodies would let the two drift, and the chat
-// path is exactly where a divergence would go unnoticed.
+// The ACTIONS are separated from the TRANSPORT that triggers them on purpose,
+// so a future trigger can reuse the same bodies instead of duplicating them.
 //
 // All output goes through `say*`, which posts to the client-only chat and falls
 // back to the overlay. Nothing here ever builds or sends a packet.
@@ -83,6 +79,22 @@ namespace mc::commands {
     // colons that the line parser would mangle. Runs on the worker thread, like
     // every other action, so the render thread never touches the give path.
     void enqueueGive(std::string id, int aux, std::string tagSnbt, int count);
+
+    // Spawns entity type `id` ("minecraft:pig") next to the authoritative
+    // player by calling the game's own /summon spawn entry point directly
+    // (profile entitySpawn) -- no chat line is sent, so no ChatScreen
+    // capture is needed and types the command parser would reject can
+    // still spawn when they carry a factory function. Executed by
+    // drainSpawn() on the game thread. Result/failure via say*.
+    void enqueueSummon(std::string id);
+
+    // Executes queued summons. MUST run on the game (render) thread:
+    // the spawn path resolves items through the TLS ItemRegistry
+    // context, which our worker thread does not have -- calling it
+    // there hits the game's null-shared_ptr deadc0de assert
+    // (2026-12-19 allay crash, exe+0x31de8f9). Called from the
+    // render bridge detour.
+    int drainSpawn();
 
     // Runs `line` immediately. Returns false when the line is not ours.
     bool executeNow(const std::string& line);

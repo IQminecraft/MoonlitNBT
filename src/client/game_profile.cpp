@@ -1,6 +1,7 @@
 //
 // Moonlit NBT Client - per-build game profiles
-//     1.26.63.01 / 1.26.70.03 / 1.27.0.22 (Preview) / 1.26.34.00 (Education)
+//     1.26.63.01 / 1.26.70.03 / 1.26.71.01 / 1.27.0.22 (Preview) /
+//     1.26.34.00 (Education)
 //
 // EVIDENCE for every value: each field carries a comment saying how it was
 // obtained -- "measured" (read from a live process), "static" (derived by
@@ -167,6 +168,9 @@ namespace mc::game {
             .serverPlayerVtable = 0,
             .serverPlayerCtor = 0,
             .inventoryVtable = 0,
+            .photoCheck = 0,
+            .photoHas = 0,
+            .entitySpawn = 0,   // not pinned on this build
         };
 
         // ---------------------------------------------------- 1.26.70.03
@@ -310,24 +314,190 @@ namespace mc::game {
             .ciSlotRefocus = 282,
             .ciVtable = 0x1505B31B0,   // RVA 0x105B31B0
             .ciSlotLocalPlayer = 13,
-            .ciGuiDataOutParam = false,
-            // Not measured on this build: every field below stays 0 so the code
-            // falls back explicitly (heap walk for GuiData, no LocalPlayer weak
-            // member, no player->CI link) instead of reading a guessed offset.
-            .ciGuiData = 0,
-            .ciGuiDataControl = 0,
+            .ciGuiDataOutParam = true, // slot 189/190 fill a 24-byte NonOwnerPointer
+            // Measured 2026-12-19: getGuiData (RVA 0x7969380) reads the
+            // shared_ptr<GuiData> member at CI+0x678/+0x680; the GuiData ctor
+            // (RVA 0x1C097B0) stores the final vtables below. With these pinned
+            // the CI path resolves GuiData and the heap walk never runs.
+            .ciGuiData = 0x678,
+            .ciGuiDataControl = 0x680,
             .ciLocalPlayerWeak = 0,
             .ciMinecraftGame = 0,
             .playerClientInstance = 0,
-            .guiVtable = 0,
-            .guiVtableAlt1 = 0,
-            .guiVtableAlt2 = 0,
+            .guiVtable = 0x15036CA40,
+            .guiVtableAlt1 = 0x15036CA50, // +0x08
+            .guiVtableAlt2 = 0x15036CAF8, // +0x28
             .guiClientMessages = 0,
             // Static analysis 2026-12-13 (findings-serverplayer-ctor-abi.md).
             .serverPlayerVtable = 0x150381900,   // RVA 0x10381900, slot 227 string ref
             .serverPlayerCtor   = 0x142062760,   // RVA 0x2062760, 20 integer args
             .inventoryVtable    = 0x1503EEE30,   // RVA 0x103EEE30, slot7 getItem
+            .photoCheck         = 0x14315ACF0,   // RVA 0x315acf0
+            .photoHas           = 0x1420CB5F0,   // RVA 0x20cb5f0
+            .entitySpawn        = 0x1426DD7F0,   // RVA 0x26dd7f0 (71: 0x2702810)
         };
+
+        // ---------------------------------------------------- 1.26.71.01
+        //
+        // Static analysis 2026-12-18 (findings-moonlitnbt-sigs-71.md):
+        // signature table 18/18 matches unchanged, all 38 fixed addresses
+        // re-identified (functions by unique pattern, vtables by slot
+        // fingerprint + Tag::create lea + getId thunk, globals by xref).
+        // Struct offsets are carried over from 1.26.70.03: the ones embedded
+        // in signatures / getSelectedItem / _addMessage were confirmed
+        // unchanged, the rest are NOT yet verified in game.
+        constexpr Profile k_1_26_71_01{
+            .id = "1.26.71.01",
+
+            .compoundTagVtable  = 0x150477940,
+            .listTagVtable      = 0x1503946B0,
+            .stringTagVtable    = 0x15039F100,
+            .intTagVtable       = 0x15039F0A0,
+            .byteTagVtable      = 0x15039EFE0,
+            .shortTagVtable     = 0x150477C60,
+            .floatTagVtable     = 0x15039F040,
+            .doubleTagVtable    = 0x1504779A0,
+            .byteArrayTagVtable = 0x1504778E0,
+            .intArrayTagVtable  = 0x150477A60,
+            .longTagVtable      = 0x150477A00,
+
+            .tagSlotGetId    = 5,
+            .tagSlotGetIdAlt = 25,
+            .tagSlotWrite    = 2,
+
+            .tagCreate       = 0x143CA5B40,
+            .putTag          = 0x143C9E0A0,
+            .listAdd         = 0x143CA6D60,
+            .compoundCopy    = 0x143CA0820,
+            .allocatorGlobal = 0x15390BBF8,
+
+            .itemStackVtable = 0x150406440,
+            .itemCtor        = 0x14326F810,
+            .itemSetUserData = 0x143243390,
+            .itemCopy        = 0x14326FDF0,
+            .itemSave        = 0x14327D420,
+            .itemFromTag     = 0x14327D8E0,
+            .itemIdentifier  = 0x143254490,
+
+            .localPlayerVtables = {0x1503A9B40, 0x1503CC140, 0x15040E4B0,
+                                   0x150450F70, 0x1505E13A0, 0},
+            .slotGetSelectedItem = 77,
+
+            .itemWeak         = 0x08,
+            .itemUserData     = 0x10,
+            .itemBlock        = 0x18,
+            .itemAux          = 0x20,
+            .itemCount        = 0x22,
+            .itemWasPickedUp  = 0x25,
+            .itemStackSize    = 0x80,
+
+            .playerInventoryProxy = 0x5F8,
+            .proxyHasInventory    = 0xB0,
+            .proxyInventory       = 0xB8,
+            .proxySelectedSlot    = 0x10,
+
+            .compoundMapHeader = 0x08,
+            .mapHeaderRoot     = 0x08,
+            .nodeLeft          = 0x00,
+            .nodeParent        = 0x08,
+            .nodeRight         = 0x10,
+            .nodeColor         = 0x19,
+            .nodeKey           = 0x20,
+            .nodeValue         = 0x40,
+            .nodeStride        = 0x60,
+
+            .listElemType = 0x20,
+            .listFirst    = 0x08,
+            .listEnd      = 0x10,
+
+            .tagPayload = 0x08,
+
+            .addMessage  = 0x141C310E0,
+            .msgCopyCtor = 0x141C400E0,
+            .msgDtor     = 0x141C31960,
+
+            .guiScreenSize  = 0x40,
+            .guiScaledSize  = 0x50,
+            .guiScale       = 0x5C,
+            .guiMultiplier  = 0x60,
+            .guiMessages    = 0x178,
+
+            .msgSize   = 0x118,
+            .msgText   = 0x08,
+            .msgTts    = 0x50,
+            .msgAuthor = 0x70,
+            .msgFull   = 0x90,
+            .msgXuid   = 0xD8,
+            .msgOpt1    = 0x28,
+            .msgOpt1Has = 0x48,
+            .msgOpt2    = 0xB0,
+            .msgOpt2Has = 0xD0,
+
+            .chatBoxVtable = 0,              // filled in once located live
+            .chatSend      = 0x141C31C10,
+            .boxString     = 0x18,
+
+            .strItemStack      = 0,
+            .strClientInstance = 0,
+            .strCompoundTag    = 0,
+
+            // Item registry, measured with offline analysis and the
+            // item-map finder signature (layout confirmed unchanged on 71).
+            //   TLS slot dword        RVA 0x13938EE8
+            //   context +0x28F8       ItemRegistry*
+            //   .data default SharedPtr<RVA 0x13A0BAD8>
+            //   map at registry+0x98 (head), +0xA0 (size)
+            //   node: _Next +0x00, name std::string +0x18, Item* (shared) +0x48
+            .tlsRegistrySlot    = 0x153938EE8,
+            .tlsContextRegistry = 0x28F8,
+            .defaultRegistry    = 0x153A0BAD8,
+            .itemMapHead        = 0x98,
+            .itemMapSize        = 0xA0,
+            .itemNodeNext       = 0x00,
+            .itemNodeName       = 0x18,
+            .itemNodeItem       = 0x48,
+
+            .ctxSlotGetLineLength = 1,
+            .ctxSlotDrawDebugText = 4,
+            .ctxSlotFillRectangle = 16,
+            .ctxSlotDrawText = 5,
+            .textApi = 5,
+            .textItemStride = 0x68,
+            .textItemColor = 0x40,
+            .textItemAlignment = 0x50,
+            .textItemMeasure = 0x54,
+            .textItemCaret = 0x5C,
+            .textItemFlags = 0x60,
+            .textItemVariant = 0x38,
+            .ciSlotGuiData = 190,      // slot 13 is the LocalPlayer getter
+            .ciSlotGrab = 280,
+            .ciSlotRelease = 281,
+            .ciSlotRefocus = 282,
+            .ciVtable = 0x1505DB3E0,   // RVA 0x105DB3E0
+            .ciSlotLocalPlayer = 13,
+            .ciGuiDataOutParam = true, // slot 189/190 fill a 24-byte NonOwnerPointer
+            // Measured 2026-12-19: getGuiData (RVA 0x798EDB0) reads the
+            // shared_ptr<GuiData> member at CI+0x678/+0x680; the GuiData ctor
+            // (RVA 0x1C2E7D0) stores the final vtables below. With these pinned
+            // the CI path resolves GuiData and the heap walk never runs.
+            .ciGuiData = 0x678,
+            .ciGuiDataControl = 0x680,
+            .ciLocalPlayerWeak = 0,
+            .ciMinecraftGame = 0,
+            .playerClientInstance = 0,
+            .guiVtable = 0x150394C70,
+            .guiVtableAlt1 = 0x150394C80, // +0x08
+            .guiVtableAlt2 = 0x150394D28, // +0x28
+            .guiClientMessages = 0,
+            // Static analysis 2026-12-13 (findings-serverplayer-ctor-abi.md).
+            .serverPlayerVtable = 0x1503A9B40,   // RVA 0x103A9B40 (70: 0x10381900)
+            .serverPlayerCtor   = 0x142087780,   // RVA 0x2087780 (70: 0x2062760), 20 integer args
+            .inventoryVtable    = 0x150417060,   // RVA 0x10417060 (70: 0x103EEE30), slot7 getItem
+            .photoCheck         = 0x1431801B0,   // RVA 0x31801b0 (70: 0x315acf0)
+            .photoHas           = 0x1420F0610,   // RVA 0x20f0610 (70: 0x20cb5f0)
+            .entitySpawn        = 0x142702810,   // RVA 0x2702810 (70: 0x26dd7f0)
+        };
+
 
         // ---------------------------------------------------- 1.27.0.22 (Preview)
         //
@@ -474,18 +644,21 @@ namespace mc::game {
             .ciSlotRefocus = 282,
             .ciVtable = 0x152772130,   // RVA 0x12772130
             .ciSlotLocalPlayer = 13,
-            .ciGuiDataOutParam = false,
-            // Not measured on this build: every field below stays 0 so the code
-            // falls back explicitly (heap walk for GuiData, no LocalPlayer weak
-            // member, no player->CI link) instead of reading a guessed offset.
-            .ciGuiData = 0,
-            .ciGuiDataControl = 0,
+            // Follow-up analysis 2026-12-19: slot 189/190 fill a 24-byte
+            // NonOwnerPointer (out-param, GuiData* at out+0x10) from the
+            // CI+0x678 member, exactly as on 71; the GuiData ctor stores
+            // the vtable trio below. ciLocalPlayerWeak / ciMinecraftGame /
+            // playerClientInstance / guiClientMessages stay 0 (unmeasured),
+            // so those paths keep falling back explicitly.
+            .ciGuiDataOutParam = true,
+            .ciGuiData = 0x678,
+            .ciGuiDataControl = 0x680,
             .ciLocalPlayerWeak = 0,
             .ciMinecraftGame = 0,
             .playerClientInstance = 0,
-            .guiVtable = 0,
-            .guiVtableAlt1 = 0,
-            .guiVtableAlt2 = 0,
+            .guiVtable = 0x152579810,     // RVA 0x12579810
+            .guiVtableAlt1 = 0x152579820, // +0x08
+            .guiVtableAlt2 = 0x1525798C8, // +0x28
             .guiClientMessages = 0,
             // Not pinned on this build: no authoritative write.
             // Static analysis 2026-12-13 (Preview 1.27.0.22): ServerPlayer vt
@@ -494,6 +667,23 @@ namespace mc::game {
             .serverPlayerVtable = 0x1527ACC70,
             .serverPlayerCtor   = 0x148096540,
             .inventoryVtable    = 0x1525EA3D0,
+            // Follow-up analysis 2026-12-19 (signature + caller graph):
+            // photoCheck/photoHas keep the 71 state machine; the spawn
+            // entry wrapper no longer exists, so entitySpawn is the core
+            // itself (same 5-arg ABI, no post-spawn notification).
+            .photoCheck         = 0x141D17A90,   // RVA 0x1d17a90
+            .photoHas           = 0x141B1C9E0,   // RVA 0x1b1c9e0
+            .entitySpawn        = 0x143249220,   // RVA 0x3249220 (core)
+            // Entity offsets: 71 defaults except the factory member
+            // (Level+0x5d0), the alias target (node+0xe8 identifier
+            // instead of the +0x170 string) and the core prologue.
+            .entity = {
+                .levelFactory = 0x5D0,
+                .aliasTarget = 0xE8,
+                .aliasTargetKind = AliasTargetKind::Identifier,
+                .spawnPrologue = {0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+                                  0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81},
+            },
         };
 
         // ---------------------------------------------------- 1.26.34.00 (Education)
@@ -653,6 +843,34 @@ namespace mc::game {
             .serverPlayerVtable = 0x14CBBC000,
             .serverPlayerCtor   = 0x14600EA30,
             .inventoryVtable    = 0x14C9E2F20,
+            // Follow-up analysis 2026-12-19: photoCheck signature-matched,
+            // photoHas pinned through its sole caller inside photoCheck
+            // (its own signature is not unique on this build), entitySpawn
+            // signature-matched + /summon caller. Same semantics/ABI as 71.
+            .photoCheck         = 0x141909D10,   // RVA 0x1909d10
+            .photoHas           = 0x142AB1490,   // RVA 0x2ab1490
+            .entitySpawn        = 0x1416B3210,   // RVA 0x16b3210 (core 0x16b3300)
+            // Entity offsets: this older branch shifts most of them. The
+            // Level->factory member offset is unpinned, so levelFactory=0
+            // selects the Level vtable+0x8f8 getter the spawn core calls;
+            // factoryMapSize (+0x58) is layout inference and is only a
+            // cross-check. The entry-wrapper prologue matches 71 (default).
+            .entity = {
+                .levelFactory = 0,
+                .levelFactoryGetterSlot = 0x8F8,
+                .factoryMapHead = 0x50,
+                .factoryMapSize = 0x58,
+                .nodeSpawnFn = 0x198,
+                .nodeNumericId = 0x1A8,
+                .nodeAliasFlag = 0x1B0,
+                .aliasTarget = 0x168,
+                .aliasTargetKind = AliasTargetKind::PlainString,
+                .actorLevel = 0x1D8,
+                .actorDimension = 0x1C8,
+                .dimensionLockSlot = 0x60,
+                .dimensionGetLevelSlot = 0x158,
+                .actorPosition = 0x218,
+            },
         };
 
         const Profile* g_profile = &k_1_26_70_03;
@@ -774,8 +992,9 @@ namespace mc::game {
         g_moduleVersion = readModuleVersion();
         g_profile = nullptr;
 
-        const std::array<const Profile*, 4> candidates{
-            &k_1_26_63_01, &k_1_26_70_03, &k_1_27_0_22, &k_1_26_34_00};
+        const std::array<const Profile*, 5> candidates{
+            &k_1_26_63_01, &k_1_26_70_03, &k_1_26_71_01, &k_1_27_0_22,
+            &k_1_26_34_00};
 
         // 1. exact version match
         if (!g_moduleVersion.empty()) {

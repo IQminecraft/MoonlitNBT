@@ -3,7 +3,10 @@
 //
 #include "commands.hpp"
 
+#include "../core/heap.hpp"
 #include "../core/log.hpp"
+#include "../core/memory.hpp"
+#include "../core/msvc_string.hpp"
 #include "binds.hpp"
 #include "clipboard.hpp"
 #include "creative_label.hpp"
@@ -23,6 +26,9 @@
 #include <windows.h>
 
 #include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <format>
 #include <mutex>
 #include <string>
@@ -484,6 +490,221 @@ namespace mc::commands {
         g_giveQueue.push_back(std::move(job));
     }
 
+
+    // ------------------------------------------------------- entity spawn
+    //
+    // Direct call of the game's /summon spawn entry point instead of a chat
+    // line (user request 2026-12-19: no ChatScreen capture, and types the
+    // command parser rejects still spawn when they have a factory fn).
+    //
+    // ABI (static analysis 2026-12-19, findings-entity-types.md; 71 RVAs,
+    // 70 identical in shape):
+    //   Actor* spawn(Dimension* dim, const Vec3* pos,
+    //                const ActorDefinitionIdentifier* id,
+    //                ActorUniqueID* outUniqueId, Actor* spawner)
+    //   0x2702810 forwards all five to the core 0x2702900 and then runs the
+    //   post-spawn notification. The /summon command (0xa688740) and two
+    //   game-internal callers (0xa7bf263 / 0xa7bf8d3) call it exactly this
+    //   way, with outUniqueId pre-set to -1.
+    //
+    // Argument derivation, mirroring those callers (offsets are the
+    // profile's EntityOffsets; the values below are the 71 defaults,
+    // Preview/Education override the ones measured to differ):
+    //   * Dimension: the internal callers take the shared_ptr at
+    //     Actor+0x1f0 and call vtable slot 0x68 on it to get the Dimension*.
+    //     We do the same from the ServerPlayer, then VALIDATE the result:
+    //     Dimension vtable slot 0x160 is getLevel (the spawn core itself
+    //     calls it), and it must return the ServerPlayer's Level
+    //     (player+0x200). Anything else refuses the spawn.
+    //   * Position: the internal callers pass the Vec3* stored at
+    //     Actor+0x248. We copy it out, sanity-check it, and offset +1 in x
+    //     so the entity does not spawn inside the player.
+    //   * Identifier: the definition node itself. The server factory map
+    //     (Level+0x5b8 -- Education: Level vtable+0x8f8 getter -- sentinel
+    //     +0x40, node key string +0x10) is walked for the id and node+0x30
+    //     -- the ActorDefinitionIdentifier -- is passed as-is; the core
+    //     copies it before use, so the definition is never mutated. Alias
+    //     nodes are fine: the factory core re-looks-up the alias target.
+    //     A node with no factory function (node+0x1a8 null, not an alias)
+    //     can NEVER spawn, here or via /summon -- the core returns
+    //     failure for it. Preview pins the core directly (no entry
+    //     wrapper), so no post-spawn notification runs there.
+    //
+    // THREADING: this runs on the GAME (render) thread from
+    // drainSpawn(), NOT the worker thread. The spawn path resolves
+    // items through the TLS ItemRegistry context (gs TLS slot ->
+    // context+0x28f8); the worker thread has no such context, so the
+    // lookup returned a null shared_ptr and the game hit its deadc0de
+    // assert (2026-12-19 allay crash, exe+0x31de8f9, caller
+    // exe+0x327709e). The game thread has the TLS context (the item
+    // enumeration reads it there). Server-side objects are still
+    // touched off the server thread, the same accepted exposure as
+    // the authoritative give write.
+    namespace {
+        std::mutex               g_spawnMutex;
+        std::vector<std::string> g_spawnQueue;
+
+        [[nodiscard]] void* spawnReadPtr(const void* base, std::ptrdiff_t off) {
+            void* v = nullptr;
+            if (!base) return nullptr;
+            const auto* p = static_cast<const std::uint8_t*>(base) + off;
+            if (!mem::safeRead(p, &v, sizeof(v))) return nullptr;
+            return v;
+        }
+
+        // Virtual call gate: object vtable and the slot target must both
+        // live in the main module, or the call is refused.
+        [[nodiscard]] void* spawnVirtual(void* obj, std::ptrdiff_t slotOff) {
+            void* vtable = spawnReadPtr(obj, 0);
+            if (!vtable || !mem::inMainModule(vtable)) return nullptr;
+            void* fn = spawnReadPtr(vtable, slotOff);
+            if (!fn || !mem::inMainModule(fn)) return nullptr;
+            return fn;
+        }
+
+        std::string spawnNow(const std::string& id) {
+            if (id == "minecraft:player") {
+                // The core special-cases the player type (0x138) into a
+                // spawner-teleport path; that is never what a click means.
+                return "§e[Moonlit] minecraft:player は生成できません";
+            }
+            const std::uintptr_t spawnVa = game::P().entitySpawn;
+            if (!spawnVa) {
+                return std::format(
+                    "§e[Moonlit] このビルド ({}) では直接生成は未対応です",
+                    game::P().id);
+            }
+            void* spawnFn = game::va(spawnVa);
+            const auto& e = game::P().entity;
+            // Prologue pin (per profile: the entry wrapper on
+            // 70/71/Education, the core itself on Preview). A mismatch
+            // means the profile address is wrong for this binary -- refuse.
+            std::uint8_t head[e.spawnPrologue.size()]{};
+            if (!spawnFn || !mem::safeRead(spawnFn, head, sizeof(head)) ||
+                std::memcmp(head, e.spawnPrologue.data(), sizeof(head)) != 0) {
+                log::error("[cmd] spawn: 生成関数のプロローグ不一致 ({:p})",
+                           spawnFn);
+                return "§c[Moonlit] 生成関数の検証に失敗しました (ログ参照)";
+            }
+
+            void* serverPlayer = player::authoritativePlayer();
+            if (!serverPlayer) {
+                return "§e[Moonlit] ServerPlayer が未捕捉です "
+                       "(ローカルワールドに入ってください)";
+            }
+            void* level = spawnReadPtr(serverPlayer, e.actorLevel);
+            void* factory = game::entityFactory(level, game::P());
+            void* headNode = spawnReadPtr(factory, e.factoryMapHead);
+            if (!level || !factory || !headNode) {
+                log::warn("[cmd] spawn: Level/factory を読めません "
+                          "(level={:p} factory={:p})", level, factory);
+                return "§c[Moonlit] エンティティ定義を読めません";
+            }
+
+            // Walk the server definition map for the clicked id. The node
+            // pointer is used only inside this call, never kept.
+            const auto* headBytes = static_cast<const std::uint8_t*>(headNode);
+            const auto* node = headBytes;
+            const std::uint8_t* found = nullptr;
+            for (std::size_t i = 0; i < 10000; ++i) {
+                void* next = nullptr;
+                if (!mem::safeRead(node, &next, sizeof(next)) || !next) break;
+                node = static_cast<const std::uint8_t*>(next);
+                if (node == headBytes) break;
+                std::string key;
+                if (msvc::read(node + e.nodeKey, &key) && key == id) {
+                    found = node;
+                    break;
+                }
+            }
+            if (!found) {
+                return std::format("§e[Moonlit] {} の定義が見つかりません", id);
+            }
+            void* factoryFn = spawnReadPtr(found, e.nodeSpawnFn);
+            std::uint8_t aliasFlag = 0;
+            mem::safeRead(found + e.nodeAliasFlag, &aliasFlag,
+                          sizeof(aliasFlag));
+            if (!factoryFn && aliasFlag != 1) {
+                // No factory function: the spawn core returns failure for
+                // this node no matter who calls it. Say so plainly.
+                return std::format(
+                    "§e[Moonlit] {} は生成関数が無いため生成できません", id);
+            }
+
+            // Dimension via the Actor shared_ptr holder -> its lock slot,
+            // exactly like the game's own spawn callers.
+            void* dimHolder = spawnReadPtr(serverPlayer, e.actorDimension);
+            void* getDimension = spawnVirtual(dimHolder, e.dimensionLockSlot);
+            if (!dimHolder || !getDimension) {
+                log::warn("[cmd] spawn: Dimension 取得経路を検証できません "
+                          "(holder={:p})", dimHolder);
+                return "§c[Moonlit] Dimension を取得できません (ログ参照)";
+            }
+            using GetDimensionFn = void*(__fastcall*)(void*);
+            void* dimension =
+                reinterpret_cast<GetDimensionFn>(getDimension)(dimHolder);
+            void* getLevel = spawnVirtual(dimension, e.dimensionGetLevelSlot);
+            if (!dimension || !getLevel) {
+                log::warn("[cmd] spawn: Dimension={:p} を検証できません",
+                          dimension);
+                return "§c[Moonlit] Dimension を検証できません (ログ参照)";
+            }
+            using GetLevelFn = void*(__fastcall*)(void*);
+            void* dimLevel =
+                reinterpret_cast<GetLevelFn>(getLevel)(dimension);
+            if (dimLevel != level) {
+                log::warn("[cmd] spawn: Dimension の Level {:p} が "
+                          "ServerPlayer の Level {:p} と不一致",
+                          dimLevel, level);
+                return "§c[Moonlit] Dimension が一致しません (ログ参照)";
+            }
+
+            // Position: the Vec3* the internal callers pass straight
+            // through. Copy + sanity-check before use.
+            void* posPtr = spawnReadPtr(serverPlayer, e.actorPosition);
+            float pos[3]{};
+            if (!posPtr || !mem::safeRead(posPtr, pos, sizeof(pos)) ||
+                !std::isfinite(pos[0]) || !std::isfinite(pos[1]) ||
+                !std::isfinite(pos[2]) || std::fabs(pos[0]) > 3.0e7f ||
+                std::fabs(pos[2]) > 3.0e7f || pos[1] < -512.0f ||
+                pos[1] > 1024.0f) {
+                log::warn("[cmd] spawn: プレイヤー位置を読めません "
+                          "(posPtr={:p} {}, {}, {})",
+                          posPtr, pos[0], pos[1], pos[2]);
+                return "§c[Moonlit] プレイヤー位置を取得できません (ログ参照)";
+            }
+            pos[0] += 1.0f;   // beside the player, not inside them
+
+            using SpawnFn = void*(__fastcall*)(void*, const float*,
+                                               const void*, std::int64_t*,
+                                               void*);
+            std::int64_t uniqueId = -1;
+            void* actor = reinterpret_cast<SpawnFn>(spawnFn)(
+                dimension, pos, found + e.nodeIdentifier, &uniqueId,
+                serverPlayer);
+            if (!actor) {
+                log::warn("[cmd] spawn: {} の生成が失敗を返しました "
+                          "(dim={:p} pos={:.1f},{:.1f},{:.1f})",
+                          id, dimension, pos[0], pos[1], pos[2]);
+                return std::format("§e[Moonlit] {} の生成に失敗しました", id);
+            }
+            log::info("[cmd] spawn: {} を生成 actor={:p} uniqueId={} "
+                      "pos={:.1f},{:.1f},{:.1f}",
+                      id, actor, uniqueId, pos[0], pos[1], pos[2]);
+            return std::format("§a[Moonlit] {} を生成しました", id);
+        }
+    } // namespace
+
+    void enqueueSummon(std::string id) {
+        if (id.empty()) return;
+        std::scoped_lock lock(g_spawnMutex);
+        if (g_spawnQueue.size() >= 16) {
+            log::warn("[cmd] spawn キューが満杯のため破棄: {}", id);
+            return;
+        }
+        g_spawnQueue.push_back(std::move(id));
+    }
+
     // ---------------------------------------------------------------- dispatch
     bool executeNow(const std::string& line) {
         const std::string t = canonical(line);
@@ -565,8 +786,8 @@ namespace mc::commands {
         //   .nbt save  the held item's NBT -> chat + clipboard (unchanged)
         //   .nbt load  the CLIPBOARD's SNBT -> the held item (the old `.nbt snbt`,
         //              i.e. the Horion `.nbt` file format; it replaces the stack)
-        // The old `snbt` / `dump` / `capture` / `help` subcommands are gone. The
-        // hotkeys F6-F9 still drive the same actions directly, so nothing is lost.
+        // The old `snbt` / `dump` / `capture` / `help` subcommands are gone,
+        // and so are the F5-F9 NBT hotkeys: save/load are chat commands only.
         const std::string sub = parts.size() >= 2 ? parts[1] : "";
         if (sub == "save") { actionSave(); return true; }
         if (sub == "load") { actionLoadSnbt(); return true; }
@@ -584,6 +805,27 @@ namespace mc::commands {
             return;
         }
         g_queue.push_back(std::move(line));
+    }
+
+    int drainSpawn() {
+        int n = 0;
+    std::vector<std::string> spawns;
+    {
+        std::scoped_lock lock(g_spawnMutex);
+        if (!g_spawnQueue.empty()) spawns.swap(g_spawnQueue);
+    }
+    for (const auto& id : spawns) {
+        try {
+            say(spawnNow(id));
+            ++n;
+        } catch (const std::exception& e) {
+            log::error("[cmd] spawn 中に例外: {} ({})", e.what(), id);
+        } catch (...) {
+            log::error("[cmd] spawn 中に不明な例外: {}", id);
+        }
+    }
+
+        return n;
     }
 
     int drain() {

@@ -559,7 +559,11 @@ namespace mc::player {
         // switch and must not wait behind a heap scan.
         g_generation.fetch_add(1, std::memory_order_acq_rel);
         g_player.store(nullptr, std::memory_order_release);
-        g_authPlayer.store(nullptr, std::memory_order_release);
+        // Do NOT clear g_authPlayer here: the ServerPlayer ctor fires during
+        // world loading, before the CI generation change that calls reset(),
+        // so clearing it here loses the only capture and give falls back to
+        // display-only (observed on 1.26.71.01, 2026-12-19). Stale captures
+        // are dropped by authoritativePlayer()'s vtable + structural check.
     }
 
     bool authoritativeAvailable() {
@@ -593,15 +597,94 @@ namespace mc::player {
         return true;
     }
 
+    namespace {
+        // Injecting after world entry means the ServerPlayer ctor already
+        // fired and nothing was captured, so give/nbt silently fell back to
+        // display-only (observed 2026-12-19 17:40). Recover by scanning the
+        // heap for the exact ServerPlayer vtable once; candidates must pass
+        // the same structural check as a captured player, plus the exact
+        // inventory vtable, and the result is cached in g_authPlayer.
+        std::mutex g_authScanMutex;
+        std::uint64_t g_authScanLastMs{};
+
+        void* scanAuthoritativePlayer() {
+            std::scoped_lock lock(g_authScanMutex);
+            if (void* p = g_authPlayer.load(std::memory_order_acquire)) {
+                return p;
+            }
+            const std::uint64_t now = GetTickCount64();
+            if (g_authScanLastMs && now - g_authScanLastMs < kScanRetryMs) {
+                return nullptr;
+            }
+            g_authScanLastMs = now;
+
+            const auto& prof = game::P();
+            void* vt = game::va(prof.serverPlayerVtable);
+            if (!vt) return nullptr;
+            mem::installGuard();
+            mem::ScanBudget budget;
+            budget.maxBytes = 0;
+            budget.maxHits = 20000;
+            const auto hits = mem::findObjectsWithVtable(
+                reinterpret_cast<std::uintptr_t>(vt), budget);
+            log::info("authplayer: 捕捉なしのためヒープスキャン (候補 {} 件)",
+                      hits.size());
+
+            StackBounds stack{thisStackRegion()};
+            void* found = nullptr;
+            std::size_t valid = 0;
+            for (const auto& h : hits) {
+                void* obj = h.object;
+                if (!obj || stack.contains(obj)) continue;
+                if (obj == instance::localPlayer()) continue;
+                if (!validPlayer(obj)) continue;
+                // Exact inventory vtable, on top of validPlayer's chain.
+                void* proxy = nullptr;
+                void* inventory = nullptr;
+                const auto* b = static_cast<const std::uint8_t*>(obj);
+                if (!mem::safeRead(b + prof.playerInventoryProxy, &proxy,
+                                   sizeof(proxy)) ||
+                    !proxy ||
+                    !mem::safeRead(static_cast<const std::uint8_t*>(proxy) +
+                                       prof.proxyInventory,
+                                   &inventory, sizeof(inventory)) ||
+                    !inventory) {
+                    continue;
+                }
+                void* invVt = nullptr;
+                if (!mem::safeRead(inventory, &invVt, sizeof(invVt)) ||
+                    invVt != game::va(prof.inventoryVtable)) {
+                    continue;
+                }
+                ++valid;
+                log::info("authplayer: スキャン候補 {:p} (検証OK)", obj);
+                if (!found) found = obj;
+            }
+            if (valid != 1) {
+                log::warn("authplayer: スキャンで一意に特定できません "
+                          "(検証OK {} 件)。ワールドに入り直してください",
+                          valid);
+                return nullptr;
+            }
+            g_authPlayer.store(found, std::memory_order_release);
+            log::info("authplayer: ServerPlayer をスキャンで特定しました {:p}",
+                      found);
+            return found;
+        }
+    } // namespace
+
     void* authoritativePlayer() {
         if (!authoritativeAvailable()) return nullptr;
         void* p = g_authPlayer.load(std::memory_order_acquire);
+        if (!p) p = scanAuthoritativePlayer();
         if (!p) return nullptr;
         const auto& prof = game::P();
         void* vt = nullptr;
         if (!mem::isReadable(p, 0x10) || !mem::safeRead(p, &vt, sizeof(vt)) ||
             vt != game::va(prof.serverPlayerVtable) || !validPlayer(p)) {
             // Freed, reused, or demoted (SimulatedPlayer): forget it.
+            log::warn("authplayer: 捕捉済み ServerPlayer {:p} が検証を通らないため破棄します (vt={:p})",
+                      p, vt);
             g_authPlayer.store(nullptr, std::memory_order_release);
             return nullptr;
         }

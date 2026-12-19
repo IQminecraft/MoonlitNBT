@@ -10,9 +10,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <format>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 namespace mc::sig {
@@ -512,6 +515,17 @@ namespace mc::sig {
             ItemMapForm::BucketsFirst, 0x81, 0x89, 0xB7, 0x80,
         };
 
+        // 1.26.71.01: the 1.26.70.03 signature table matches 18/18
+        // unchanged (findings-moonlitnbt-sigs-71.md); only the chat
+        // call-site/target verification pair moved.
+        const BuildParams k_1_26_71_01_params{
+            "1.26.71.01", &k_table_1_26_70_03,
+            11, 15,                    // same instruction forms as 1.26.70.03
+            2, 6,                      // 89 05 disp32
+            0x16862B3, 0x160EFF0,      // verified pair for 1.26.71.01
+            ItemMapForm::BucketsFirst, 0x81, 0x89, 0xB7, 0x80,
+        };
+
         const BuildParams k_1_27_0_22_params{
             "1.27.0.22", &k_table_1_27_0_22,
             12, 16,                    // 80 FB 01 / 0F 85 rel32 / 40 88 3D disp32
@@ -551,6 +565,9 @@ namespace mc::sig {
             if (p.parts[0] == 1 && p.parts[1] == 26 && p.parts[2] == 34) {
                 return k_1_26_34_00_params;
             }
+            if (p.parts[0] == 1 && p.parts[1] == 26 && p.parts[2] == 71) {
+                return k_1_26_71_01_params;
+            }
             return k_1_26_70_03_params;
         }
 
@@ -563,7 +580,31 @@ namespace mc::sig {
             return mem::inMainModule(target) ? target : nullptr;
         }
 
-        [[nodiscard]] std::uint8_t* scanOne(const Entry& e, std::size_t* hits,
+        // Sampled byte-frequency table for .text, built once per initialize().
+        // scanOne() anchors memchr() on the pattern's rarest literal byte
+        // instead of its first byte: prologues start with very common bytes
+        // (55/41/56...), so anchoring there makes memchr() return millions of
+        // candidates to reject one by one. The anchor only chooses where the
+        // search starts; every candidate still has to match the FULL pattern
+        // and the whole section is still walked, so uniqueness checking is
+        // exactly as strict as before.
+        using ByteHistogram = std::array<std::size_t, 256>;
+
+        [[nodiscard]] ByteHistogram sampleHistogram(const mem::Section& text) {
+            ByteHistogram hist{};
+            // One sample per page is plenty to tell common opcode bytes from
+            // rare ones, and it touches each page once before the scans fault
+            // the rest in.
+            for (std::size_t i = 0; i < text.size; i += 4096) {
+                ++hist[text.start[i]];
+            }
+            return hist;
+        }
+
+        [[nodiscard]] std::uint8_t* scanOne(const Entry& e,
+                                            const mem::Section& text,
+                                            const ByteHistogram& hist,
+                                            std::size_t* hits,
                                             std::string* why) {
             // Compile the SlimMem text ourselves and walk .text directly.
             // (mem::scan is deliberately not used here: it reported two hits
@@ -608,29 +649,48 @@ namespace mc::sig {
                 return nullptr;
             }
 
-            const auto text = mem::findSection(".text");
-            if (!text || !text->start || text->size < bytes.size()) {
+            if (!text.start || text.size < bytes.size()) {
                 if (why) *why = ".text セクションがありません";
                 return nullptr;
             }
 
+            // Rarest literal byte = the memchr anchor (see sampleHistogram).
+            std::size_t anchor = bytes.size();
+            std::size_t anchorScore = static_cast<std::size_t>(-1);
+            for (std::size_t i = 0; i < bytes.size(); ++i) {
+                if (!mask[i]) continue;
+                if (hist[bytes[i]] < anchorScore) {
+                    anchorScore = hist[bytes[i]];
+                    anchor = i;
+                }
+            }
+            if (anchor == bytes.size()) {
+                if (why) *why = "パターン不正";
+                return nullptr;
+            }
+
             const std::size_t plen = bytes.size();
-            const std::size_t limit = text->size - plen + 1;
+            const std::size_t limit = text.size - plen + 1;
             std::vector<std::uint8_t*> found;
-            std::size_t pos = 0;
-            while (pos < limit && found.size() < 8) {
-                const void* hit = std::memchr(text->start + pos, bytes[0], limit - pos);
+            // Anchor occurrences that can still start a full match live in
+            // [anchor, anchor + limit).
+            std::size_t pos = anchor;
+            const std::size_t anchorEnd = anchor + limit;
+            while (pos < anchorEnd && found.size() < 8) {
+                const void* hit =
+                    std::memchr(text.start + pos, bytes[anchor], anchorEnd - pos);
                 if (!hit) break;
-                const auto* cand = static_cast<const std::uint8_t*>(hit);
+                const auto* anchorHit = static_cast<const std::uint8_t*>(hit);
+                const auto* cand = anchorHit - anchor;
                 bool ok = true;
-                for (std::size_t k = 1; k < plen; ++k) {
+                for (std::size_t k = 0; k < plen; ++k) {
                     if (mask[k] && cand[k] != bytes[k]) {
                         ok = false;
                         break;
                     }
                 }
                 if (ok) found.push_back(const_cast<std::uint8_t*>(cand));
-                pos = static_cast<std::size_t>(cand - text->start) + 1;
+                pos = static_cast<std::size_t>(anchorHit - text.start) + 1;
             }
 
             if (hits) *hits = found.size();
@@ -753,28 +813,82 @@ namespace mc::sig {
         const auto& entries = *g_params->table;
         log::info("sig: シグネチャ表 {} ({} 件) を使用", g_params->id, entries.size());
 
+        // Scan in parallel: each entry walks the whole .text (269 MB on
+        // 1.26.71) to prove uniqueness, and doing 18 of those sequentially
+        // was ~5.2 s of the inject time. The scans are independent reads of
+        // already-loaded memory; results are collected per entry and logged
+        // afterwards in table order, so the log is unchanged.
+        const auto textSection = mem::findSection(".text");
+        const mem::Section text = textSection ? *textSection : mem::Section{};
+        const ByteHistogram hist = sampleHistogram(text);
+
+        struct ScanOutcome {
+            std::uint8_t* address{};
+            std::size_t   hits{};
+            std::string   why;
+        };
+        std::vector<ScanOutcome> outcomes(entries.size());
+        const auto scanStart = std::chrono::steady_clock::now();
+        {
+            std::atomic<std::size_t> next{0};
+            const auto worker = [&] {
+                for (;;) {
+                    const std::size_t i =
+                        next.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= entries.size()) return;
+                    outcomes[i].address = scanOne(entries[i], text, hist,
+                                                  &outcomes[i].hits,
+                                                  &outcomes[i].why);
+                }
+            };
+            unsigned workers = std::thread::hardware_concurrency();
+            if (workers == 0) workers = 4;
+            workers = std::min<unsigned>(workers, 8);
+            workers = std::min<unsigned>(
+                workers, static_cast<unsigned>(entries.size()));
+            std::vector<std::thread> threads;
+            threads.reserve(workers > 0 ? workers - 1 : 0);
+            for (unsigned i = 1; i < workers; ++i) {
+                try {
+                    threads.emplace_back(worker);
+                } catch (...) {
+                    break;  // fewer workers is fine; this thread drains too
+                }
+            }
+            worker();
+            for (auto& t : threads) t.join();
+            const auto scanMs =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - scanStart)
+                    .count();
+            log::info("sig: スキャン {} 件を {} スレッドで {} ms",
+                      entries.size(), threads.size() + 1, scanMs);
+        }
+
         bool allRequired = true;
-        for (const auto& e : entries) {
-            std::size_t hits = 0;
-            std::string why;
-            std::uint8_t* addr = scanOne(e, &hits, &why);
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const auto& e = entries[i];
+            const auto& outcome = outcomes[i];
+            std::uint8_t* addr = outcome.address;
 
             Resolved r;
             r.name    = std::string(e.name);
             r.address = addr;
-            r.hits    = hits;
+            r.hits    = outcome.hits;
             r.ok      = addr != nullptr;
-            r.detail  = why;
+            r.detail  = outcome.why;
 
             if (!addr) {
                 // Required log format (the client's convention):
                 log::warn("Signature dead: {}", e.name);
-                if (!why.empty()) log::warn("  {}: {}", e.name, why);
+                if (!outcome.why.empty()) {
+                    log::warn("  {}: {}", e.name, outcome.why);
+                }
                 if (e.required) allRequired = false;
             } else {
                 const auto rva = static_cast<std::uintptr_t>(addr - mod.begin());
-                log::info("sig: {} -> RVA {:#x} ({} 件{})", e.name, rva, hits,
-                          e.uniqueOnly ? "" : " / 非一意を許容");
+                log::info("sig: {} -> RVA {:#x} ({} 件{})", e.name, rva,
+                          outcome.hits, e.uniqueOnly ? "" : " / 非一意を許容");
             }
             g_results.emplace(std::string(e.name), std::move(r));
         }

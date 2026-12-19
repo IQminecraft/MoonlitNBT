@@ -28,6 +28,7 @@
 #include "gamechat.hpp"
 #include "game.hpp"
 #include "sig.hpp"
+#include "tagbuild.hpp"
 #include "window.hpp"
 
 #include <windows.h>
@@ -60,11 +61,14 @@ namespace mc::chatinput {
         using SendChatFn = bool (*)(void* self, void* message);
         SendChatFn                      g_sendChatOriginal{};
         hook::InlineHook*               g_sendChat{};
+        // Last ChatScreen instance seen by the detour, for sendLine().
+        std::atomic<void*>              g_chatScreen{};
         std::atomic<unsigned long long> g_sendSeen{0};
         std::atomic<unsigned long long> g_sendBlocked{0};
 
         // The send choke point. `message` is an MSVC std::string&.
         bool detourSendChat(void* self, void* message) {
+            if (self) g_chatScreen.store(self, std::memory_order_relaxed);
             const unsigned long long n = ++g_sendSeen;
             std::string text;
             const bool readable = mc::msvc::read(message, &text);
@@ -289,6 +293,33 @@ namespace mc::chatinput {
 
     bool active() {
         return g_sendChat && g_sendChat->installed();
+    }
+
+    bool sendLine(const std::string& line) {
+        void* self = g_chatScreen.load(std::memory_order_relaxed);
+        if (!self || !g_sendChatOriginal) return false;
+        // The captured ChatScreen may have been destroyed since the last
+        // send; only call through it while its vtable still reads as game
+        // code. (A stale-but-plausible object remains a risk; the instance
+        // is refreshed on every real chat send.)
+        void* vt = nullptr;
+        if (!mem::safeRead(self, &vt, sizeof(vt)) || !vt ||
+            !mem::inMainModule(vt)) {
+            log::warn("chatinput: sendLine: 捕捉した ChatScreen が無効です");
+            g_chatScreen.store(nullptr, std::memory_order_relaxed);
+            return false;
+        }
+        // MSVC std::string on our stack; the heap form (size > 15) must come
+        // from the game's allocator because the game may free it.
+        mc::msvc::String msg{};
+        if (!mc::msvc::write(&msg, line,
+                             [](std::size_t n) { return tagbuild::gameAllocate(n); })) {
+            log::warn("chatinput: sendLine: 文字列を構築できません");
+            return false;
+        }
+        const bool ok = g_sendChatOriginal(self, &msg);
+        log::info("chatinput: sendLine '{}' -> {}", line, ok);
+        return ok;
     }
 
     static void noteScanTime() {

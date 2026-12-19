@@ -21,23 +21,19 @@
 namespace mc::hotkeys {
 
     struct Config {
-        int save   = 0x75;   // F6 - remember the NBT of the item seen most recently
-        int load   = 0x76;   // F7 - apply the remembered NBT to the held item
-        int toggle = 0x77;   // F8 - toggle automatic remembering
-        int dump   = 0x78;   // F9 - write the remembered SNBT to the output file
         // F10 ejects (unloads) the client, so a rebuilt DLL can be injected
         // without restarting the game. A DLL cannot be re-injected: LoadLibraryW
         // on a loaded module does not re-run DllMain, so iterating on a build
         // otherwise costs a full game restart every time.
         int eject  = 0x79;   // F10
-        // F5 applies the CLIPBOARD's SNBT to the held item (the Horion `.nbt`
-        // file format). This is the path that can change the item id, because it
-        // goes through `ItemStack::fromTag`.
-        int loadSnbt = 0x74; // F5
-        // NOTE: there is no F4 item-list key. The item browser is opened with
-        // `.items [filter]` or the ClickGui's ItemList row, and closed with Esc,
-        // `.items` again or its close button. Insert is the ClickGui's own
-        // keybind (see the ClickGui module), not a hotkey here.
+        // NOTE: there are no NBT hotkeys. The old F5 (apply clipboard SNBT) /
+        // F6 (save) / F7 (load) / F8 (toggle capture) / F9 (dump SNBT)
+        // shortcuts were removed on request; those actions stay available as
+        // `.nbt save` / `.nbt load` chat commands. There is also no F4
+        // item-list key: the item browser is opened with `.items [filter]` or
+        // the ClickGui's ItemList row, and closed with Esc, `.items` again or
+        // its close button. Insert is the ClickGui's own keybind (see the
+        // ClickGui module), not a hotkey here.
     };
 
     // Records the current key states and announces the bindings.

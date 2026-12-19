@@ -6,6 +6,7 @@
 // and the one-shot click latch without linking the game/UI layer.
 //
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace mc::edu::logic {
@@ -81,6 +82,21 @@ namespace mc::edu::logic {
         State         state_{State::Idle};
         std::uint64_t untilMs_{0};
     };
+
+    // Normalizes a pack-relative path for comparison: '/' separators and
+    // lower-case. The embedded file table uses '/', a Win32 directory walk
+    // returns '\', and Windows file names compare case-insensitively -- the
+    // three are the same file to the game, so they must be the same here too.
+    [[nodiscard]] inline std::string normalizeRelativePath(std::string s) noexcept {
+        for (auto& c : s) {
+            if (c == '\\') {
+                c = '/';
+            } else if (c >= 'A' && c <= 'Z') {
+                c = static_cast<char>(c + ('a' - 'A'));
+            }
+        }
+        return s;
+    }
 
     struct Rect {
         float x{}, y{}, w{}, h{};

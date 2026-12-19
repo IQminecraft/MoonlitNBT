@@ -364,9 +364,18 @@ namespace mc::tagbuild {
             return false;
         }
         auto* c = static_cast<nbt::CompoundTag*>(back.get());
-        const std::string got = c->toSnbt();
-        const std::string want = src.toSnbt();
-        if (got != want) {
+        // Compare STRUCTURALLY, not by SNBT text: the game's CompoundTag is a
+        // key-ordered map, so reading a built tag back yields keys in
+        // alphabetical order (measured 2026-12-19: a photo tag built as
+        // photo_uuid/photo_owner/photo_name read back as
+        // photo_name/photo_owner/photo_uuid, and a full stack built as
+        // Name/Count/Damage/tag read back as Count/Damage/Name/tag). The
+        // values were intact; a string compare reported a bogus mismatch and
+        // blocked the apply. tagsEqual ignores compound key order while
+        // still checking every key, type and value (list order included).
+        if (!nbt::tagsEqual(src, *c)) {
+            const std::string got = c->toSnbt();
+            const std::string want = src.toSnbt();
             // Report the first difference rather than dumping two huge strings.
             std::size_t i = 0;
             while (i < got.size() && i < want.size() && got[i] == want[i]) ++i;

@@ -9,6 +9,7 @@
 #include "../../core/memory.hpp"
 #include "../../core/perf.hpp"
 #include "../modules/clickgui.hpp"
+#include "../modules/entitylist_module.hpp"
 #include "../modules/itemlist_module.hpp"
 #include "../modules/module.hpp"
 #include "../flags.hpp"
@@ -16,6 +17,7 @@
 #include "../gamechat.hpp"
 #include "../education.hpp"
 #include "../hotkeys.hpp"
+#include "../commands.hpp"
 #include "../inputhook.hpp"
 #include "../instance.hpp"
 #include "../player.hpp"
@@ -320,7 +322,9 @@ namespace mc::renderbridge {
             auto* gui = modules::ClickGui::instance();
             if (gui && gui->isOpen()) return true;
             auto* list = modules::ItemList::instance();
-            return list && list->isOpen();
+            if (list && list->isOpen()) return true;
+            auto* entities = modules::EntityList::instance();
+            return entities && entities->isOpen();
         }
 
         // Key priority, highest first:
@@ -350,6 +354,12 @@ namespace mc::renderbridge {
                         consumed = true;
                     }
                 }
+                if (!consumed) {
+                    if (auto* entities = modules::EntityList::instance(); entities &&
+                        entities->handleKey(vk)) {
+                        consumed = true;
+                    }
+                }
                 if (!consumed) modules::ModuleMgr::get().keyPressed(vk);
             }
         }
@@ -366,6 +376,10 @@ namespace mc::renderbridge {
             while (gameinput::popChar(cp)) {
                 if (auto* list = modules::ItemList::instance(); list && list->enabled()) {
                     (void)list->handleChar(cp);
+                }
+                if (auto* entities = modules::EntityList::instance();
+                    entities && entities->enabled()) {
+                    (void)entities->handleChar(cp);
                 }
             }
         }
@@ -433,13 +447,32 @@ namespace mc::renderbridge {
             // launcher, ...) they close themselves. Otherwise every input bridge
             // would keep running -- keyboard swallowed, cursor released, game-side
             // suppression active -- for a window nobody is looking at.
-            if (uiOpen && !mc::window::isGameForeground()) {
+            // GRACE PERIOD: closing on the FIRST unfocused frame made screenshots
+            // impossible -- Win+Shift+S (and friends) steal the foreground with
+            // their overlay, so the UI vanished before the shot. The close now
+            // needs the foreground to stay away for kFocusLossGraceMs; coming
+            // back inside the window cancels it. While unfocused the keyboard /
+            // mouse hooks already pass everything through (they check the
+            // foreground themselves), so keeping the panel up briefly is safe.
+            static std::uint64_t s_focusLostSince = 0;
+            constexpr std::uint64_t kFocusLossGraceMs = 10000;
+            const bool gameForeground = mc::window::isGameForeground();
+            if (uiOpen && gameForeground) s_focusLostSince = 0;
+            if (uiOpen && !gameForeground && s_focusLostSince == 0) {
+                s_focusLostSince = GetTickCount64();
+            }
+            if (uiOpen && !gameForeground && s_focusLostSince != 0 &&
+                GetTickCount64() - s_focusLostSince >= kFocusLossGraceMs) {
+                s_focusLostSince = 0;
                 auto* gui = modules::ClickGui::instance();
                 auto* list = modules::ItemList::instance();
+                auto* entities = modules::EntityList::instance();
                 const bool guiWasOpen = gui && gui->isOpen();
                 const bool listWasOpen = list && list->isOpen();
+                const bool entitiesWasOpen = entities && entities->isOpen();
                 if (guiWasOpen) gui->setEnabled(false);
                 if (listWasOpen) list->requestClose();
+                if (entitiesWasOpen) entities->requestClose();
                 log::info("ui: ゲームが前面でなくなったため UI を閉じます "
                           "(ClickGui={}, Items={})", guiWasOpen, listWasOpen);
                 uiOpen = anyUiOpen();
@@ -488,6 +521,7 @@ namespace mc::renderbridge {
             // onTick; the distinction only matters for timer work, which is out
             // of scope.
             mgr.tick();
+            commands::drainSpawn();
 
             if (perfOn) {
                 const std::uint64_t postDone = mc::perf::nowUs();
@@ -790,9 +824,20 @@ namespace mc::renderbridge {
         g_originalFlushText = g_flushHook->original<FlushTextFn>();
         g_flushHook->setMaySkipOriginal(false);
 
-        bool enabled = g_ctorHook->enable() && g_flushHook->enable();
-        if (g_renderHook) enabled = enabled && g_renderHook->enable();
-        if (g_eduUiSceneHook) enabled = enabled && g_eduUiSceneHook->enable();
+        // One MinHook thread freeze for all render hooks instead of one
+        // per hook (~50 ms each at inject time).
+        hook::FuncHook* toEnable[] = {g_ctorHook, g_flushHook, g_renderHook,
+                                      g_eduUiSceneHook};
+        bool enabled = hook::FuncHook::setEnabledBatch(toEnable, true);
+        if (!enabled) {
+            // Batch refused: try individually before giving up, so a single
+            // bad hook is reported the same way it was before batching.
+            enabled = g_ctorHook->enable() && g_flushHook->enable();
+            if (g_renderHook) enabled = enabled && g_renderHook->enable();
+            if (g_eduUiSceneHook) {
+                enabled = enabled && g_eduUiSceneHook->enable();
+            }
+        }
         if (!enabled) {
             removeOwnHooks();
             return false;

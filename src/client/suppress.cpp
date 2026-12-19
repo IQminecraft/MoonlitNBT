@@ -74,15 +74,9 @@ namespace mc::suppress {
                 log::warn("suppress: {} のフックを作成できません", name);
                 return nullptr;
             }
-            // Enabled once so MinHook validates the target, then disabled: the UI
-            // open transition enables it for real.
-            if (!hookPtr->enable()) {
-                log::warn("suppress: {} のフックを有効化できません ({})", name,
-                          hookPtr->lastError());
-                hookPtr->remove();
-                return nullptr;
-            }
-            hookPtr->disable();
+            // The enable/disable validation probe happens once for all five
+            // hooks in install() (batched into one MinHook thread freeze);
+            // per-hook probes cost ~100 ms each at inject time.
             const auto& mod = mem::mainModule();
             log::info("suppress: {} をフックしました ({:#x})", name,
                       reinterpret_cast<std::uintptr_t>(target) -
@@ -91,13 +85,51 @@ namespace mc::suppress {
         }
 
         void applyToAll(bool on) {
-            for (hook::FuncHook* h : {g_attack, g_slot14, g_swing, g_hotbar, g_slot}) {
+            hook::FuncHook* all[] = {g_attack, g_slot14, g_swing, g_hotbar,
+                                     g_slot};
+            if (hook::FuncHook::setEnabledBatch(all, on)) return;
+            // Batch refused: fall back to individual toggles so one bad
+            // hook cannot leave the rest in the wrong state.
+            for (hook::FuncHook* h : all) {
                 if (!h) continue;
                 if (on) {
                     h->enable();
                 } else {
                     h->disable();
                 }
+            }
+        }
+
+        // Enables every created hook once so MinHook validates the targets,
+        // then disables them again: the UI-open transition enables them for
+        // real. Batched, this is two thread freezes instead of ten.
+        void probeAll() {
+            hook::FuncHook** slots[] = {&g_attack, &g_slot14, &g_swing,
+                                        &g_hotbar, &g_slot};
+            hook::FuncHook* all[] = {g_attack, g_slot14, g_swing, g_hotbar,
+                                     g_slot};
+            if (hook::FuncHook::setEnabledBatch(all, true)) {
+                if (hook::FuncHook::setEnabledBatch(all, false)) return;
+                // Could not turn them back off in one go: do it per hook so
+                // suppression never stays armed while the UI is closed.
+                for (hook::FuncHook* h : all) {
+                    if (h) h->disable();
+                }
+                return;
+            }
+            // Batch enable refused: probe individually and drop the hooks
+            // MinHook will not enable, as the old per-hook probe did.
+            for (hook::FuncHook** slot : slots) {
+                hook::FuncHook* h = *slot;
+                if (!h) continue;
+                if (!h->enable()) {
+                    log::warn("suppress: {} のフックを有効化できません ({})",
+                              h->name(), h->lastError());
+                    h->remove();
+                    *slot = nullptr;
+                    continue;
+                }
+                h->disable();
             }
         }
 
@@ -116,6 +148,7 @@ namespace mc::suppress {
                            reinterpret_cast<void*>(&detourHotbar));
         g_slot = addHook("setSelectedSlot", "setSelectedSlot",
                          reinterpret_cast<void*>(&detourSlot));
+        probeAll();
         const int ok = (g_attack ? 1 : 0) + (g_slot14 ? 1 : 0) + (g_swing ? 1 : 0) +
                        (g_hotbar ? 1 : 0) + (g_slot ? 1 : 0);
         log::info("suppress: {}/5 本のフックを設置しました (UI表示中のみ有効)", ok);

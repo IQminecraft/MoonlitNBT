@@ -34,6 +34,13 @@ namespace mc::chatinput {
     // True when the send detour is installed.
     [[nodiscard]] bool active();
 
+    // Sends one line through the game's own ChatScreen::sendChat original,
+    // using the ChatScreen instance captured by the send detour. Returns
+    // false when no instance has been captured yet (the player has not sent
+    // any chat line since injection) or the captured instance no longer
+    // validates. Used by EntityList for `/summon ...`.
+    bool sendLine(const std::string& line);
+
     // Human-readable state for the log.
     [[nodiscard]] std::string status();
 

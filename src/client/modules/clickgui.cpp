@@ -5,6 +5,7 @@
 
 #include "../../core/log.hpp"
 #include "../draw/render_bridge.hpp"
+#include "entitylist_module.hpp"
 #include "itemlist_module.hpp"
 
 #include <windows.h>
@@ -65,6 +66,10 @@ namespace mc::modules {
         if (auto* list = ItemList::instance(); list && list->isOpen()) {
             list->requestClose();
             log::info("ClickGui: Items UI を閉じます (同時表示しない)");
+        }
+        if (auto* entities = EntityList::instance(); entities && entities->isOpen()) {
+            entities->requestClose();
+            log::info("ClickGui: Entities UI を閉じます (同時表示しない)");
         }
         log::info("ClickGui: 開きました (カーソル解放は renderbridge が行います)");
     }
@@ -248,6 +253,10 @@ namespace mc::modules {
                 module.setEnabled(true);
                 if (auto* list = ItemList::instance()) list->requestOpen({});
                 log::info("ClickGui: ItemList 行 -> Items UI を開きます");
+            } else if (&module == EntityList::instance()) {
+                module.setEnabled(true);
+                if (auto* entities = EntityList::instance()) entities->requestOpen({});
+                log::info("ClickGui: EntityList 行 -> Entities UI を開きます");
             } else {
                 module.toggle();
             }

@@ -72,6 +72,7 @@ namespace mc::chat {
         // Bumped by invalidate(): a scan started before it must not publish a
         // GuiData pointer from the old instance.
         std::atomic<std::uint64_t> g_generation{0};
+        std::atomic<std::uint64_t> g_lastScanFailMs{0};
         std::mutex         g_postMutex;
         // Lines posted before GuiData was located (the scan is incremental now).
         std::vector<std::string> g_pending;
@@ -223,7 +224,7 @@ namespace mc::chat {
         // thread, which is the thread that also services chat commands, so every
         // command issued right after injecting waited for it. `beginScan` only
         // takes the snapshot and `scanStep` advances it within a time budget.
-        constexpr std::size_t kScanChunk = 4ull * 1024 * 1024;
+        constexpr std::size_t kScanChunk = 512ull * 1024;  // was 4 MiB: one RPM copy per chunk
 
         struct Scan {
             bool                     active{};
@@ -388,7 +389,11 @@ namespace mc::chat {
             // lifetime of the process, so the address found last time is tried
             // first. It is only a HINT: validation still runs above, and a stale
             // address simply falls through to a fresh scan.
-            if (void* cached = loadCached(); cached && looksLikeGuiData(cached)) {
+            // loadCached() opens a file. ensureGuiData() runs on EVERY frame
+            // (refreshMetrics), so re-reading it while the scan is in flight
+            // was per-frame file I/O on the render thread. Read it once.
+            static void* s_cachedHint = loadCached();
+            if (void* cached = s_cachedHint; cached && looksLikeGuiData(cached)) {
                 g_guiData.store(cached);
                 log::info("chat: 前回の GuiData={:p} を再利用します", cached);
                 return true;
@@ -397,7 +402,17 @@ namespace mc::chat {
             // Start (or keep advancing) the incremental scan. It is driven by the
             // worker loop with a small time budget, so a chat command issued right
             // after injecting is not stuck behind a ~10 s walk.
-            if (!g_scan.active) beginScan();
+            // Do not restart a failed scan immediately: refreshMetrics calls
+            // this every frame, so a scan that finds nothing would otherwise
+            // re-walk the whole heap back-to-back forever (worker core pinned
+            // at scanStep budget/(budget+sleep), FPS ~20 in world).
+            if (!g_scan.active) {
+                const std::uint64_t now = GetTickCount64();
+                const std::uint64_t failed = g_lastScanFailMs.load();
+                if (failed == 0 || now - failed >= 30000) {
+                    if (!beginScan()) g_lastScanFailMs.store(now);
+                }
+            }
             return false;
         }
 
@@ -556,7 +571,7 @@ namespace mc::chat {
         return g_guiData.load();
     }
 
-    bool post(const std::string& text) {
+    bool post(const std::string& text, int timeoutMs) {
         if (text.empty()) return false;
         std::scoped_lock lock(g_postMutex);
         if (!ensureGuiData()) {
@@ -568,13 +583,16 @@ namespace mc::chat {
             return true;
         }
         PostCtx ctx{&text, false};
-        // 3 s was too short to be useful. The job can only run when one of the
-        // ItemStack hooks fires on the game thread, and a player standing still can
-        // go many seconds without the game creating an ItemStack -- so a 3-second
-        // budget failed routinely and each failure used to latch the queue shut (see
-        // runOnGameThread). 8 s covers the usual idle gaps while still bounding how
-        // long the worker thread can be held.
-        if (!item::runOnGameThread(&postOnGameThread, &ctx, 8000)) {
+        // 3 s was too short to be useful as the DEFAULT. The job can only run
+        // when one of the ItemStack hooks fires on the game thread, and a
+        // player standing still can go many seconds without the game creating
+        // an ItemStack -- so a 3-second budget failed routinely and each
+        // failure used to latch the queue shut (see runOnGameThread). 8 s
+        // covers the usual idle gaps while still bounding how long the
+        // worker thread can be held. Banner callers pass a short timeout:
+        // at the title screen no ItemStack is created at all, so the full
+        // budget is always burned and the line dropped anyway.
+        if (!item::runOnGameThread(&postOnGameThread, &ctx, timeoutMs)) {
             // Say the line was DROPPED, with the text, because "nothing appeared" is
             // otherwise indistinguishable from "the post was never attempted".
             log::warn("chat: ゲームスレッドに渡せず破棄: '{}'", text);
@@ -663,6 +681,7 @@ namespace mc::chat {
         }
         g_scan.active = false;
         g_scan.regions.clear();
+        g_lastScanFailMs.store(GetTickCount64());
         log::warn("chat: GuiData を特定できませんでした (分割走査が終了)");
         return false;
     }

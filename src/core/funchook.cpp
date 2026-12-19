@@ -113,6 +113,52 @@ namespace mc::hook {
         return true;
     }
 
+    bool FuncHook::setEnabledBatch(std::span<FuncHook* const> hooks,
+                                   bool enable) noexcept {
+        std::scoped_lock lock(g_minhookMutex);
+        std::size_t queued = 0;
+        for (FuncHook* h : hooks) {
+            if (!h || !h->installed_ || h->enabled_ == enable) continue;
+            const MH_STATUS s = enable ? MH_QueueEnableHook(h->target_)
+                                       : MH_QueueDisableHook(h->target_);
+            if (s != MH_OK) {
+                h->error_ = mhName(s);
+                log::error("hook: {} をキューできません ({})", h->name_.c_str(),
+                           h->error_);
+                // Cancel the entries already queued, so a later
+                // MH_ApplyQueued() from another batch cannot apply a
+                // half-finished toggle behind our back. Queueing a hook
+                // back to its current state makes ApplyQueued skip it.
+                for (FuncHook* q : hooks) {
+                    if (!q || !q->installed_ || q->enabled_ == enable) {
+                        continue;
+                    }
+                    if (enable) {
+                        (void)MH_QueueDisableHook(q->target_);
+                    } else {
+                        (void)MH_QueueEnableHook(q->target_);
+                    }
+                }
+                return false;
+            }
+            ++queued;
+        }
+        if (queued == 0) return true;
+        const MH_STATUS s = MH_ApplyQueued();
+        if (s != MH_OK) {
+            log::error("hook: 一括{}に失敗しました ({})",
+                       enable ? "有効化" : "無効化", mhName(s));
+            return false;
+        }
+        for (FuncHook* h : hooks) {
+            if (!h || !h->installed_ || h->enabled_ == enable) continue;
+            h->enabled_ = enable;
+            log::info("hook: {} {}", h->name_.c_str(),
+                      enable ? "有効" : "無効");
+        }
+        return true;
+    }
+
     bool FuncHook::disable() noexcept {
         if (!installed_ || !enabled_) return true;
         std::scoped_lock lock(g_minhookMutex);

@@ -26,7 +26,57 @@
 #include <string_view>
 #include <array>
 
+#include "../core/heap.hpp"
+#include "../core/memory.hpp"
+
 namespace mc::game {
+
+    // How an alias definition node stores its target (see EntityOffsets).
+    enum class AliasTargetKind {
+        OptionalString, // node+aliasTarget is an optional<std::string> (71)
+        Identifier,     // node+aliasTarget is an ActorDefinitionIdentifier (Preview)
+        PlainString,    // node+aliasTarget is a plain std::string (Education)
+    };
+
+    // EntityList / direct-spawn layout. The defaults are the measured
+    // 1.26.71.01 values; a profile overrides only the fields measured to
+    // differ on its build (Preview / Education follow-up analysis,
+    // 2026-12-19). Builds with entitySpawn == 0 never touch these.
+    struct EntityOffsets {
+        // Level -> entity definition factory. levelFactory == 0 means the
+        // direct member offset is unpinned (Education) and the factory is
+        // fetched through the Level vtable getter at
+        // levelFactoryGetterSlot instead -- the same getter the spawn core
+        // itself calls (71: +0x910, Education: +0x8f8).
+        std::ptrdiff_t levelFactory{0x5b8};
+        std::ptrdiff_t levelFactoryGetterSlot{0x910};
+        // Factory-embedded definition map (MSVC unordered_map): sentinel
+        // node pointer and element count. The count is a walk cap /
+        // cross-check only; a bogus count never rejects a walk whose keys
+        // validate (the Education +0x58 count is layout inference).
+        std::ptrdiff_t factoryMapHead{0x40};
+        std::ptrdiff_t factoryMapSize{0x48};
+        // Definition node fields.
+        std::ptrdiff_t nodeKey{0x10};        // identifier std::string
+        std::ptrdiff_t nodeIdentifier{0x30}; // ActorDefinitionIdentifier
+        std::ptrdiff_t nodeSpawnFn{0x1a8};   // factory function (null = cannot spawn)
+        std::ptrdiff_t nodeNumericId{0x1b8}; // legacy numeric id (inferred)
+        std::ptrdiff_t nodeAliasFlag{0x1c0}; // byte == 1: alias definition
+        std::ptrdiff_t aliasTarget{0x170};
+        AliasTargetKind aliasTargetKind{AliasTargetKind::OptionalString};
+        // Actor fields used to derive the spawn arguments.
+        std::ptrdiff_t actorLevel{0x200};     // Level*
+        std::ptrdiff_t actorDimension{0x1f0}; // shared_ptr holder for Dimension
+        std::ptrdiff_t dimensionLockSlot{0x68};    // holder vtable: lock -> Dimension*
+        std::ptrdiff_t dimensionGetLevelSlot{0x160}; // Dimension vtable: getLevel
+        std::ptrdiff_t actorPosition{0x248};  // Vec3*
+        // First 14 bytes of entitySpawn. 70/71/Education pin the /summon
+        // entry wrapper; Preview has no wrapper, so its profile pins the
+        // spawn core directly and carries the core prologue instead.
+        std::array<std::uint8_t, 14> spawnPrologue{
+            0x56, 0x57, 0x48, 0x83, 0xEC, 0x48, 0x48,
+            0x8B, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00};
+    };
 
     struct Profile {
         std::string_view id;              // e.g. "1.26.70.03"
@@ -244,7 +294,71 @@ namespace mc::game {
         std::uintptr_t serverPlayerVtable;
         std::uintptr_t serverPlayerCtor;
         std::uintptr_t inventoryVtable;
+
+        // ------------------------------------------------- photo item
+        //
+        // photoCheck(manager, const std::string* photoName) -> int
+        // (1/2 = present locally, 0 = absent + PhotoTransfer request sent).
+        // photoHas(storage, typeInfo, name) -> bool is the local-only
+        // existence/manifest check inside it. Pinned on 1.26.70.03
+        // (RVA 0x315acf0 / 0x20cb5f0) and 1.26.71.01 (RVA 0x31801b0 /
+        // 0x20f0610, signature-matched); 0 elsewhere, where the
+        // NoPhotoTransfer module stays inert.
+        std::uintptr_t photoCheck;
+        std::uintptr_t photoHas;
+
+        // ------------------------------------------------- entity spawn
+        //
+        // The /summon spawn entry point (static analysis 2026-12-19,
+        // findings-entity-types.md):
+        //   Actor* entitySpawn(Dimension* dim, const Vec3* pos,
+        //                      const ActorDefinitionIdentifier* id,
+        //                      ActorUniqueID* outUniqueId, Actor* spawner)
+        // It forwards to the spawn core and then runs the same post-spawn
+        // notification the /summon command relies on. Pinned on 1.26.71.01
+        // (RVA 0x2702810, core 0x2702900) and signature-matched on
+        // 1.26.70.03 (RVA 0x26dd7f0, core 0x26dd8e0, identical prologue
+        // and body shape). Preview 1.27.0.22 has no entry wrapper (the
+        // post-spawn notification is inlined into its callers), so the
+        // core itself is pinned there (RVA 0x3249220); Education
+        // 1.26.34.0 pins its entry wrapper (RVA 0x16b3210, core
+        // 0x16b3300). 0 elsewhere, where EntityList enumeration and
+        // spawning are both disabled instead of guessing an address.
+        std::uintptr_t entitySpawn;
+
+        // EntityList / spawn offsets (71 defaults; see EntityOffsets).
+        EntityOffsets entity;
     };
+
+    // Level -> entity definition factory, or nullptr. Direct member read
+    // where pinned; otherwise the Level vtable getter the spawn core
+    // calls (Education). The getter target must live in the main module.
+    [[nodiscard]] inline void* entityFactory(void* level,
+                                             const Profile& profile) {
+        if (!level) return nullptr;
+        const EntityOffsets& e = profile.entity;
+        if (e.levelFactory > 0) {
+            void* factory = nullptr;
+            const auto* p = static_cast<const std::uint8_t*>(level) +
+                            e.levelFactory;
+            if (!mem::safeRead(p, &factory, sizeof(factory))) return nullptr;
+            return factory;
+        }
+        void* vtable = nullptr;
+        if (!mem::safeRead(level, &vtable, sizeof(vtable)) || !vtable ||
+            !mem::inMainModule(vtable)) {
+            return nullptr;
+        }
+        void* fn = nullptr;
+        const auto* slot = static_cast<const std::uint8_t*>(vtable) +
+                           e.levelFactoryGetterSlot;
+        if (!mem::safeRead(slot, &fn, sizeof(fn)) || !fn ||
+            !mem::inMainModule(fn)) {
+            return nullptr;
+        }
+        using GetterFn = void*(__fastcall*)(void*);
+        return reinterpret_cast<GetterFn>(fn)(level);
+    }
 
     // Converts a file VA to a runtime pointer (defined in game.cpp).
     [[nodiscard]] void* va(std::uintptr_t fileVa) noexcept;

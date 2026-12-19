@@ -213,11 +213,18 @@ namespace mc::draw::backend {
         // branches on the type.
         //
         //   RVA 0xe63c0e0 (1.26.70.3)
-        //   drawItemWrapper(ctx, clientInstance, ItemStack*, x, y, scaleY, unknown)
+        //   drawItemWrapper(ctx, clientInstance, elem*, x, y, scaleY, unknown)
         //
-        // `ItemStack` is 0x80 bytes and MUST come from the game's ItemStack
-        // constructor (RVA 0x324a480) and be handed back to its destructor
-        // (vtable slot 4) -- the destructor releases the tag pointer, and the
+        // The third argument is NOT a bare ItemStack: the game's caller
+        // walks a vector of 0xc0-byte elements whose first 0x80 bytes are
+        // the ItemStack, and the wrapper reads a flag at elem+0xbc after
+        // the first draw (cmp byte [rdi+0xbc],1; Education crash
+        // 2026-12-19 at wrapper+0x135, same instruction on 1.26.70.3).
+        // Allocating only the 0x80 ItemStack left +0xbc out of bounds --
+        // usually heap slack, an access violation at a page end. The
+        // ItemStack part MUST come from the game's ItemStack constructor
+        // (RVA 0x324a480) and be handed back to its destructor (vtable
+        // slot 4) -- the destructor releases the tag pointer, and the
         // constructor bumps the item's WeakPtr reference count.
         using DrawItemFn = void (*)(void* ctx, void* clientInstance, void* stack,
                                     float x, float y, float scaleY, int unknown);
@@ -232,7 +239,8 @@ namespace mc::draw::backend {
         // WeakPtr, containers) still runs. Passing null crashed.
         using ItemStackDtorFn = void (*)(void* self, void* context);
 
-        constexpr std::size_t kItemStackSize = 0x80;
+        constexpr std::size_t kItemStackSize   = 0x80; // ItemStack proper
+        constexpr std::size_t kDrawItemArgSize = 0xC0; // wrapper 3rd-arg element
 
         DrawItemFn      g_drawItem{};
         ItemStackCtorFn g_itemStackCtor{};
@@ -318,9 +326,14 @@ namespace mc::draw::backend {
             CachedItem entry;
             entry.valid = looksLikeItem(item);
             if (entry.valid) {
+                // Allocate the full 0xc0 draw element, zeroed: the tail
+                // past the 0x80 ItemStack (incl. the +0xbc second-draw
+                // flag, kept 0 = single draw, as the old heap-slack
+                // behaviour effectively produced) must be readable.
                 auto* mem = static_cast<std::uint8_t*>(
-                    ::operator new(kItemStackSize, std::align_val_t{16}));
-                std::memset(mem, 0, kItemStackSize);
+                    ::operator new(kDrawItemArgSize, std::align_val_t{16}));
+                std::memset(mem, 0, kDrawItemArgSize);
+                mem[0xBC] = 0;
                 g_itemStackCtor(mem, item, 1, static_cast<int>(aux), nullptr);
                 entry.stack = mem;
             }
@@ -338,7 +351,11 @@ namespace mc::draw::backend {
         // re-validated on every use: an ItemStack starts with the game's vtable
         // and its item field must still reach an Item.
         [[nodiscard]] bool usableSourceStack(void* stack) {
-            if (!stack || !mem::isReadable(stack, kItemStackSize)) return false;
+            // The wrapper reads up to elem+0xbc, so the whole 0xc0 draw
+            // element must be readable, not just the ItemStack part.
+            if (!stack || !mem::isReadable(stack, kDrawItemArgSize)) {
+                return false;
+            }
             void* vt = nullptr;
             if (!mem::safeRead(stack, &vt, sizeof(vt)) || !vt || !mem::inMainModule(vt)) {
                 return false;
@@ -351,12 +368,12 @@ namespace mc::draw::backend {
             }
             void* item = nullptr;
             if (!mem::safeRead(holder, &item, sizeof(item)) || !item) return false;
-            // The wrapper dereferences [Item*+0xbc] and the icon path also reads
-            // Item+0x188 / +0x240. A pointer at the very end of a mapped run has
-            // a readable vtable but its tail crosses into an unmapped page: that
-            // passed the vtable-only check and crashed drawItemWrapper+0x135 on
-            // Education 1.26.34.0 (crash dump 2026-12-13 16:39:13). Require the
-            // whole Item-sized window to be readable.
+            // The icon path reads Item+0x188 / +0x240. A pointer at the very
+            // end of a mapped run has a readable vtable but its tail crosses
+            // into an unmapped page, so require the whole Item-sized window
+            // to be readable. (The drawItemWrapper+0x135 crash on Education
+            // was elem+0xbc on the third argument, not Item+0xbc -- that is
+            // the kDrawItemArgSize allocation above, not this check.)
             if (!mem::isReadable(item, 0x2c0)) return false;
             void* itemVt = nullptr;
             return mem::safeRead(item, &itemVt, sizeof(itemVt)) && itemVt &&
@@ -506,7 +523,18 @@ namespace mc::draw::backend {
         }
 
         void refreshMetrics() {
+            // Called every frame. guiDataAddress()->ensureGuiData() validates
+            // with VirtualQuery and (while scanning) used to re-open the cache
+            // file; the metrics themselves change only on resize. Re-read at
+            // most every 250 ms and read the floats directly from the already
+            // validated GuiData instead of 5 safeRead (VQ+RPM) calls.
+            static std::uint64_t s_lastMs = 0;
+            static void* s_gui = nullptr;
+            const std::uint64_t nowMs = GetTickCount64();
+            if (s_gui && nowMs - s_lastMs < 250) return;
+            s_lastMs = nowMs;
             void* gui = chat::guiDataAddress();
+            s_gui = gui;
             const auto& active = game::uiProfile();
             if (!gui || !readable(gui, 0x200)) {
                 // Fallback only. Education now resolves GuiData through the
@@ -534,11 +562,12 @@ namespace mc::draw::backend {
             const auto& p = active;
             float sw = 0.0f, sh = 0.0f, sx = 0.0f, sy = 0.0f, scale = 1.0f;
             const auto* b = static_cast<const std::uint8_t*>(gui);
-            mem::safeRead(b + p.guiScreenSize, &sw, sizeof(sw));
-            mem::safeRead(b + p.guiScreenSize + 4, &sh, sizeof(sh));
-            mem::safeRead(b + p.guiScaledSize, &sx, sizeof(sx));
-            mem::safeRead(b + p.guiScaledSize + 4, &sy, sizeof(sy));
-            mem::safeRead(b + p.guiScale, &scale, sizeof(scale));
+            // gui was just validated by guiDataAddress(); direct reads.
+            std::memcpy(&sw, b + p.guiScreenSize, sizeof(sw));
+            std::memcpy(&sh, b + p.guiScreenSize + 4, sizeof(sh));
+            std::memcpy(&sx, b + p.guiScaledSize, sizeof(sx));
+            std::memcpy(&sy, b + p.guiScaledSize + 4, sizeof(sy));
+            std::memcpy(&scale, b + p.guiScale, sizeof(scale));
             if (sx <= 1.0f || sy <= 1.0f) {
                 if (scale > 0.01f && sw > 1.0f) {
                     sx = sw / scale;
@@ -575,14 +604,16 @@ namespace mc::draw::backend {
         //  the game down. The real per-frame font is a heap object (the game's own
         //  queued items use one, e.g. 0x257610eaf10).
         [[nodiscard]] bool plausibleFont(void* font) {
-            if (!font || !readable(font, 0x30)) return false;
-            // The renderer WRITES the cached size at +0x25c, so exactly that field
-            // must be writable. This is the whole requirement the live data
-            // supports: the real per-frame font's first qword does NOT point at an
-            // executable module address (measured: 0x3605a551410 rejected by the
-            // old vtable test), so requiring a vtable rejected the only font the
-            // game actually uses and left every text append failing.
-            return mem::isWritable(static_cast<std::uint8_t*>(font) + 0x25c, 4);
+            // Called per text command per frame; cache per font pointer
+            // (each check is VirtualQuery-backed).
+            static void* s_font = nullptr;
+            static bool s_ok = false;
+            if (font && font == s_font) return s_ok;
+            const bool ok = font && readable(font, 0x30) &&
+                            mem::isWritable(static_cast<std::uint8_t*>(font) + 0x25c, 4);
+            s_font = font;
+            s_ok = ok;
+            return ok;
         }
         // Captures a usable Font* from the places the context keeps one.
         // ctx+0x100 is the element drawDebugText uses when its index is out of

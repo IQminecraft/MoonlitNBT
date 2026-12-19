@@ -52,8 +52,11 @@ namespace mc::chat {
     //
     // Runs on the game thread, because `_addMessage` touches game objects that
     // the renderer also reads. Returns false (and appends nothing) when the chat
-    // cannot be used, so callers can fall back to the overlay.
-    bool post(const std::string& text);
+    // cannot be used, so callers can fall back to the overlay. The caller
+    // blocks up to `timeoutMs` waiting for the game thread to pick the job
+    // up (and holds the post mutex meanwhile), so banner-style callers on a
+    // latency-sensitive path pass a short timeout instead of the default.
+    bool post(const std::string& text, int timeoutMs = 8000);
 
     // Human-readable state for the log.
     [[nodiscard]] std::string status();

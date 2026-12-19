@@ -12,6 +12,7 @@
 #include "../flags.hpp"
 #include "../itemreg.hpp"
 #include "clickgui.hpp"
+#include "entitylist_module.hpp"
 
 #include <windows.h>
 
@@ -83,9 +84,12 @@ namespace mc::modules {
             if (vs.w <= 1.0f || vs.h <= 1.0f) return L;
             L.usable = true;
 
-            // Up to 70% of the virtual width, snapped down to a whole number of
-            // cells so no column is ever half drawn.
-            const float maxW = std::min(vs.w * 0.70f, 720.0f);
+            // Up to 35% of the virtual width (half the old 70%), snapped down
+            // to a whole number of cells so no column is ever half drawn. The
+            // narrower grid halves the per-frame icon draws (27x14 -> ~14x14
+            // cells), which was the Items UI's main frame cost; cell size and
+            // row count are unchanged, so scrolling just covers more rows.
+            const float maxW = std::min(vs.w * 0.35f, 360.0f);
             int cols = static_cast<int>((maxW - 2.0f * kPad - kSbW) / kCell);
             cols = std::max(1, cols);
             float w = static_cast<float>(cols) * kCell + 2.0f * kPad + kSbW;
@@ -233,6 +237,9 @@ namespace mc::modules {
         // The ClickGui and this window are mutually exclusive.
         if (auto* gui = ClickGui::instance(); gui && gui->isOpen()) {
             gui->setEnabled(false);
+        }
+        if (auto* entities = EntityList::instance(); entities && entities->isOpen()) {
+            entities->requestClose();
         }
         open_ = true;
         if (!loaded_) reloadTimer_ = 0.0f;

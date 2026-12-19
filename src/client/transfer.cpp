@@ -19,6 +19,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <utility>
 
 namespace mc::transfer {
     namespace {
@@ -668,6 +669,91 @@ namespace mc::transfer {
         auto* tree = static_cast<nbt::CompoundTag*>(parsed.tag.get());
         log::info("loadFromSnbt: SNBT 解析 OK ({} エントリ)", tree->size());
 
+        const std::string beforeName = item::nameOf(itemStack);
+        const std::string wantName = [&] {
+            const auto* n = tree->get("Name");
+            return n && n->type() == nbt::Type::String
+                       ? static_cast<const nbt::StringTag*>(n)->value
+                       : std::string{};
+        }();
+        const bool partial = wantName.empty();
+
+        // A compound without `Name` is a PARTIAL tag, not a whole-stack
+        // replacement: `{photo_uuid:...,photo_owner:...}` must merge into the
+        // held item's user data while keeping its id/count/damage. Feeding
+        // such a compound straight to `ItemStack::fromTag` (the old path)
+        // does not express that, and the fallback then cleared the user data
+        // because there was no nested `tag` compound. Build the effective
+        // whole-stack compound explicitly instead: current id/scalars plus
+        // the existing user data, overridden by the supplied fields. Both a
+        // nested `{tag:{...}}` and flattened user-data keys are accepted.
+        std::unique_ptr<nbt::CompoundTag> effective;
+        if (partial) {
+            if (beforeName.empty()) {
+                if (note) *note = "Name が無い部分タグは、アイテムを持った状態で適用してください";
+                return false;
+            }
+            if (const nbt::Tag* t = tree->get("tag"); t && !t->isCompound()) {
+                if (note) *note = "tag が Compound ではありません";
+                return false;
+            }
+
+            auto merged = std::make_unique<nbt::CompoundTag>();
+            if (void* existing = item::tagOf(itemStack);
+                existing && gamenbt::tagTypeId(existing) == 10) {
+                gamenbt::ReadLimits limits;
+                limits.maxDepth    = 32;
+                limits.maxElements = 20000;
+                limits.maxString   = 65536;
+                auto read = gamenbt::readCompound(existing, limits);
+                if (!read) {
+                    // Refuse rather than silently dropping user data we
+                    // could not read back for the merge.
+                    if (note) *note = "既存の NBT を読み取れないため部分適用を中止しました";
+                    return false;
+                }
+                merged.reset(static_cast<nbt::CompoundTag*>(read.release()));
+            }
+            if (const auto* supplied = tree->getCompound("tag")) {
+                for (const auto& [key, value] : supplied->entries()) {
+                    merged->put(key, value->clone());
+                }
+            }
+            for (const auto& [key, value] : tree->entries()) {
+                if (key == "Name" || key == "Count" || key == "Damage" ||
+                    key == "WasPickedUp" || key == "tag" || key == "Block" ||
+                    key == "CanPlaceOn" || key == "CanDestroy") {
+                    continue;
+                }
+                merged->put(key, value->clone());
+            }
+
+            effective = std::make_unique<nbt::CompoundTag>();
+            auto copyOr = [&](const char* key, nbt::TagPtr fallback) {
+                if (const nbt::Tag* t = tree->get(key)) {
+                    effective->put(key, t->clone());
+                } else if (fallback) {
+                    effective->put(key, std::move(fallback));
+                }
+            };
+            copyOr("Count", std::make_unique<nbt::ByteTag>(
+                                static_cast<std::int8_t>(item::countOf(itemStack))));
+            copyOr("Damage", std::make_unique<nbt::ShortTag>(
+                                 static_cast<std::int16_t>(item::auxOf(itemStack))));
+            effective->put("Name", std::make_unique<nbt::StringTag>(beforeName));
+            copyOr("WasPickedUp",
+                   std::make_unique<nbt::ByteTag>(
+                       static_cast<std::int8_t>(item::wasPickedUpOf(itemStack))));
+            copyOr("Block", nullptr);
+            copyOr("CanPlaceOn", nullptr);
+            copyOr("CanDestroy", nullptr);
+            if (!merged->empty()) effective->put("tag", std::move(merged));
+            tree = effective.get();
+            log::info("loadFromSnbt: 部分タグとして {} にマージ ({} エントリ)",
+                      beforeName, tree->size());
+        }
+        const std::string expectedName = partial ? beforeName : wantName;
+
         // 2. Our tree -> a REAL game CompoundTag, verified by reading it back.
         void* built = nullptr;
         std::string verifyNote;
@@ -677,13 +763,6 @@ namespace mc::transfer {
             return false;
         }
         log::info("loadFromSnbt: {} (tag={:p})", verifyNote, built);
-
-        const std::string wantName = [&] {
-            const auto* n = tree->get("Name");
-            return n && n->type() == nbt::Type::String
-                       ? static_cast<const nbt::StringTag*>(n)->value
-                       : std::string{};
-        }();
 
         // `fromTag` runs on a GAME thread (see item_finder::runOnGameThread).
         struct FromTagJob {
@@ -698,9 +777,8 @@ namespace mc::transfer {
             j->ran = true;
         };
 
-        const std::string beforeName = item::nameOf(itemStack);
         log::info("loadFromSnbt: ゲームスレッドで fromTag ({:p}, {} -> {})", itemStack,
-                  beforeName, wantName);
+                  beforeName, expectedName);
         FromTagJob job{itemStack, built, false};
         const bool scheduled = item::runOnGameThread(fromTagJob, &job, 5000);
         const std::string afterName = item::nameOf(itemStack);
@@ -708,9 +786,22 @@ namespace mc::transfer {
                   scheduled && job.ran ? "実行" : "未実行", afterName,
                   item::countOf(itemStack), item::auxOf(itemStack), item::tagOf(itemStack));
 
-        if (scheduled && job.ran && (wantName.empty() || afterName == wantName)) {
+        // The game resolves legacy aliases to the canonical id (measured:
+        // `minecraft:photo` -> `minecraft:photo_item`), so a strict string
+        // match against the requested Name misreports a successful change
+        // as "id は変更できませんでした". A non-empty id that differs from
+        // the one before the call is the game having resolved the requested
+        // Name; only an unchanged id means the change did not happen.
+        const bool idResolved =
+            !afterName.empty() &&
+            (afterName == expectedName || (!partial && afterName != beforeName));
+        if (scheduled && job.ran && idResolved) {
             if (note) {
-                *note = std::format("{} x{} を丸ごと適用", afterName, item::countOf(itemStack));
+                *note = partial
+                            ? std::format("{} x{} に部分タグを適用", afterName,
+                                          item::countOf(itemStack))
+                            : std::format("{} x{} を丸ごと適用", afterName,
+                                          item::countOf(itemStack));
             }
             return true;
         }
@@ -767,7 +858,14 @@ namespace mc::transfer {
         log::info("loadFromSnbt: 部分適用 name={} count={} aux={} tag={:p}", fallbackName,
                   item::countOf(itemStack), item::auxOf(itemStack), item::tagOf(itemStack));
 
-        if (!wantName.empty() && fallbackName != wantName) {
+        if (fallbackName.empty()) {
+            if (note) *note = "適用先のアイテムが空になりました";
+            return false;
+        }
+        // The id guard fires only when an id was actually specified AND the
+        // stack still carries the id it had before. A canonicalised alias
+        // (fallbackName != wantName but changed) is a successful change.
+        if (!partial && fallbackName != wantName && fallbackName == beforeName) {
             if (note) {
                 *note = std::format("NBT のみ適用 ({} のまま。id は変更できませんでした)",
                                     fallbackName);

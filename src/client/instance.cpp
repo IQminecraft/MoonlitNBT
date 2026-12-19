@@ -9,6 +9,7 @@
 #include "game.hpp"
 
 #include <cstdint>
+#include <cstring>
 
 namespace mc::instance {
     namespace {
@@ -122,6 +123,20 @@ namespace mc::instance {
         }
 
         const auto& p = game::P();
+        // Fast path: same CI already published at full trust. observe() runs
+        // on every UI-context construction (per frame); re-validating meant
+        // several safeRead (VirtualQuery+RPM) calls per frame. Direct vtable
+        // compare only -- the object was proven when first published, and a
+        // different vtable at the same address falls through to full checks.
+        if (current.ci == ci && current.trust == Trust::full && p.ciVtable) {
+            void* vtDirect = nullptr;
+            std::memcpy(&vtDirect, ci, sizeof(vtDirect));
+            if (vtDirect == game::va(p.ciVtable)) {
+                (void)g_state.publish(ci, Trust::full,
+                                      worldContext || current.inWorld);
+                return true;
+            }
+        }
         void* vt = vtableOf(ci);
 
         // A rejected pointer is retried on every context construction. Log it
@@ -233,15 +248,23 @@ namespace mc::instance {
         if (s.trust != Trust::full || !s.inWorld || !s.ci) return nullptr;
         const auto& p = game::P();
         if (p.ciSlotLocalPlayer <= 0) return nullptr;
-        void* fn = slotTarget(s.ci, p.ciSlotLocalPlayer);
+        // Cache the slot target per CI (called every frame).
+        static void* s_ci = nullptr;
+        static void* s_fn = nullptr;
+        void* fn = nullptr;
+        if (s_ci == s.ci && s_fn) {
+            fn = s_fn;
+        } else {
+            fn = slotTarget(s.ci, p.ciSlotLocalPlayer);
+            s_ci = s.ci;
+            s_fn = fn;
+        }
         if (!fn) return nullptr;
 
         void* player = reinterpret_cast<void* (*)(void*)>(fn)(s.ci);
-        if (!player || mem::inMainModule(player) || !mem::isReadable(player, 8)) {
-            return nullptr;
-        }
+        if (!player || mem::inMainModule(player)) return nullptr;
         void* vt = nullptr;
-        if (!mem::safeRead(player, &vt, sizeof(vt))) return nullptr;
+        std::memcpy(&vt, player, sizeof(vt));  // live object from CI slot
         if (!vt || !mem::inMainModule(vt)) return nullptr;
         if (!knownPlayerVtable(vt)) {
             // The player vtable list is a whitelist, not a wildcard: a wrong
