@@ -59,6 +59,12 @@ namespace mc::hook {
         g_initialized = false;
     }
 
+    void disableAll() noexcept {
+        std::scoped_lock lock(g_minhookMutex);
+        if (!g_initialized) return;
+        (void)MH_DisableHook(MH_ALL_HOOKS);
+    }
+
     bool available() noexcept {
         std::scoped_lock lock(g_minhookMutex);
         return g_initialized;

@@ -2011,7 +2011,11 @@ namespace mc::modules {
             0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00, 0x0F,
             0x29, 0x75, 0x30, 0x48, 0xC7, 0x45, 0x28, 0xFE};
         void* layout = layoutVa ? game::va(layoutVa) : nullptr;
-        std::uint8_t layoutHead[sizeof(kLayoutPrologue)]{};
+        // Buffer must hold the LONGER pin: the Preview prologue is
+        // 32 bytes vs retail's 29, and sizing for retail made the
+        // Preview memcmp read past the buffer and always fail
+        // (2026-12-20: Preview CodeBuilder never opened).
+        std::uint8_t layoutHead[sizeof(kLayoutProloguePreview)]{};
         if (!layout || !mem::inMainModule(layout) ||
             !mem::isExecutable(layout) ||
             !mem::safeRead(layout, layoutHead, sizeof(layoutHead)) ||

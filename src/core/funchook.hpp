@@ -44,6 +44,12 @@ namespace mc::hook {
 
     [[nodiscard]] bool available() noexcept;
 
+    // Disables every MinHook hook WITHOUT removing it (trampolines
+    // stay mapped). Eject uses this first so no new detour can
+    // fire, waits for in-flight detours to drain, and only then
+    // removes hooks / frees the module.
+    void disableAll() noexcept;
+
     // -------------------------------------------------------------- FuncHook
     class FuncHook {
     public:

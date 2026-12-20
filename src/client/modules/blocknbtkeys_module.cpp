@@ -703,38 +703,33 @@ namespace mc::modules {
                         BlockNbtKeys::Source::Guess);
                 return info;
             }
-            void* dimHolder = readPtrAt(player, e.actorDimension);
-            void* getDimension = virtualFn(dimHolder, e.dimensionLockSlot);
-            if (!dimHolder || !getDimension) {
-                log::warn("BlockNbtKeys: Dimension取得経路を検証できません "
-                          "(holder={:p})",
-                          dimHolder);
-                addNote(info.current, "Dimensionを取得できません（ログ参照）",
+            // actorDimension is an inline shared_ptr<Dimension>:
+            // +0x00 is the Dimension* itself, +0x08 the control
+            // block (71 startDestroyBlock 0x3a9ae05 / Preview
+            // wrapper 0x1de9a10 both read it that way, then call
+            // Dimension vtable+0x68 for the BlockSource). The old
+            // code treated the Dimension* as a holder and called
+            // slot 0x68 as a "lock" returning Dimension, so the
+            // BlockSource was mistaken for the Dimension and the
+            // next virtual call (slot 0x160 on the BlockSource
+            // vtable) crashed the game (Preview 2026-12-20).
+            (void)level;
+            void* dimension = readPtrAt(player, e.actorDimension);
+            void* dimVt = dimension ? readPtrAt(dimension, 0) : nullptr;
+            if (!dimension || !dimVt || !mem::inMainModule(dimVt)) {
+                log::warn("BlockNbtKeys: bad Dimension "
+                          "(dimension={:p} vt={:p})",
+                          dimension, dimVt);
+                addNote(info.current, "Dimension unavailable (see log)",
                         BlockNbtKeys::Source::Guess);
                 return info;
             }
             using GetFn = void*(__fastcall*)(void*);
-            void* dimension =
-                reinterpret_cast<GetFn>(getDimension)(dimHolder);
-            void* getLevel = virtualFn(dimension, e.dimensionGetLevelSlot);
-            if (!dimension || !getLevel) {
-                log::warn("BlockNbtKeys: Dimension={:p} を検証できません",
-                          dimension);
-                addNote(info.current, "Dimensionを検証できません（ログ参照）",
-                        BlockNbtKeys::Source::Guess);
-                return info;
-            }
-            void* dimLevel = reinterpret_cast<GetFn>(getLevel)(dimension);
-            if (dimLevel != level) {
-                log::warn("BlockNbtKeys: DimensionのLevel {:p} が "
-                          "LocalPlayerのLevel {:p} と不一致",
-                          dimLevel, level);
-                addNote(info.current, "Dimensionが一致しません（ログ参照）",
-                        BlockNbtKeys::Source::Guess);
-                return info;
-            }
             void* getBlockSource =
                 virtualFn(dimension, e.dimensionBlockSourceSlot);
+            log::info("BlockNbtKeys: dimension={:p} "
+                      "getBlockSource={:p}",
+                      dimension, getBlockSource);
             if (!getBlockSource) {
                 log::warn("BlockNbtKeys: BlockSourceスロットを検証できません");
                 addNote(info.current,
@@ -754,6 +749,9 @@ namespace mc::modules {
                         BlockNbtKeys::Source::Guess);
                 return info;
             }
+            log::info("BlockNbtKeys: blockSource={:p} "
+                      "getBlock={:p} getBE={:p}",
+                      blockSource, getBlockFn, getBeFn);
             std::int32_t blockPos[3] = {pos[0], pos[1], pos[2]};
             using GetAtFn = void*(__fastcall*)(void*, const std::int32_t*);
             void* block =

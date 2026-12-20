@@ -87,6 +87,7 @@ namespace mc::client {
             renderbridge::shutdown();
             modules::shutdown();
         });
+        detail::setDisableHooks([] { hook::disableAll(); });
         detail::setThreadCount(1);
 
         // ---- resolve memory layout

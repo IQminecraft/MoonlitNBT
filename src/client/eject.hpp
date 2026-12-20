@@ -71,6 +71,12 @@ namespace mc::client {
         // It is a callback here so that eject.cpp stays free of the UI layer (it is
         // linked into the command-layer tests).
         void setPreUnload(void (*fn)());
+        void setDisableHooks(void (*fn)());
+
+        // DLL_PROCESS_DETACH from an external FreeLibrary (not
+        // process exit): runs the eject teardown synchronously so
+        // static destructors cannot tear down under live threads.
+        void onProcessDetach();
     } // namespace detail
 
 } // namespace mc::client

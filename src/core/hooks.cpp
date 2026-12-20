@@ -446,15 +446,14 @@ namespace mc::hook {
             log::error("InlineHook[{}] の復元に失敗しました", name_);
         }
 
-        if (trampoline_) {
-            freeCode(trampoline_, trampolineSize_);
-            trampoline_ = nullptr;
-        }
-        if (relay_) {
-            freeCode(relay_, kJmpStubSize + 16);
-            relay_ = nullptr;
-        }
-        usesRelay_ = false;
+        // Deliberately LEAK the trampoline and relay pages: a game
+        // thread may already be inside the detour and about to call
+        // the original through the trampoline, or parked in the
+        // relay. Freeing them here (eject path) unmaps code under
+        // that thread and crashes the game; a few leaked pages per
+        // eject are harmless.
+        trampoline_ = nullptr;
+        relay_ = nullptr;
         installed_ = false;
         log::info("InlineHook[{}] 解除", name_.empty() ? "?" : name_);
         return true;

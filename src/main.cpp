@@ -73,7 +73,7 @@ extern "C" __declspec(dllexport) void __stdcall MoonlitEject() {
     mc::client::requestEject(/*wait=*/false);
 }
 
-BOOL APIENTRY DllMain(HMODULE instance, DWORD reason, LPVOID /*reserved*/) {
+BOOL APIENTRY DllMain(HMODULE instance, DWORD reason, LPVOID reserved) {
     switch (reason) {
     case DLL_PROCESS_ATTACH: {
         DisableThreadLibraryCalls(instance);
@@ -86,8 +86,16 @@ BOOL APIENTRY DllMain(HMODULE instance, DWORD reason, LPVOID /*reserved*/) {
     }
 
     case DLL_PROCESS_DETACH:
-        // Best-effort: only if we are not being torn down by process exit.
         mc::client::running = false;
+        // External FreeLibrary (reserved == nullptr): tear down
+        // hooks/threads/modules NOW, in eject order. Doing nothing
+        // here let CRT static destructors do it in construction
+        // order under live detours, which crashed the game on
+        // eject (2026-12-20). Process exit (reserved != nullptr)
+        // must not run this: threads are already being killed.
+        if (reserved == nullptr) {
+            mc::client::detail::onProcessDetach();
+        }
         break;
 
     default:
