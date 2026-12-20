@@ -925,11 +925,24 @@ namespace mc::modules {
                 0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00, 0x48,
                 0xC7, 0x45, 0x20, 0xFE, 0xFF, 0xFF, 0xFF, 0x48,
                 0x8B, 0x71, 0x08, 0x48, 0x8B, 0x41, 0x10};
-            std::uint8_t head[sizeof(kInitPrologue)]{};
+            // Preview 1.27.0.22: larger frame + movaps spill,
+            // same arg loads (mov rsi,[rcx+8]/mov rax,[rcx+0x10]).
+            static constexpr std::uint8_t kInitProloguePreview[] = {
+                0x55, 0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53,
+                0x48, 0x81, 0xEC, 0x38, 0x01, 0x00, 0x00, 0x48,
+                0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00, 0x0F,
+                0x29, 0xB5, 0xA0, 0x00, 0x00, 0x00, 0x48, 0xC7,
+                0x85, 0x98, 0x00, 0x00, 0x00, 0xFE, 0xFF, 0xFF,
+                0xFF, 0x48, 0x8B, 0x71, 0x08, 0x48, 0x8B, 0x41,
+                0x10};
+            std::uint8_t head[sizeof(kInitProloguePreview)]{};
             if (!initFn || !mem::inMainModule(initFn) ||
                 !mem::isExecutable(initFn) ||
                 !mem::safeRead(initFn, head, sizeof(head)) ||
-                std::memcmp(head, kInitPrologue, sizeof(head)) != 0) {
+                (std::memcmp(head, kInitPrologue,
+                             sizeof(kInitPrologue)) != 0 &&
+                 std::memcmp(head, kInitProloguePreview,
+                             sizeof(kInitProloguePreview)) != 0)) {
                 log::warn("CodeBuilder: holder初期化関数のプロローグ"
                           "検証に失敗しました ({:p})。holderは"
                           "生成されません",
@@ -1265,12 +1278,22 @@ namespace mc::modules {
                 0x00, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0xD6,
                 0x48, 0x89, 0xCF, 0x48, 0x8B, 0x89, 0xF0, 0x0B,
                 0x00, 0x00};
+            // Preview 1.27.0.22: larger frame; root load is
+            // mov rax,[rcx+0xbf0] (same +0xbf0 root offset).
+            static constexpr std::uint8_t kProloguePreview[] = {
+                0x55, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x78,
+                0x48, 0x8D, 0x6C, 0x24, 0x70, 0x48, 0xC7, 0x45,
+                0x00, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0xD6,
+                0x48, 0x89, 0xCF, 0x48, 0x8B, 0x81, 0xF0, 0x0B,
+                0x00, 0x00};
             void* navigate = game::va(navigateVa);
             std::uint8_t head[sizeof(kPrologue)]{};
             if (!navigate || !mem::inMainModule(navigate) ||
                 !mem::isExecutable(navigate) ||
                 !mem::safeRead(navigate, head, sizeof(head)) ||
-                std::memcmp(head, kPrologue, sizeof(head)) != 0) {
+                (std::memcmp(head, kPrologue, sizeof(kPrologue)) != 0 &&
+                 std::memcmp(head, kProloguePreview,
+                             sizeof(kProloguePreview)) != 0)) {
                 log::warn("CodeBuilder: navigate関数のプロローグ検証に"
                           "失敗しました ({:p})。WebviewSystemは"
                           "生成されません",
@@ -1980,13 +2003,22 @@ namespace mc::modules {
             0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xD8,
             0x00, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80,
             0x00, 0x00, 0x00, 0x48, 0xC7};
+        // Preview 1.27.0.22: drops r13/r12 pushes, smaller
+        // frame, movaps [rbp+0x30],xmm6 spill.
+        static constexpr std::uint8_t kLayoutProloguePreview[] = {
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53,
+            0x48, 0x81, 0xEC, 0xC8, 0x00, 0x00, 0x00, 0x48,
+            0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00, 0x0F,
+            0x29, 0x75, 0x30, 0x48, 0xC7, 0x45, 0x28, 0xFE};
         void* layout = layoutVa ? game::va(layoutVa) : nullptr;
         std::uint8_t layoutHead[sizeof(kLayoutPrologue)]{};
         if (!layout || !mem::inMainModule(layout) ||
             !mem::isExecutable(layout) ||
             !mem::safeRead(layout, layoutHead, sizeof(layoutHead)) ||
-            std::memcmp(layoutHead, kLayoutPrologue,
-                        sizeof(layoutHead)) != 0) {
+            (std::memcmp(layoutHead, kLayoutPrologue,
+                         sizeof(kLayoutPrologue)) != 0 &&
+             std::memcmp(layoutHead, kLayoutProloguePreview,
+                         sizeof(kLayoutProloguePreview)) != 0)) {
             log::warn("CodeBuilder: 画面レイアウト関数の検証に失敗"
                       "したため開くのを中止しました ({:p})",
                       layout);
