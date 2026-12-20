@@ -595,8 +595,40 @@ namespace mc::modules {
             static constexpr std::uint8_t kEmptySharedStub[] = {
                 0x48, 0x89, 0xD0, 0x0F, 0x57, 0xC0,
                 0x0F, 0x11, 0x02, 0xC3};
-            return stubBytesMatch(createFn, kEmptySharedStub,
-                                  sizeof(kEmptySharedStub));
+            const bool stub = stubBytesMatch(
+                createFn, kEmptySharedStub,
+                sizeof(kEmptySharedStub));
+            // Preview 1.27.0.22: the +0x9b8 slot is a real
+            // function (RVA 0xbe8ad0), not the retail stub, so
+            // the stub check alone said "platform present" and
+            // ensureWebViewSystemForRoot late-created the
+            // holder (initStep2A 0x11bb900). That crashed the
+            // next Aux tick at RVA 0x114038b: EduSystems+0x70
+            // is only created by initStep2B under the isEduMode
+            // gate, which never ran, and the tick dereferences
+            // it without a null check (2026-12-20 20:48 real
+            // hardware; findings-preview-codebuilder-crash).
+            // Late holder creation is therefore unsafe on
+            // Preview too: use the self-hosted WebView2 window
+            // and companion service, exactly as on retail.
+            const bool preview = game::P().id == "1.27.0.22";
+            static std::atomic<bool> logged{false};
+            bool expected = false;
+            if (logged.compare_exchange_strong(expected, true)) {
+                std::uint8_t head[16]{};
+                mem::safeRead(createFn, head, sizeof(head));
+                log::info(
+                    "CodeBuilder: platform判定 build={} "
+                    "createFn RVA {:#x} head="
+                    "{:02x} {:02x} {:02x} {:02x} {:02x} {:02x} "
+                    "{:02x} {:02x} stub={} preview={} "
+                    "holder生成skip={}",
+                    game::P().id, rvaOf(createFn), head[0],
+                    head[1], head[2], head[3], head[4], head[5],
+                    head[6], head[7], stub, preview,
+                    stub || preview);
+            }
+            return stub || preview;
         }
 
         // Last-resort crash logger: the 01:26 crash left no
