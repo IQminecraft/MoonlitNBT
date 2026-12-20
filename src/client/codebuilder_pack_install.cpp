@@ -180,18 +180,34 @@ namespace mc::cbpack {
 
         bool resolveLayout(Layout& out, std::string& why) {
             // 1. LeviLauncher instance: data root next to the exe.
+            // Retail uses "Minecraft Bedrock", Preview uses
+            // "Minecraft Bedrock Preview" (verified 2026-12-20 on the
+            // 1.27.0.22 instance; the retail name alone left Preview
+            // with no pack and no global entry). Only the running
+            // instance's own root exists next to its exe, so trying
+            // both cannot cross-install.
             const std::wstring exeDir = exeDirectory();
-            if (!exeDir.empty() &&
-                gdkLayout(exeDir + L"\\Minecraft Bedrock",
-                          "LeviLauncherインスタンス", out)) {
-                return true;
+            if (!exeDir.empty()) {
+                if (gdkLayout(exeDir + L"\\Minecraft Bedrock Preview",
+                              "LeviLauncher Preview", out)) {
+                    return true;
+                }
+                if (gdkLayout(exeDir + L"\\Minecraft Bedrock",
+                              "LeviLauncher", out)) {
+                    return true;
+                }
             }
-            // 2. Standard GDK install.
+            // 2. Standard GDK install (same two root names).
             const std::wstring appData = envDir(L"APPDATA");
-            if (!appData.empty() &&
-                gdkLayout(appData + L"\\Minecraft Bedrock",
-                          "%APPDATA%\\Minecraft Bedrock", out)) {
-                return true;
+            if (!appData.empty()) {
+                if (gdkLayout(appData + L"\\Minecraft Bedrock Preview",
+                              "%APPDATA% Minecraft Bedrock Preview", out)) {
+                    return true;
+                }
+                if (gdkLayout(appData + L"\\Minecraft Bedrock",
+                              "%APPDATA% Minecraft Bedrock", out)) {
+                    return true;
+                }
             }
             // 3. Legacy UWP package.
             const std::wstring local = envDir(L"LOCALAPPDATA");
