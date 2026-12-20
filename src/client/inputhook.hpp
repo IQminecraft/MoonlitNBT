@@ -46,6 +46,12 @@ namespace mc::inputhook {
 
     [[nodiscard]] bool active();
 
+    // True while the game chat box is being typed in (tracked by the
+    // keyboard hook: T / '/' opens, Enter / Esc closes), plus a short
+    // grace after it closes so the closing key itself cannot fire a
+    // module keybind. Module keybinds must not react to typed text.
+    [[nodiscard]] bool chatTextInputActive();
+
     // Lines that were recognised and are waiting to run.
     [[nodiscard]] unsigned long long interceptedCount();
 

@@ -6,12 +6,14 @@
 // test executables WITHOUT the module system, so the table and the key-name parser
 // must not pull in hotkeys.cpp / ModuleMgr.
 //
-// The table lives for the session (there is no config file to persist it in yet).
+// Persisted in MoonlitConfig.txt [Binds] (name=vk) via the
+// onChanged hook the config loader installs; restored at inject.
 // `poll` only OBSERVES the keyboard; the toggle is requested here and applied on
 // the render thread (`hotkeys::applyPendingBinds`), because module state is read
 // there.
 //
 #include <cstdint>
+#include <functional>
 #include <cstdlib>
 #include <cctype>
 #include <mutex>
@@ -31,6 +33,9 @@ namespace mc::binds {
         std::mutex           mutex;
         std::vector<Entry>   entries;
         std::string          pending;   // module requested to toggle
+        // Persistence hook (MoonlitConfig.txt [Binds]), installed
+        // by the config loader; null in test executables.
+        std::function<void()> onChanged;
     };
 
     inline Table& table() {
@@ -75,10 +80,28 @@ namespace mc::binds {
         return -1;
     }
 
-    // Binds `module` to `vk`; vk == 0 removes the binding.
-    inline void set(const std::string& module, int vk) {
+    inline void setChangedCallback(std::function<void()> cb) {
         auto& t = table();
         std::scoped_lock lock(t.mutex);
+        t.onChanged = std::move(cb);
+    }
+
+    // Snapshot for persistence ([Binds] name=vk).
+    inline std::vector<Entry> entries() {
+        auto& t = table();
+        std::scoped_lock lock(t.mutex);
+        return t.entries;
+    }
+
+    // Binds `module` to `vk`; vk == 0 removes the binding.
+    // notify=false during config restore.
+    inline void set(const std::string& module, int vk,
+                    bool notify = true) {
+        auto& t = table();
+        std::function<void()> cb;
+        {
+        std::scoped_lock lock(t.mutex);
+        cb = t.onChanged;
         for (auto it = t.entries.begin(); it != t.entries.end(); ++it) {
             if (it->module != module) continue;
             if (vk == 0) {
@@ -87,9 +110,12 @@ namespace mc::binds {
                 it->vk = vk;
                 it->prev = false;
             }
-            return;
+            goto done;
         }
         if (vk != 0) t.entries.push_back(Entry{module, vk, false});
+        }
+    done:
+        if (notify && cb) cb();
     }
 
     inline bool has(const std::string& module) {
@@ -123,13 +149,16 @@ namespace mc::binds {
     }
 
     // Observes one poll of every bound key. `isDown` tells whether a VK is held.
+    // `suppress` (text input in progress): still track prev so a key held
+    // through the end of typing does not fire as a fresh press, but never
+    // request a toggle.
     template <typename IsDown>
-    inline void poll(IsDown&& isDown) {
+    inline void poll(IsDown&& isDown, bool suppress = false) {
         auto& t = table();
         std::scoped_lock lock(t.mutex);
         for (auto& e : t.entries) {
             const bool now = isDown(e.vk);
-            if (now && !e.prev) t.pending = e.module;
+            if (now && !e.prev && !suppress) t.pending = e.module;
             e.prev = now;
         }
     }

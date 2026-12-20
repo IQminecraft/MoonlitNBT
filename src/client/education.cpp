@@ -731,9 +731,9 @@ namespace mc::edu {
         // no-op because the render bridge calls it from the scene detour.
     }
 
-    void beginUiFrame(void* screenContext) {
+    bool beginUiFrame(void* screenContext) {
         (void)screenContext;
-        if (!ready()) return;
+        if (!ready()) return false;
 
         // The repair runs before ui::init() (worker thread), so the banner is
         // shown here, once, on the first UI frame.
@@ -750,7 +750,7 @@ namespace mc::edu {
                 s_installedLogged = true;
                 log::info("edu: アドオンは検証済みのため Play ボタンは非表示です");
             }
-            return;
+            return false;
         }
 
         draw::refreshMetrics();
@@ -787,6 +787,7 @@ namespace mc::edu {
                           in.mouseX, in.mouseY);
             }
         }
+        return true;
     }
 
     void draw() {

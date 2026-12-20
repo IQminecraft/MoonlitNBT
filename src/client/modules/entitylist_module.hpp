@@ -55,6 +55,8 @@ namespace mc::modules {
         void onRenderPost() override;
         void onEnable() override;
         void onDisable() override;
+        // Keybind = open/close the window, never toggle the feature gate.
+        void onKeybindPressed() override { requestToggle({}); }
 
         static EntityList* instance();
 
@@ -63,6 +65,15 @@ namespace mc::modules {
         void requestToggle(std::string filter);
 
         [[nodiscard]] bool isOpen() const noexcept { return open_; }
+        [[nodiscard]] bool searchFocused() const noexcept {
+            return open_ && searchFocused_;
+        }
+
+        // Immediate close, render thread only. Used when the player lands
+        // back on the main menu with the window still open (kick / disconnect):
+        // the queued requestClose() would not be applied until the next world
+        // frame, and this window must not exist on the menu.
+        void closeWindow() { closeNow(); }
         bool handleChar(std::uint32_t codepoint);
         bool handleKey(int vk);
 

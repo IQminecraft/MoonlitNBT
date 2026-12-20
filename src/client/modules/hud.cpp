@@ -46,6 +46,14 @@ namespace mc::modules {
                   "画面左上にウォーターマーク、右端に有効なモジュール名を表示します。"
                   "HUD を無効にすると両方消えます。") {
         addBool("Show ArrayList", &showArrayList_, "有効なモジュール名の一覧を表示");
+        addFloat("Watermark X", &watermarkX_, 0.0f, 4000.0f,
+                 "ウォーターマークの横位置 (HUD Editorでドラッグ可)", 1.0f);
+        addFloat("Watermark Y", &watermarkY_, 0.0f, 4000.0f,
+                 "ウォーターマークの縦位置 (HUD Editorでドラッグ可)", 1.0f);
+        addFloat("ArrayList X", &arrayListX_, 0.0f, 4000.0f,
+                 "ArrayListの横位置。0で右端に固定 (HUD Editorでドラッグ可)", 1.0f);
+        addFloat("ArrayList Y", &arrayListY_, 0.0f, 4000.0f,
+                 "ArrayListの縦位置 (HUD Editorでドラッグ可)", 1.0f);
         g_instance = this;
     }
 
@@ -55,7 +63,7 @@ namespace mc::modules {
         // The watermark is OUTSIDE the ArrayList gate: turning the list off must
         // not remove the client's mark.
         drawWatermark();
-        if (!showArrayList_) return;
+        if (!showArrayList_) { arrayListRect_ = draw::Rect{}; return; }
         drawArrayList();
         // A -Wextra-clean reminder that the palette is shared by both halves.
         (void)kShadow;
@@ -74,12 +82,13 @@ namespace mc::modules {
         const float verW  = widthOf(version, kTextSize);
         const float lineH = lineHeight(kTextSize + 1.0f);
         const float padX  = 5.0f;
-        const float x = 4.0f;
-        const float y = 4.0f;
+        const float x = watermarkX_;
+        const float y = watermarkY_;
 
         // A thin plate behind the text keeps it readable over bright terrain
         // (the same reason the game's own HUD uses a dark background).
         const Rect plate{x, y, padX * 2.0f + nameW + 6.0f + verW, lineH + 2.0f};
+        watermarkRect_ = plate;
         fillRect(plate, kBar);
         fillRect(Rect{x, y, 1.5f, plate.h}, kAccent);
 
@@ -99,6 +108,11 @@ namespace mc::modules {
         std::vector<Entry> entries;
         for (const auto& m : ModuleMgr::get().all()) {
             if (!m->enabled()) continue;
+            // Press-to-open windows are buttons, not an ON state: the list
+            // windows' feature gate is always on and must not list them
+            // permanently, and the HUD editor must not list itself while
+            // it is being used to drag this very list.
+            if (m->pressToOpen()) continue;
             if (m->name() == "HUD") continue;  // the HUD itself is not listed
             entries.push_back(Entry{m->name(), widthOf(m->name(), kTextSize)});
         }
@@ -108,16 +122,25 @@ namespace mc::modules {
         const auto screenSize = virtualScreen();
         if (screenSize.w <= 1.0f) return;
         const float lineH = lineHeight(kTextSize) + 1.0f;
-        float y = 4.0f;
+        float y = arrayListY_;
+        float maxW = 0.0f;
         for (const auto& e : entries) {
             const float w = e.width + 10.0f;
-            const float x = screenSize.w - w - 3.0f;
+            maxW = std::max(maxW, w);
+            const float x = arrayListX_ > 0.0f ? arrayListX_
+                                               : screenSize.w - w - 3.0f;
             fillRect(Rect{x, y, w, lineH}, kBar);
             fillRect(Rect{x, y, 1.5f, lineH}, kAccent);
             text(Rect{x + 5.0f, y, w - 6.0f, lineH}, e.name, kText, kTextSize,
                  Align::Left, true);
             y += lineH;
         }
+        // Bounding box for the HUD editor (empty when nothing is listed).
+        arrayListRect_ = entries.empty()
+            ? Rect{}
+            : Rect{arrayListX_ > 0.0f ? arrayListX_
+                                      : screenSize.w - maxW - 3.0f,
+                   arrayListY_, maxW, y - arrayListY_};
     }
 
 } // namespace mc::modules

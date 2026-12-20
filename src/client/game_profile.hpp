@@ -307,6 +307,22 @@ namespace mc::game {
         std::uintptr_t photoCheck;
         std::uintptr_t photoHas;
 
+        // PhotoHD: the photo texture is registered at a fixed 128x128.
+        // Both registration sites load the size as immediates
+        //   mov r8d, 128 / mov r9d, 128 / call photoTexRegister
+        // (41 B8 imm32 41 B9 imm32 E8 rel32) and the generation path also
+        // builds a (128,128) pair with movabs rax, 0x8000000080
+        // (48 B8 imm32 imm32). PhotoHD rewrites only those imm32 fields,
+        // after verifying the full instruction shape and that the call
+        // really targets photoTexRegister. Pinned on 1.26.70.03,
+        // 1.26.71.01, Preview 1.27.0.22 and Education 1.26.34.0 by the
+        // unique byte pattern (exactly two sites per image, identical
+        // surrounding lookup code); 0 elsewhere, where PhotoHD is inert.
+        std::uintptr_t photoTexDraw;     // draw-path registration site
+        std::uintptr_t photoTexGen;      // generation-path registration site
+        std::uintptr_t photoTexPair;     // movabs (size,size) pair site
+        std::uintptr_t photoTexRegister; // call target of both sites
+
         // ------------------------------------------------- entity spawn
         //
         // The /summon spawn entry point (static analysis 2026-12-19,
@@ -325,6 +341,316 @@ namespace mc::game {
         // 0x16b3300). 0 elsewhere, where EntityList enumeration and
         // spawning are both disabled instead of guessing an address.
         std::uintptr_t entitySpawn;
+
+        // minecraft:agent gate branches inside the agent spawn body
+        // (71: 0x32db5b0, 70: 0x32b60f0; gates at +0x72 / +0xa4,
+        // byte-identical je rel32 on both). Gate 1 is
+        // isEducationEditionLevel(), gate 2 isCodeBuilderEnabled --
+        // both false in a normal world, so agent spawn is rejected
+        // there even with the owning player as spawner. EntityList
+        // agent clicks NOP these two branches for the duration of
+        // the spawn call only (bytes verified, restored after), so
+        // the education flags themselves are never touched.
+        // 0 elsewhere (Education passes its gates natively; Preview
+        // branch sites unpinned, agent spawn there stays gated).
+        std::uintptr_t agentGate1;
+        std::uintptr_t agentGate2;
+
+        // Education-command registration gate: the je that skips the
+        // whole education command block (ability / codebuilder /
+        // getchunkdata / ... / worldbuilder) in the all-commands
+        // registration function when isEducationEditionLevel() is
+        // false (71: RVA 0x271aded, 70: RVA 0x26f5dcd; both
+        // `84 c0 74 59 48 8b b5 98 01 00 00`, unique in .text).
+        // The registry is rebuilt on world entry, before the
+        // CodeBuilder module's runtime gate hooks can be armed, so
+        // /codebuilder was never registered in a normal world even
+        // with the hooks on (/agent registers unconditionally).
+        // CodeBuilder NOPs this je while ON -- applied in onEnable,
+        // i.e. before world entry when toggled on the menu or
+        // restored from config at inject -- and restores it on OFF.
+        // 0 elsewhere (Education registers natively; Preview
+        // unpinned), where no patch is attempted.
+        std::uintptr_t codebuilderRegGate;
+
+        // Immediate mask byte of the AvailableCommands serializer's
+        // visibility filter: `testb $0x14, 0xbc(%rax)` (node+0xbc =
+        // command flags low byte) then je to include the command in
+        // the payload sent to the client. /codebuilder registers
+        // with flags=4 and /agent with flags=6, so even after the
+        // registration je above is NOPed they are filtered out of
+        // AvailableCommands and never reach client completion
+        // (in Education the registration helper clears flag bits
+        // 1-3, which is why they show there). CodeBuilder rewrites
+        // the mask 0x14 -> 0x10 while ON (bit2 commands included,
+        // bit4 commands like help stay hidden) and restores it on
+        // OFF. Pattern `f6 80 bc 00 00 00 14 74 47` is unique in
+        // .text on both retail builds (71: testb RVA 0x26f64a0,
+        // mask byte 0x26f64a6; 70: testb RVA 0x26d1480, mask byte
+        // 0x26d1486). 0 elsewhere, where no patch is attempted.
+        std::uintptr_t codebuilderAvailMask;
+
+        // Direct Code Builder screen opener (71: RVA 0xee7d70,
+        // 70: RVA 0xec2e00; prologues byte-identical):
+        //   shared_ptr<Screen>* open(void* game, shared_ptr<Screen>* out,
+        //                            int mode = 2)
+        // Builds the "code.code_screen" screen and pushes it; there
+        // is no education gate inside, so the CodeBuilder module's
+        // "Open Code Builder" button calls it directly instead of
+        // relying on /codebuilder (whose origin-kind flags block
+        // player-issued commands -- see codebuilderFlagsClearGate).
+        // `game` comes from obj = *(LocalPlayer+0xdb0), then
+        // vcall(obj, vtable+0x648); both call sites in the exe use
+        // exactly that chain on 70 and 71 (measured 2026-12-19:
+        // 71 callers 0x1c490db/0x35d50ab, 70 0x1c240bb/0x35afbeb,
+        // the second of each loading [player+0xdb0] first). The out
+        // shared_ptr is released by the caller with the standard
+        // MSVC _Ref_count_base sequence (uses at control+8, weaks
+        // at control+0xc, vtable[0]=destroy, vtable[1]=delete).
+        // 0 elsewhere (Preview/Education/63 unpinned): the button
+        // logs a warning and does nothing there.
+        std::uintptr_t codebuilderOpenScreen;
+
+        // Screen-layout function the opener chain calls with the
+        // freshly created root control (71: RVA 0xe94710, 70:
+        // RVA 0xe6f7a0; prologues identical for 0x1d bytes).
+        // Retail resource packs carry NO "code.code_screen" JSON UI
+        // definition (verified 2026-12-19: no code_screen in any
+        // pack), so root-control creation returns null and this
+        // function dereferences it unchecked -- exception
+        // 0xc0000005 at RVA 0x5e9e7a5 on 71, real-hardware crash
+        // 2026-12-19 23:40 JST. The module hooks this only for the
+        // duration of the opener call and skips it when
+        // [arg2+8] (the root control) is null, turning the crash
+        // into a warning. 0 elsewhere: the button refuses to open
+        // without the guard.
+        std::uintptr_t codebuilderScreenLayout;
+
+        // Flags-clear je in the command registration helper
+        // (71: RVA 0x26d5459, 70: RVA 0x26b0439; identical context
+        // `40 84 f6 74 0f 41 81 e5 f1 ff 00 00 ...`): when the
+        // education-service condition in sil is true the helper
+        // clears flag bits 1-3 (`and r13d, 0xfff1`) of every
+        // command it registers. In a normal world sil is false, so
+        // /agent keeps flags=6 and /codebuilder flags=4, and the
+        // origin-kind check (bit2) rejects player-issued commands
+        // with the permission-level error even after the
+        // registration gate and AvailableCommands mask are patched
+        // (real-hardware report 2026-12-19). CodeBuilder NOPs this
+        // je while ON -- applied in onEnable, before world entry,
+        // restored on OFF -- so registration always clears bits
+        // 1-3 like Education. The permission=1 requirement on
+        // /agent is NOT touched by this and remains. 0 elsewhere.
+        std::uintptr_t codebuilderFlagsClearGate;
+
+        // Existing-agent reuse branch in the agent spawn body
+        // (71: RVA 0x32db86f, 70: RVA 0x32b63af; context
+        // `48 85 c0 74 0d 80 b8 99 02 00 00 00`): the spawn body
+        // first searches for the owner's existing agent; je (not
+        // found) goes to fresh creation, fall-through reuses the
+        // found agent -- that reuse is the whole 1-agent limit.
+        // MultiAgent rewrites 74 0d -> eb 0d so creation always
+        // runs. Only while CodeBuilder+MultiAgent are ON; restored
+        // otherwise. Note the AgentID slot is single: command
+        // targeting still addresses only the newest agent. 0
+        // elsewhere.
+        std::uintptr_t agentReuseGate;
+
+        // Same reuse branch in the /agent create command
+        // (71: RVA 0x2723c51, 70: RVA 0x26fec31; context
+        // `48 85 c0 0f 84 cf 00 00 00 49 89 c7`): je (no existing
+        // agent) jumps to creation, fall-through reuses. MultiAgent
+        // rewrites 0f 84 cf000000 -> e9 cf000000 90 (jmp + nop) so
+        // /agent create always creates. Same ON/OFF discipline and
+        // newest-only targeting caveat as agentReuseGate. 0
+        // elsewhere.
+        std::uintptr_t agentCreateReuseGate;
+
+        // WebView enablement for the Code Builder screen (案A,
+        // findings-codebuilder-webview.md, re-verified 2026-12-20
+        // on both retail builds). The screen, bindings and URL
+        // generation all exist in retail, but a platform singleton
+        // gate (vtable +0x9b0, a `xor eax,eax; ret` false stub in
+        // retail) stops three things: WebviewSystem creation at
+        // startup (71 fn 0x2111ab0 je 0x2111f21; 70 fn 0x20eca90
+        // je 0x20ecf01), web_view_renderer drawing every frame
+        // (71 0x2556d80 je 0x2556ed7; 70 0x2531d60 je 0x2531eb7),
+        // and code_screen options registration (not required for
+        // display). So the pushed screen stayed invisible and its
+        // HTML never loaded: the controller ctor's navigate found
+        // holder+0x60 (WebviewSystem*) null and silently did
+        // nothing. CodeBuilder therefore, while ON and on every
+        // Open press (the button works while OFF):
+        //   1. swaps the singleton vtable+0x9b0 slot to the exe's
+        //      own return-true stub (original saved, restored on
+        //      OFF / eject; left alone when already true), and
+        //   2. creates WebviewSystem into holder+0x60 when null,
+        //      replicating the startup sequence exactly (game
+        //      allocator 0xd0 bytes, base ctor with a moved
+        //      std::string{"WebviewSystem"}, derived vtable,
+        //      +0x88..+0xd0 zeroed except [+0xb8]=[holder+0x30]).
+        // The singleton is a NonOwnerPointer triple in .data
+        // (alive ptr at -0x10, control at -0x8, object ptr at
+        // webviewGateSingleton); the object is resolved at
+        // runtime and its vtable followed, never pinned.
+        // The holder comes from root->[+0x20]+0x18's embedded lock
+        // (vtable+0x10), the same path the navigate getter uses
+        // (71 0x2e3d190 / 70 0x2e18160), where root is the UI root
+        // control at controller+0xbf0 -- NOT the opener's game
+        // argument (real-hardware failure 2026-12-20: feeding the
+        // game object in made holder acquisition fail every time,
+        // because [game+0x20] is not the getter's inner object).
+        // The root only exists once the controller ctor runs, so
+        // system creation happens in a hook on the controller's
+        // navigate function (webviewNavigate: 71 0x168fa00 /
+        // 70 0x166aa70, prologue byte-identical), installed while
+        // ON and around the Open press while OFF; the detour
+        // creates the system from [controller+0xbf0] and then
+        // calls the original navigate, so instance creation, URL
+        // load and delegate registration proceed in exe order.
+        // Both stubs are unique
+        // byte patterns at the same RVA on 70 and 71
+        // (false 31 c0 c3 at 0x80fa0, true b8 01 00 00 00 c3 at
+        // 0x1161d0, the latter referenced by thousands of
+        // vtables, so it is a CFG-valid indirect-call target).
+        // The created WebviewSystem is game-owned and is NOT
+        // destroyed on OFF (live instances may reference it);
+        // only the gate slot is restored. 0 elsewhere
+        // (Education creates it natively; Preview unpinned),
+        // where the screen keeps its previous behaviour.
+        std::uintptr_t webviewGateSingleton;
+        std::uintptr_t webviewGateTrueStub;
+        std::uintptr_t webviewSystemVtable;
+        std::uintptr_t webviewSystemBaseCtor;
+        std::uintptr_t webviewNavigate;
+        // Holder init step (71 0x1281cf0 / 70 0x125cd60): the
+        // startup function that creates the WebView holder
+        // (0x108 object, ctor 71 0x2111ab0 / 70 0x20eca90) and
+        // stores it at inner+0x16b0, where inner=[root+0x20].
+        // It is gated by the embedded object's vtable+0x38
+        // (education check), so in retail the holder itself --
+        // not just WebviewSystem -- never exists and the
+        // navigate getter's lock returns empty (real-hardware
+        // 2026-12-20 01:16: alivePtr=0 on every retry).
+        // CodeBuilder calls this init step late with the
+        // +0x38 slot temporarily swapped to the return-true
+        // stub. Arg: struct { void* unused; void* inner;
+        // string_view* name; } (name is overwritten by the
+        // callee when it does not match). 0 elsewhere.
+        std::uintptr_t webviewHolderInit;
+        // Companion-origin service (Code Builder's real command path,
+        // Education 26.34 docs 112/113). 71 counterparts:
+        //   factory 0x267f080(owner, shared_ptr<service>*)
+        //   payload 0x2682d90(service, std::string* json)
+        //   set-response-callback 0x26860e0(service, callback*)
+        // The service object itself is 0x267f080's allocation
+        // (0x6f8 bytes). The owner is locked from
+        // [root+0x20]+0x18 vtable+0x30; the WebView holder is the
+        // same object's vtable+0x10 lock. 0 elsewhere (unpinned).
+        std::uintptr_t companionServiceFactory;
+        std::uintptr_t companionPayloadHandler;
+        std::uintptr_t companionSetResponseCallback;
+        // Function-wrapper vtable capturing the platform WebView for
+        // response delivery (71 0x1029a080, loaded by setup at
+        // 0x9409ea). The wrapper's slots 0/8 copy/move the captured
+        // shared_ptr, 0x10 invokes, 0x20 destroys.
+        std::uintptr_t companionResponseCallbackVtable;
+
+        // Live chat/command send without a ChatScreen (70/71,
+        // measured 2026-12-20 from sendChat 70 0x15ea060 /
+        // 71 0x160eff0, byte-identical shape). The captured
+        // ChatScreen dies when the chat screen closes (02:33
+        // deadc0de crash), so sendLine() instead replicates
+        // sendChat's tail from the live ClientInstance:
+        //   name    = string at LocalPlayer+0xc00
+        //   sender  = CI vcall +0x840, send = sender vcall +0x10
+        //   idStr   = CI vcall +0x3b8 (out std::string)
+        //   xuidStr = shared object from CI vcall +0x4c8; when
+        //             its vcall +0x18 is false, the string its
+        //             vcall +0xa8 returns (empty otherwise)
+        //   packet  = textPacketFactory(out, &name, &line,
+        //             &emptyOptional, &xuidStr, &idStr), 0x100 bytes
+        //   after send: packet[0] = textPacketBaseVtable, then
+        //             textPacketDtor(packet + 0x30)
+        // gameSizedDelete is the sized operator delete the exe's
+        // own std::string cleanups call (ptr, capacity + 1),
+        // used to free the idStr buffer the game allocated.
+        // 0 elsewhere: sendLine keeps the captured-ChatScreen
+        // path there instead of guessing.
+        std::uintptr_t textPacketFactory;
+        std::uintptr_t textPacketDtor;
+        std::uintptr_t textPacketBaseVtable;
+        std::uintptr_t gameSizedDelete;
+
+        // Slash-command execution (70/71, measured 2026-12-20).
+        // A typed slash line NEVER becomes a TextPacket: onSend
+        // (71 0x1685fa0 / 70 0x1661010) branches on the leading
+        // '/' (71 0x16861df) into slashCommandHandler
+        // (71 0x772d4e0 / 70 0x77082b0), which parses locally,
+        // executes locally when the integrated-server conditions
+        // hold, and otherwise sends a CommandRequestPacket.
+        // Sending "/agent ..." as a TextPacket (the previous
+        // sendLine behaviour) is therefore a no-op in game.
+        //   slashCommandHandler(std::string* line,
+        //                       NonOwner<ClientInstance>* triple)
+        // The triple is {aliveFlag*, control*, ci*} copied from
+        // the ChatScreen controller at +0x48/+0x50/+0x58, with
+        // the control uses count (+8) incremented; it stays
+        // valid after the chat screen closes while *alive == 1.
+        //
+        // When no triple was captured (chat never sent from),
+        // commandExecute reproduces the handler's local-execute
+        // tail from the live ClientInstance:
+        //   obj    = CI vcall +0x468 out-triple, obj = triple.ci
+        //   holder = [obj + 0xd8]  (registry = [holder + 0x10])
+        //   origin = gameAllocator (global -> object, vcall +8)
+        //            allocating 0x28 bytes; vtable base, then
+        //            commandOriginUuidInit(origin + 8, 0), then
+        //            vtable final; origin+0x18 =
+        //            *commandOriginPlayerFn(localPlayer),
+        //            origin+0x20 = [localPlayer + 0x200]
+        //   commandExecute(holder, &out, &originPtr, &line,
+        //                  version 0x39, internal 0)
+        // The wrapper takes ownership of origin (it zeroes
+        // originPtr and destroys the origin); out's first byte
+        // is the result byte the handler reads. 0 elsewhere:
+        // slash lines keep the legacy captured-ChatScreen path.
+        std::uintptr_t slashCommandHandler;
+        std::uintptr_t commandExecute;
+        std::uintptr_t commandOriginVtableBase;
+        std::uintptr_t commandOriginVtableFinal;
+        std::uintptr_t commandOriginUuidInit;
+        std::uintptr_t commandOriginPlayerFn;
+        std::uintptr_t gameAllocatorGlobal;
+
+        // ------------------------------------------------- menu mouse sinks
+        //
+        // The menu UI's mouse buttons do NOT arrive through window
+        // messages: Xbox GameInput polling (71: RVA 0x8e3c80) reads the
+        // physical button bitmask every frame and feeds the same two
+        // sinks as the WndProc button handler (findings-menu-input-path
+        // .md, 2026-12-19). That is why the settings panel click-through
+        // survived the LL hook, the window subclass and Raw Input
+        // removal. The render bridge hooks both sinks and drops events
+        // whose cursor is inside the published panel rectangle:
+        //   uiMouseButton(buttonMinus1, down)        -> OreUI/cohtml
+        //   inputFeed(device, button, down, x, y, ...) -> input queue
+        // inputDeviceA is the menu (non-grab) device object; the grab
+        // device is never touched, so in-world attack is unaffected.
+        // 0 on builds where they were not pinned: the hooks stay off
+        // and the panel keeps the older message-side guards only.
+        std::uintptr_t uiMouseButton;
+        std::uintptr_t inputFeed;
+        std::uintptr_t inputDeviceA;
+        // Preview split the feed: the menu side is a deviceA-specialised
+        // function with no device argument (inputFeedA), and
+        // uiMouseButton is inlined into its producers there, so only
+        // the queue side can be hooked. Education has no GameInput and
+        // no ui sink at all; its feed is the only path. inputFeedHasData
+        // is false on Education, whose feed has no data argument
+        // (arg8 is the flag, not arg9).
+        std::uintptr_t inputFeedA;
+        bool inputFeedHasData;
 
         // EntityList / spawn offsets (71 defaults; see EntityOffsets).
         EntityOffsets entity;

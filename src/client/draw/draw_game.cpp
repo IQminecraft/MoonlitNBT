@@ -53,6 +53,7 @@
 #include "../flags.hpp"
 #include "../game.hpp"
 #include "../gamechat.hpp"   // GuiData metrics
+#include "../instance.hpp"   // menu GuiData (metrics only)
 #include "../sig.hpp"        // item icon: drawItemWrapper / itemStackCtorItem
 #include "../tagbuild.hpp"   // gameAllocate: the GAME's allocator
 #include "text_fit.hpp"
@@ -534,28 +535,36 @@ namespace mc::draw::backend {
             if (s_gui && nowMs - s_lastMs < 250) return;
             s_lastMs = nowMs;
             void* gui = chat::guiDataAddress();
+            // Main menu: chat's GuiData requires an in-world publication,
+            // but the menu ClientInstance's GuiData already holds the REAL
+            // GUI scale. Reading it (metrics only, P1-8 intact) is what
+            // keeps the menu button's drawn rectangle and hit rectangle
+            // the same: the client-area guess below assumed the auto GUI
+            // scale, so any other GUI-scale setting scaled the drawing
+            // (game units x real scale) differently from the hit test
+            // (pixels / guessed scale) -- "当たり判定おかしい".
+            const bool fromMenuCi = !gui;
+            if (!gui) gui = instance::guiDataForMetrics();
             s_gui = gui;
             const auto& active = game::uiProfile();
             if (!gui || !readable(gui, 0x200)) {
-                // Fallback only. Education now resolves GuiData through the
-                // ClientInstance (gamechat/instance), so this heuristic is no
-                // longer the normal path. If the instance has not been captured
-                // yet, derive the UI size from the client area and the same
-                // auto-scale rule the game uses (min 320x240, capped at 4), so
-                // the draw layer and the mouse hook agree until GuiData is up.
-                if (game::isEducationVersion()) {
-                    HWND fg = GetForegroundWindow();
-                    RECT rc{};
-                    if (fg && GetClientRect(fg, &rc) && rc.right > 1 && rc.bottom > 1) {
-                        const float w = static_cast<float>(rc.right);
-                        const float h = static_cast<float>(rc.bottom);
-                        int scale = static_cast<int>(std::floor(
-                            std::min(w / 320.0f, h / 240.0f)));
-                        scale = std::clamp(scale, 1, 4);
-                        draw::setMetrics(w / static_cast<float>(scale),
-                                         h / static_cast<float>(scale),
-                                         static_cast<float>(scale));
-                    }
+                // Last resort (builds with no pinned CI/GuiData offsets):
+                // derive the UI size from the client area and the auto
+                // -scale rule (min 320x240, capped at 4). Drawing and
+                // hit-testing share these metrics, but the game renders
+                // at its own GUI scale, so on such a build the two can
+                // still disagree when the setting is not "auto".
+                HWND fg = GetForegroundWindow();
+                RECT rc{};
+                if (fg && GetClientRect(fg, &rc) && rc.right > 1 && rc.bottom > 1) {
+                    const float w = static_cast<float>(rc.right);
+                    const float h = static_cast<float>(rc.bottom);
+                    int scale = static_cast<int>(std::floor(
+                        std::min(w / 320.0f, h / 240.0f)));
+                    scale = std::clamp(scale, 1, 4);
+                    draw::setMetrics(w / static_cast<float>(scale),
+                                     h / static_cast<float>(scale),
+                                     static_cast<float>(scale));
                 }
                 return;
             }
@@ -574,7 +583,24 @@ namespace mc::draw::backend {
                     sy = sh / scale;
                 }
             }
-            if (sx > 1.0f && sy > 1.0f) draw::setMetrics(sx, sy, scale);
+            if (sx > 1.0f && sy > 1.0f) {
+                draw::setMetrics(sx, sy, scale);
+                // One line per metrics change, so a hit-test report can be
+                // checked against the scale the game really renders at.
+                static float s_loggedScale = -1.0f;
+                static float s_loggedW = -1.0f;
+                static bool s_loggedMenu = false;
+                if (scale != s_loggedScale || sx != s_loggedW ||
+                    fromMenuCi != s_loggedMenu) {
+                    s_loggedScale = scale;
+                    s_loggedW = sx;
+                    s_loggedMenu = fromMenuCi;
+                    log::info("draw: UIメトリクス {:.0f}x{:.0f} guiScale={:.2f} "
+                              "uiScale={:.3f} ({})",
+                              sx, sy, scale, draw::uiScale(),
+                              fromMenuCi ? "メニューCIのGuiData" : "ワールドGuiData");
+                }
+            }
         }
 
         [[nodiscard]] bool vectorPointers(void* ctx, std::uint8_t*& begin, std::uint8_t*& end,

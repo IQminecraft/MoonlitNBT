@@ -88,6 +88,18 @@ namespace mc::commands {
     // drainSpawn() on the game thread. Result/failure via say*.
     void enqueueSummon(std::string id);
 
+    // Agent-count cap hook for the CodeBuilder module's MultiAgent
+    // limit. spawnNow consults `check` before spawning
+    // minecraft:agent (return false + a refusal line to block the
+    // spawn) and calls `onSpawned` after a successful agent spawn,
+    // so the module can keep its session count. Both run on the
+    // game thread inside drainSpawn. Installed/cleared by the
+    // module (nullptr clears); the command layer itself has no
+    // module dependency, same pattern as setModuleChecker.
+    void setAgentCapCheck(
+        std::function<bool(std::string& refusal)> check,
+        std::function<void()> onSpawned);
+
     // Executes queued summons. MUST run on the game (render) thread:
     // the spawn path resolves items through the TLS ItemRegistry
     // context, which our worker thread does not have -- calling it

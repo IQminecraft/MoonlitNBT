@@ -7,11 +7,17 @@
 #include "../uilink.hpp"
 #include "action_module.hpp"
 #include "clickgui.hpp"
+#include "codebuilder_module.hpp"
+#include "config.hpp"
 #include "entitylist_module.hpp"
 #include "hud.hpp"
+#include "hud_editor.hpp"
 #include "itemlist_module.hpp"
+#include "blocknbtkeys_module.hpp"
+#include "nbtkeys_module.hpp"
 #include "module.hpp"
 #include "photo_module.hpp"
+#include "photohd_module.hpp"
 
 namespace mc::modules {
     namespace {
@@ -34,8 +40,11 @@ namespace mc::modules {
         // ---- the UI itself
         auto* gui = mgr.add<ClickGui>();
         auto* hud = mgr.add<HudModule>();
+        mgr.add<HudEditor>();  // Visual: drag HUD elements (starts closed)
         auto* items = mgr.add<ItemList>();
         auto* entities = mgr.add<EntityList>();
+        auto* nbtkeys = mgr.add<NbtKeys>();  // Visual: held-item NBT keys
+        auto* blocknbtkeys = mgr.add<BlockNbtKeys>();  // Visual: block BE keys
 
         // ---- the EXISTING Moonlit operations, as ClickGui rows.
         //      Each row enqueues its command for the worker thread and turns
@@ -46,18 +55,33 @@ namespace mc::modules {
         // commands, they are just not ClickGui rows any more.
         // World: suppress the PhotoTransfer request (default OFF).
         mgr.add<NoPhotoTransfer>();
+        // World: raise the photo texture registration size (default OFF,
+        // resolution 128 = vanilla until a larger size is picked).
+        mgr.add<PhotoHD>();
+        // World: pass the Education/Code Builder gates in a normal
+        // world (/agent, /codebuilder). Default OFF.
+        mgr.add<CodeBuilder>();
 
         mgr.add<ActionModule>("Eject", Category::Misc,
                               "クライアントをアンロードします (旧 F10)。", ".eject");
 
         // ClickGui starts CLOSED (Insert opens it). The HUD is on from the start,
-        // and so is the Items window's FEATURE -- but the window itself starts
-        // closed (`ItemList::open_`), because `enabled` now means "the feature is
-        // available", not "the window is on screen".
+        // and so are the list windows' internal feature gates -- but the
+        // windows themselves start closed (`open_`). Those three are
+        // press-to-open buttons: `enabled` is not a user-facing ON/OFF
+        // state and is not saved to / restored from MoonlitConfig.txt, so
+        // this setEnabled(true) is the one place the gate is turned on.
         hud->setEnabled(true);
         items->setEnabled(true);
         entities->setEnabled(true);
+        nbtkeys->setEnabled(true);
+        blocknbtkeys->setEnabled(true);
         (void)gui;
+
+        // Restore the saved module states/settings (MoonlitConfig.txt
+        // next to the DLL). Runs before any world is entered, so e.g.
+        // PhotoHD is already patched when the first photo registers.
+        config::load();
 
         uilink::setItemListOpener(&openItemListFromCommand);
 

@@ -33,9 +33,19 @@ namespace mc::gameinput {
         // globals -- those are only written by the game's captured-mouse path, and
         // a UI click must not punch the world.
         std::atomic<bool> g_hookInput{false};
+        std::atomic<bool> g_textInput{false};
+        std::atomic<bool> g_gameScreen{false};
         // Conversion factors for `setMousePixels`, fed by the game input source.
         std::atomic<float> g_guiScale{1.0f};
         std::atomic<float> g_uiScale{1.0f};
+        // Published panel rectangle (design units) for the click-through
+        // guard; see input.hpp. Written by the render thread, read by the
+        // hook threads.
+        std::atomic<bool>  g_blockActive{false};
+        std::atomic<float> g_blockX{0.0f};
+        std::atomic<float> g_blockY{0.0f};
+        std::atomic<float> g_blockW{0.0f};
+        std::atomic<float> g_blockH{0.0f};
 
         State    g_state;
         std::uint64_t g_seenLeft{0};
@@ -103,6 +113,11 @@ namespace mc::gameinput {
         g_mouseEvents.fetch_add(1, std::memory_order_relaxed);
     }
 
+    void syncButtons(bool left, bool right) {
+        g_left.store(left, std::memory_order_relaxed);
+        g_right.store(right, std::memory_order_relaxed);
+    }
+
     void addWheel(float delta) {
         g_wheel.fetch_add(delta, std::memory_order_relaxed);
     }
@@ -133,6 +148,55 @@ namespace mc::gameinput {
         const float ui = g_uiScale.load(std::memory_order_relaxed);
         setMouse(static_cast<float>(clientX) / gs / ui,
                  static_cast<float>(clientY) / gs / ui);
+    }
+
+    void setBlockedRect(float x, float y, float w, float h) {
+        g_blockX.store(x, std::memory_order_relaxed);
+        g_blockY.store(y, std::memory_order_relaxed);
+        g_blockW.store(w, std::memory_order_relaxed);
+        g_blockH.store(h, std::memory_order_relaxed);
+        g_blockActive.store(true, std::memory_order_relaxed);
+    }
+
+    void clearBlockedRect() {
+        g_blockActive.store(false, std::memory_order_relaxed);
+    }
+
+    bool blockedRectActive() {
+        return g_blockActive.load(std::memory_order_relaxed);
+    }
+
+    bool pointInBlockedRect(float designX, float designY) {
+        if (!blockedRectActive()) return false;
+        const float x = g_blockX.load(std::memory_order_relaxed);
+        const float y = g_blockY.load(std::memory_order_relaxed);
+        const float w = g_blockW.load(std::memory_order_relaxed);
+        const float h = g_blockH.load(std::memory_order_relaxed);
+        return designX >= x && designX < x + w && designY >= y &&
+               designY < y + h;
+    }
+
+    bool pointInBlockedRectClient(int clientX, int clientY) {
+        const float gs = g_guiScale.load(std::memory_order_relaxed);
+        const float ui = g_uiScale.load(std::memory_order_relaxed);
+        return pointInBlockedRect(static_cast<float>(clientX) / gs / ui,
+                                  static_cast<float>(clientY) / gs / ui);
+    }
+
+    void setTextInputActive(bool on) {
+        g_textInput.store(on, std::memory_order_relaxed);
+    }
+
+    bool textInputActive() {
+        return g_textInput.load(std::memory_order_relaxed);
+    }
+
+    void setGameScreenActive(bool on) {
+        g_gameScreen.store(on, std::memory_order_relaxed);
+    }
+
+    bool gameScreenActive() {
+        return g_gameScreen.load(std::memory_order_relaxed);
     }
 
     void pushKey(int vk, bool down) {

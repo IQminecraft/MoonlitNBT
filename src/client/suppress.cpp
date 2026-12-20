@@ -7,6 +7,11 @@
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
 #include "sig.hpp"
+#include "codebuilder_webview.hpp"
+#include "game.hpp"
+#include "item_finder.hpp"
+#include <cstdint>
+#include <cstring>
 
 #include <atomic>
 
@@ -19,12 +24,18 @@ namespace mc::suppress {
         // told apart from "that function was never called".
         std::atomic<std::uint64_t> g_hitAttack{0};
         std::atomic<std::uint64_t> g_hitSlot14{0};
+        std::atomic<std::uint64_t> g_hitUseItemOn{0};
+        std::atomic<std::uint64_t> g_hitStartDestroy{0};
+        std::atomic<std::uint64_t> g_hitContinueDestroy{0};
         std::atomic<std::uint64_t> g_hitSwing{0};
         std::atomic<std::uint64_t> g_hitHotbar{0};
         std::atomic<std::uint64_t> g_hitSlot{0};
 
         hook::FuncHook* g_attack{};
         hook::FuncHook* g_slot14{};
+        hook::FuncHook* g_useItemOn{};
+        hook::FuncHook* g_startDestroy{};
+        hook::FuncHook* g_continueDestroy{};
         hook::FuncHook* g_swing{};
         hook::FuncHook* g_hotbar{};
         hook::FuncHook* g_slot{};
@@ -42,6 +53,69 @@ namespace mc::suppress {
         bool detourSlot14() {
             g_blocked.fetch_add(1, std::memory_order_relaxed);
             g_hitSlot14.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+
+        // Right-click placement / interaction (GameMode vtable slot13).
+        // Without this the UI click placed blocks behind the panel --
+        // slot14 alone is only the other attack/interact body.
+        // Full ABI (71 verified 2026-12-20): hidden out-result
+        // byte, ItemStack&, BlockPos&, face, hitPos&, hand,
+        // Block const*, isFirstEvent. Always enabled: while a
+        // UI is open it suppresses (out=0), otherwise it calls
+        // the original and reports successful block placement
+        // to the CodeBuilder host (BlockPlaced event).
+        std::uint8_t* detourUseItemOn(void* self, std::uint8_t* out,
+                                      void* itemStack,
+                                      const std::int32_t* pos,
+                                      std::uint8_t face,
+                                      const float* hitPos,
+                                      std::uint8_t hand,
+                                      const void* block,
+                                      std::uint8_t isFirst) {
+            if (g_active.load(std::memory_order_relaxed)) {
+                g_blocked.fetch_add(1, std::memory_order_relaxed);
+                g_hitUseItemOn.fetch_add(1, std::memory_order_relaxed);
+                if (out) *out = 0;
+                return out;
+            }
+            // Capture before the call: placement may consume it.
+            std::string itemId;
+            int aux = 0;
+            bool isBlockItem = false;
+            if (itemStack && mem::isReadable(itemStack, 0x28)) {
+                void* itemBlock = nullptr;
+                std::memcpy(&itemBlock,
+                            static_cast<const std::uint8_t*>(itemStack) +
+                                game::P().itemBlock,
+                            sizeof(itemBlock));
+                isBlockItem = itemBlock != nullptr;
+                if (isBlockItem) {
+                    itemId = item::nameOf(itemStack);
+                    aux = item::auxOf(itemStack);
+                }
+            }
+            auto* r = g_useItemOn->callOriginal<std::uint8_t*>(
+                self, out, itemStack, pos, face, hitPos, hand,
+                block, isFirst);
+            if (isBlockItem && !itemId.empty() && out &&
+                (*out & 1))
+                cbwebview::onBlockPlaced(itemId, aux);
+            return r;
+        }
+
+        // Left-click block breaking (GameMode vtable slot1/2). The
+        // swing animation was already suppressed, but destroy progress
+        // ran through these two, so UI clicks still broke blocks.
+        bool detourStartDestroy() {
+            g_blocked.fetch_add(1, std::memory_order_relaxed);
+            g_hitStartDestroy.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+
+        bool detourContinueDestroy() {
+            g_blocked.fetch_add(1, std::memory_order_relaxed);
+            g_hitContinueDestroy.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
 
@@ -85,8 +159,11 @@ namespace mc::suppress {
         }
 
         void applyToAll(bool on) {
-            hook::FuncHook* all[] = {g_attack, g_slot14, g_swing, g_hotbar,
-                                     g_slot};
+            // useItemOn stays enabled (BlockPlaced source; it
+            // suppresses itself while g_active).
+            hook::FuncHook* all[] = {g_attack, g_slot14,
+                                     g_startDestroy, g_continueDestroy,
+                                     g_swing, g_hotbar, g_slot};
             if (hook::FuncHook::setEnabledBatch(all, on)) return;
             // Batch refused: fall back to individual toggles so one bad
             // hook cannot leave the rest in the wrong state.
@@ -104,10 +181,12 @@ namespace mc::suppress {
         // then disables them again: the UI-open transition enables them for
         // real. Batched, this is two thread freezes instead of ten.
         void probeAll() {
-            hook::FuncHook** slots[] = {&g_attack, &g_slot14, &g_swing,
-                                        &g_hotbar, &g_slot};
-            hook::FuncHook* all[] = {g_attack, g_slot14, g_swing, g_hotbar,
-                                     g_slot};
+            hook::FuncHook** slots[] = {&g_attack, &g_slot14, &g_useItemOn,
+                                        &g_startDestroy, &g_continueDestroy,
+                                        &g_swing, &g_hotbar, &g_slot};
+            hook::FuncHook* all[] = {g_attack, g_slot14, g_useItemOn,
+                                     g_startDestroy, g_continueDestroy,
+                                     g_swing, g_hotbar, g_slot};
             if (hook::FuncHook::setEnabledBatch(all, true)) {
                 if (hook::FuncHook::setEnabledBatch(all, false)) return;
                 // Could not turn them back off in one go: do it per hook so
@@ -142,6 +221,15 @@ namespace mc::suppress {
                            reinterpret_cast<void*>(&detourAttack));
         g_slot14 = addHook("GameMode::slot14", "GameMode::slot14",
                            reinterpret_cast<void*>(&detourSlot14));
+        g_useItemOn = addHook("GameMode::useItemOn", "GameMode::useItemOn",
+                              reinterpret_cast<void*>(&detourUseItemOn));
+        g_startDestroy = addHook("GameMode::startDestroyBlock",
+                                 "GameMode::startDestroyBlock",
+                                 reinterpret_cast<void*>(&detourStartDestroy));
+        g_continueDestroy =
+            addHook("GameMode::continueDestroyBlock",
+                    "GameMode::continueDestroyBlock",
+                    reinterpret_cast<void*>(&detourContinueDestroy));
         g_swing = addHook("Player::swing", "Player::swing",
                           reinterpret_cast<void*>(&detourSwing));
         g_hotbar = addHook("moveHotbarSelection", "moveHotbarSelection",
@@ -149,9 +237,12 @@ namespace mc::suppress {
         g_slot = addHook("setSelectedSlot", "setSelectedSlot",
                          reinterpret_cast<void*>(&detourSlot));
         probeAll();
-        const int ok = (g_attack ? 1 : 0) + (g_slot14 ? 1 : 0) + (g_swing ? 1 : 0) +
+        if (g_useItemOn) g_useItemOn->enable();
+        const int ok = (g_attack ? 1 : 0) + (g_slot14 ? 1 : 0) +
+                       (g_useItemOn ? 1 : 0) + (g_startDestroy ? 1 : 0) +
+                       (g_continueDestroy ? 1 : 0) + (g_swing ? 1 : 0) +
                        (g_hotbar ? 1 : 0) + (g_slot ? 1 : 0);
-        log::info("suppress: {}/5 本のフックを設置しました (UI表示中のみ有効)", ok);
+        log::info("suppress: {}/8 本のフックを設置しました (UI表示中のみ有効)", ok);
         return g_attack != nullptr;
     }
 
@@ -163,13 +254,21 @@ namespace mc::suppress {
         } else {
             const auto attack = g_hitAttack.exchange(0, std::memory_order_relaxed);
             const auto slot14 = g_hitSlot14.exchange(0, std::memory_order_relaxed);
+            const auto useItemOn =
+                g_hitUseItemOn.exchange(0, std::memory_order_relaxed);
+            const auto startDestroy =
+                g_hitStartDestroy.exchange(0, std::memory_order_relaxed);
+            const auto continueDestroy =
+                g_hitContinueDestroy.exchange(0, std::memory_order_relaxed);
             const auto swing = g_hitSwing.exchange(0, std::memory_order_relaxed);
             const auto hotbar = g_hitHotbar.exchange(0, std::memory_order_relaxed);
             const auto slot = g_hitSlot.exchange(0, std::memory_order_relaxed);
             g_blocked.store(0, std::memory_order_relaxed);
             log::info("suppress: 入力抑制を無効にしました "
-                      "(攻撃 {} / slot14 {} / スイング {} / ホットバー {} / slot {})",
-                      attack, slot14, swing, hotbar, slot);
+                      "(攻撃 {} / slot14 {} / useItemOn {} / 破壊開始 {} / "
+                      "破壊継続 {} / スイング {} / ホットバー {} / slot {})",
+                      attack, slot14, useItemOn, startDestroy,
+                      continueDestroy, swing, hotbar, slot);
         }
     }
 
@@ -181,7 +280,9 @@ namespace mc::suppress {
 
     void remove() {
         g_active.store(false, std::memory_order_relaxed);
-        for (hook::FuncHook** h : {&g_attack, &g_slot14, &g_swing, &g_hotbar, &g_slot}) {
+        for (hook::FuncHook** h :
+             {&g_attack, &g_slot14, &g_useItemOn, &g_startDestroy,
+              &g_continueDestroy, &g_swing, &g_hotbar, &g_slot}) {
             if (!*h) continue;
             (*h)->remove();
             *h = nullptr;

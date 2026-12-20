@@ -7,7 +7,9 @@
 #include "binds.hpp"
 #include "commands.hpp"
 #include "diagout.hpp"
+#include "draw/input.hpp"
 #include "eject.hpp"
+#include "inputhook.hpp"
 #include "modules/module.hpp"
 #include "window.hpp"
 
@@ -114,7 +116,14 @@ namespace mc::hotkeys {
 
         // Module binds: observe only. `applyPendingBinds` performs the toggle on
         // the render thread, where module state is read.
-        binds::poll([&](int vk) { return focused && down(vk); });
+        // Typed text must not toggle modules: stay silent while the game
+        // chat or one of our search boxes has the keyboard.
+        const bool typing = inputhook::chatTextInputActive() ||
+                            gameinput::textInputActive();
+        // Same for a game screen (ESC pause / inventory): a bound key
+        // pressed there must not open our windows over it.
+        const bool suppressed = typing || gameinput::gameScreenActive();
+        binds::poll([&](int vk) { return focused && down(vk); }, suppressed);
         return fired;
     }
     void applyPendingBinds() {

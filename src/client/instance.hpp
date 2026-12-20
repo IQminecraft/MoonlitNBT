@@ -83,6 +83,17 @@ namespace mc::instance {
     // The member pointer is validated by the GuiData primary vtable on every call.
     [[nodiscard]] void* guiData();
 
+    // The same GuiData, for UI METRICS only: requires Trust::full and the
+    // GuiData vtable check, but NOT an in-world publication. The main menu
+    // has a ClientInstance (published marked not-in-world, P1-8) and its
+    // GuiData already carries the real GUI scale / scaled size; without
+    // reading it the menu button had to guess the scale from the client
+    // area, and whenever the player's GUI-scale setting differed from
+    // that guess the drawn button and its hit rectangle disagreed (the
+    // 2026-12-19 "当たり判定おかしい" report). This accessor must not be
+    // used for chat/LocalPlayer: those keep the in-world requirement.
+    [[nodiscard]] void* guiDataForMetrics();
+
     // LocalPlayer from CI slot 31 (Education) / 13 (retail), or nullptr.
     // Requires Trust::full and an in-world publication.
     [[nodiscard]] void* localPlayer();

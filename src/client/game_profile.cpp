@@ -170,7 +170,12 @@ namespace mc::game {
             .inventoryVtable = 0,
             .photoCheck = 0,
             .photoHas = 0,
+            .photoTexDraw = 0,
+            .photoTexGen = 0,
+            .photoTexPair = 0,
+            .photoTexRegister = 0,
             .entitySpawn = 0,   // not pinned on this build
+            .uiMouseButton = 0, .inputFeed = 0, .inputDeviceA = 0,
         };
 
         // ---------------------------------------------------- 1.26.70.03
@@ -334,7 +339,41 @@ namespace mc::game {
             .inventoryVtable    = 0x1503EEE30,   // RVA 0x103EEE30, slot7 getItem
             .photoCheck         = 0x14315ACF0,   // RVA 0x315acf0
             .photoHas           = 0x1420CB5F0,   // RVA 0x20cb5f0
+            .photoTexDraw       = 0x145EE877A,   // RVA 0x5ee877a (71: 0x5f0dc2a)
+            .photoTexGen        = 0x145EE4810,   // RVA 0x5ee4810 (71: 0x5f09cc0)
+            .photoTexPair       = 0x145EE4822,   // RVA 0x5ee4822 movabs pair
+            .photoTexRegister   = 0x14303AB60,   // RVA 0x303ab60 (71: 0x3060020)
             .entitySpawn        = 0x1426DD7F0,   // RVA 0x26dd7f0 (71: 0x2702810)
+            .agentGate1         = 0x1432B6162,   // RVA 0x32b6162 je (education level)
+            .agentGate2         = 0x1432B6194,   // RVA 0x32b6194 je (code builder)
+            .codebuilderRegGate = 0x1426F5DCD,   // RVA 0x26f5dcd je (education cmd registration)
+            .codebuilderAvailMask = 0x1426D1486, // RVA 0x26d1486 mask byte (AvailableCommands flags filter)
+            .codebuilderOpenScreen = 0x140EC2E00, // RVA 0xec2e00 Code Builder screen opener
+            .codebuilderScreenLayout = 0x140E6F7A0, // RVA 0xe6f7a0 screen layout (null-root guard)
+            .codebuilderFlagsClearGate = 0x1426B0439, // RVA 0x26b0439 je (registration flags bits1-3 clear)
+            .agentReuseGate     = 0x1432B63AF,   // RVA 0x32b63af je (spawn body existing-agent reuse)
+            .agentCreateReuseGate = 0x1426FEC31, // RVA 0x26fec31 je (/agent create existing-agent reuse)
+            .webviewGateSingleton = 0x153958CF8, // RVA 0x13958cf8 .data NonOwner object ptr (alive -0x10, ctrl -0x8)
+            .webviewGateTrueStub  = 0x1401161D0, // RVA 0x1161d0 return-true stub (same RVA on 71)
+            .webviewSystemVtable  = 0x1502718F8, // RVA 0x102718f8 WebviewSystem vtable
+            .webviewSystemBaseCtor = 0x141124490, // RVA 0x1124490 base ctor(this, std::string&&)
+            .webviewNavigate       = 0x14166AA70, // RVA 0x166aa70 controller navigate(this, &url); root at this+0xbf0
+            .webviewHolderInit     = 0x14125CD60, // RVA 0x125cd60 holder init step (gate vtable+0x38, store inner+0x16b0)
+            .textPacketFactory     = 0x14607E100, // RVA 0x607e100 TextPacket factory (sendChat tail)
+            .textPacketDtor        = 0x141611F20, // RVA 0x1611f20 packet dtor helper (packet + 0x30)
+            .textPacketBaseVtable  = 0x15034A960, // RVA 0x1034a960 base vtable stored before dtor
+            .gameSizedDelete       = 0x1500BAE10, // RVA 0x100bae10 sized operator delete
+            .slashCommandHandler   = 0x1477082B0, // RVA 0x77082b0 typed slash-line handler
+            .commandExecute        = 0x1426EFC60, // RVA 0x26efc60 execute wrapper (holder,&out,&origin,&line,0x39,0)
+            .commandOriginVtableBase  = 0x1503A4720, // RVA 0x103a4720 origin vtable before uuid init
+            .commandOriginVtableFinal = 0x1503A4960, // RVA 0x103a4960 origin vtable after uuid init
+            .commandOriginUuidInit    = 0x141DC9CD0, // RVA 0x1dc9cd0 uuid init (origin+8, 0)
+            .commandOriginPlayerFn    = 0x141BB27D0, // RVA 0x1bb27d0 *(fn(player)) -> origin+0x18
+            .gameAllocatorGlobal      = 0x1538E3BF8, // RVA 0x138e3bf8 allocator object ptr (vcall +8 alloc)
+            .uiMouseButton      = 0x140B27CA0,   // RVA 0xb27ca0 (71: 0xb4cbe0)
+            .inputFeed          = 0x140F256C0,   // RVA 0xf256c0
+            .inputDeviceA       = 0x1539AC070,   // RVA 0x139ac070
+            .inputFeedHasData   = true,
         };
 
         // ---------------------------------------------------- 1.26.71.01
@@ -495,7 +534,47 @@ namespace mc::game {
             .inventoryVtable    = 0x150417060,   // RVA 0x10417060 (70: 0x103EEE30), slot7 getItem
             .photoCheck         = 0x1431801B0,   // RVA 0x31801b0 (70: 0x315acf0)
             .photoHas           = 0x1420F0610,   // RVA 0x20f0610 (70: 0x20cb5f0)
+            .photoTexDraw       = 0x145F0DC2A,   // RVA 0x5f0dc2a
+            .photoTexGen        = 0x145F09CC0,   // RVA 0x5f09cc0
+            .photoTexPair       = 0x145F09CD2,   // RVA 0x5f09cd2 movabs pair
+            .photoTexRegister   = 0x143060020,   // RVA 0x3060020
             .entitySpawn        = 0x142702810,   // RVA 0x2702810 (70: 0x26dd7f0)
+            .agentGate1         = 0x1432DB622,   // RVA 0x32db622 je (education level)
+            .agentGate2         = 0x1432DB654,   // RVA 0x32db654 je (code builder)
+            .codebuilderRegGate = 0x14271ADED,   // RVA 0x271aded je (education cmd registration)
+            .codebuilderAvailMask = 0x1426F64A6, // RVA 0x26f64a6 mask byte (AvailableCommands flags filter)
+            .codebuilderOpenScreen = 0x140EE7D70, // RVA 0xee7d70 Code Builder screen opener
+            .codebuilderScreenLayout = 0x140E94710, // RVA 0xe94710 screen layout (null-root guard)
+            .codebuilderFlagsClearGate = 0x1426D5459, // RVA 0x26d5459 je (registration flags bits1-3 clear)
+            .agentReuseGate     = 0x1432DB86F,   // RVA 0x32db86f je (spawn body existing-agent reuse)
+            .agentCreateReuseGate = 0x142723C51, // RVA 0x2723c51 je (/agent create existing-agent reuse)
+            .webviewGateSingleton = 0x153980CF8, // RVA 0x13980cf8 .data NonOwner object ptr (alive -0x10, ctrl -0x8)
+            .webviewGateTrueStub  = 0x1401161D0, // RVA 0x1161d0 return-true stub (same RVA on 70)
+            .webviewSystemVtable  = 0x150299AF8, // RVA 0x10299af8 WebviewSystem vtable
+            .webviewSystemBaseCtor = 0x141149400, // RVA 0x1149400 base ctor(this, std::string&&)
+            .webviewNavigate       = 0x14168FA00, // RVA 0x168fa00 controller navigate(this, &url); root at this+0xbf0
+            .webviewHolderInit     = 0x141281CF0, // RVA 0x1281cf0 holder init step (gate vtable+0x38, store inner+0x16b0)
+            .companionServiceFactory = 0x14267F080, // RVA 0x267f080 companion service factory(owner, out shared_ptr)
+            .companionPayloadHandler = 0x142682D90, // RVA 0x2682d90 payload handler(service, &json string)
+            .companionSetResponseCallback = 0x1426860E0, // RVA 0x26860e0 set command response callback
+            .companionResponseCallbackVtable = 0x15029A080, // RVA 0x1029a080 response functor vtable (setup 0x9409ea)
+            .textPacketFactory     = 0x1460A35B0, // RVA 0x60a35b0 TextPacket factory (sendChat tail)
+            .textPacketDtor        = 0x141636EB0, // RVA 0x1636eb0 packet dtor helper (packet + 0x30)
+            .textPacketBaseVtable  = 0x150372B90, // RVA 0x10372b90 base vtable stored before dtor
+            .gameSizedDelete       = 0x1500E0EC0, // RVA 0x100e0ec0 sized operator delete
+            .slashCommandHandler   = 0x14772D4E0, // RVA 0x772d4e0 typed slash-line handler
+            .commandExecute        = 0x142714C80, // RVA 0x2714c80 execute wrapper (holder,&out,&origin,&line,0x39,0)
+            .commandOriginVtableBase  = 0x1503CC960, // RVA 0x103cc960 origin vtable before uuid init
+            .commandOriginVtableFinal = 0x1503CCBA0, // RVA 0x103ccba0 origin vtable after uuid init
+            .commandOriginUuidInit    = 0x141DEECF0, // RVA 0x1deecf0 uuid init (origin+8, 0)
+            .commandOriginPlayerFn    = 0x141BD77F0, // RVA 0x1bd77f0 *(fn(player)) -> origin+0x18
+            .gameAllocatorGlobal      = 0x15390BBF8, // RVA 0x1390bbf8 allocator object ptr (vcall +8 alloc)
+            // Menu mouse sinks (findings-menu-input-path.md): GameInput
+            // polling + WndProc handler both feed these two.
+            .uiMouseButton      = 0x140B4CBE0,   // RVA 0xb4cbe0
+            .inputFeed          = 0x140F4A630,   // RVA 0xf4a630
+            .inputDeviceA       = 0x1539D4070,   // RVA 0x139d4070 (menu device)
+            .inputFeedHasData   = true,
         };
 
 
@@ -673,7 +752,13 @@ namespace mc::game {
             // itself (same 5-arg ABI, no post-spawn notification).
             .photoCheck         = 0x141D17A90,   // RVA 0x1d17a90
             .photoHas           = 0x141B1C9E0,   // RVA 0x1b1c9e0
+            .photoTexDraw       = 0x143CCD701,   // RVA 0x3ccd701
+            .photoTexGen        = 0x143CC95E1,   // RVA 0x3cc95e1
+            .photoTexPair       = 0x143CC95F3,   // RVA 0x3cc95f3 movabs pair
+            .photoTexRegister   = 0x141ED3C50,   // RVA 0x1ed3c50
             .entitySpawn        = 0x143249220,   // RVA 0x3249220 (core)
+            .uiMouseButton = 0, .inputFeed = 0, .inputDeviceA = 0,
+            .inputFeedA         = 0x140CAEC10,   // RVA 0xcaec10 deviceA-specialised feed
             // Entity offsets: 71 defaults except the factory member
             // (Level+0x5d0), the alias target (node+0xe8 identifier
             // instead of the +0x170 string) and the core prologue.
@@ -849,7 +934,14 @@ namespace mc::game {
             // signature-matched + /summon caller. Same semantics/ABI as 71.
             .photoCheck         = 0x141909D10,   // RVA 0x1909d10
             .photoHas           = 0x142AB1490,   // RVA 0x2ab1490
+            .photoTexDraw       = 0x1434DC686,   // RVA 0x34dc686
+            .photoTexGen        = 0x1434D801C,   // RVA 0x34d801c
+            .photoTexPair       = 0x1434D802D,   // RVA 0x34d802d movabs pair
+            .photoTexRegister   = 0x142F8C6B0,   // RVA 0x2f8c6b0
             .entitySpawn        = 0x1416B3210,   // RVA 0x16b3210 (core 0x16b3300)
+            .inputFeed          = 0x14172A360,   // RVA 0x172a360
+            .inputDeviceA       = 0x14F640CA8,   // RVA 0xf640ca8
+            .inputFeedHasData   = false,         // no data argument on Education
             // Entity offsets: this older branch shifts most of them. The
             // Level->factory member offset is unpinned, so levelFactory=0
             // selects the Level vtable+0x8f8 getter the spawn core calls;

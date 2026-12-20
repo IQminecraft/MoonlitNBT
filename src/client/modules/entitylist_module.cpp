@@ -16,7 +16,10 @@
 #include "../itemreg.hpp"
 #include "../player.hpp"
 #include "clickgui.hpp"
+#include "hud_editor.hpp"
 #include "itemlist_module.hpp"
+#include "blocknbtkeys_module.hpp"
+#include "nbtkeys_module.hpp"
 
 #include <windows.h>
 
@@ -190,6 +193,10 @@ namespace mc::modules {
         // Same dispatcher gate as ItemList: the request slot is consumed in
         // onRenderPost, which must run even while the feature is off.
         setDispatchWhenDisabled(true);
+        // The definition map lives on the world's Level: greyed out on the menu.
+        setRequiresWorld(true);
+        // Button, not a toggle: no ON/OFF row, `enabled` is not persisted.
+        setPressToOpen(true);
         g_instance = this;
     }
 
@@ -264,6 +271,15 @@ namespace mc::modules {
         }
         if (auto* items = ItemList::instance(); items && items->isOpen()) {
             items->requestClose();
+        }
+        if (auto* nbtkeys = NbtKeys::instance(); nbtkeys && nbtkeys->isOpen()) {
+            nbtkeys->requestClose();
+        }
+        if (auto* block = BlockNbtKeys::instance(); block && block->isOpen()) {
+            block->requestClose();
+        }
+        if (auto* editor = HudEditor::instance(); editor && editor->isOpen()) {
+            editor->setEnabled(false);
         }
         open_ = true;
         if (!loaded_) reloadTimer_ = 0.0f;
@@ -371,6 +387,11 @@ namespace mc::modules {
             void* fn = nullptr;
             mem::safeRead(node + e.nodeSpawnFn, &fn, sizeof(fn));
             entry.summonable = fn != nullptr && mem::inMainModule(fn);
+            // minecraft:agent has no factory fn in the node, but the
+            // spawn core special-cases its type into the agent path
+            // (spawner required); commands::spawnNow passes the
+            // ServerPlayer as spawner for it. Show it as spawnable.
+            if (entry.id == "minecraft:agent") entry.summonable = true;
             std::uint8_t aliasFlag = 0;
             mem::safeRead(node + e.nodeAliasFlag, &aliasFlag,
                           sizeof(aliasFlag));

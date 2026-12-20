@@ -51,7 +51,10 @@ namespace mc::edu {
 
     // Render bridge integration (game thread).
     void noteWorldFrame();                 // from InGamePlayScreen::render
-    void beginUiFrame(void* screenContext); // from UIScene::render, before original
+    // Returns true when it fed the input bridge and began the input frame
+    // (the Play button is showing), so the render bridge's menu frame must
+    // reuse that state instead of beginning the frame a second time.
+    bool beginUiFrame(void* screenContext); // from UIScene::render, before original
     void draw();                           // from flushText, before draw::flush
     void endUiFrame();                     // from UIScene::render, after original
 

@@ -156,6 +156,11 @@ namespace mc::draw {
         return ok;
     }
 
+    void clearQueue() {
+        std::scoped_lock lock(g_mutex);
+        g_commands.clear();
+    }
+
     void shutdown() {
         // The process is unloading the client: drop the cached ItemStacks WITHOUT
         // calling game code (the items may already be gone).

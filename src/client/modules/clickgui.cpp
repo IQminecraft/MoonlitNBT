@@ -6,7 +6,10 @@
 #include "../../core/log.hpp"
 #include "../draw/render_bridge.hpp"
 #include "entitylist_module.hpp"
+#include "hud_editor.hpp"
 #include "itemlist_module.hpp"
+#include "blocknbtkeys_module.hpp"
+#include "nbtkeys_module.hpp"
 
 #include <windows.h>
 
@@ -33,6 +36,10 @@ namespace mc::modules {
         constexpr draw::Color kTextDim     = draw::Color::rgba(0x98A2B4FF);
         constexpr draw::Color kAccent      = draw::Color::rgba(0x4FC3F7FF);
         constexpr draw::Color kEnabled     = draw::Color::rgba(0x8CE99AFF);
+        // World-required module while on the main menu: visibly grey, and the
+        // row refuses clicks (see drawModuleRow).
+        constexpr draw::Color kUnavailable = draw::Color::rgba(0x5A6270FF);
+        constexpr draw::Color kRowUnavailable = draw::Color::rgba(0x14161C99);
         constexpr draw::Color kCursor      = draw::Color::rgba(0xFFFFFFFF);
 
         ClickGui* g_instance = nullptr;
@@ -51,6 +58,7 @@ namespace mc::modules {
                   "Horion 方式のクリック GUI。Insert で開閉し、行をクリックでモジュールを "
                   "トグル、行を展開すると設定を編集できます。",
                   VK_INSERT) {
+        setPersistEnabled(false);
         addBool("Show Tooltips", &showTooltips_,
                 "モジュール行にホバーしたとき説明を表示します");
         g_instance = this;
@@ -67,9 +75,20 @@ namespace mc::modules {
             list->requestClose();
             log::info("ClickGui: Items UI を閉じます (同時表示しない)");
         }
+        if (auto* editor = HudEditor::instance(); editor && editor->isOpen()) {
+            editor->setEnabled(false);
+        }
         if (auto* entities = EntityList::instance(); entities && entities->isOpen()) {
             entities->requestClose();
             log::info("ClickGui: Entities UI を閉じます (同時表示しない)");
+        }
+        if (auto* nbtkeys = NbtKeys::instance(); nbtkeys && nbtkeys->isOpen()) {
+            nbtkeys->requestClose();
+            log::info("ClickGui: NbtKeys UI を閉じます (同時表示しない)");
+        }
+        if (auto* block = BlockNbtKeys::instance(); block && block->isOpen()) {
+            block->requestClose();
+            log::info("ClickGui: BlockNbtKeys UI を閉じます (同時表示しない)");
         }
         log::info("ClickGui: 開きました (カーソル解放は renderbridge が行います)");
     }
@@ -109,7 +128,16 @@ namespace mc::modules {
 
     bool ClickGui::handleKey(int vk) {
         if (!enabled()) return false;
-        if (!listeningKey_) return false;
+        if (!listeningKey_) {
+            // Esc closes the GUI (the settings button / Insert reopen it).
+            // This matters on the main menu, where there is no pause screen
+            // for Esc to fall through to.
+            if (vk == VK_ESCAPE) {
+                setEnabled(false);
+                return true;
+            }
+            return false;
+        }
         if (vk == VK_ESCAPE) {
             listeningKey_ = false;
             keybindTarget_ = nullptr;
@@ -223,20 +251,39 @@ namespace mc::modules {
                                  const gameinput::State& in) {
         const float a = alphaOf(openFrames_);
         const bool hover = row.contains(in.mouseX, in.mouseY);
+        // A world-required module (ItemList / EntityList) cannot run from the
+        // main menu: grey the row and refuse the click below. Everything else
+        // (NoPhotoTransfer, HUD, Eject, ...) stays usable before entering a
+        // world, which is the point of opening the GUI from the menu.
+        const bool unavailable = module.requiresWorld() && !renderbridge::inWorld();
         if (hover) {
-            draw::fillRect(row, fade(kRowHover, a));
+            draw::fillRect(row, fade(unavailable ? kRowUnavailable : kRowHover, a));
             hovered_ = &module;
             hoveredRow_ = row;
         } else {
-            draw::fillRect(row, fade(kRow, a * 0.6f));
+            draw::fillRect(row, fade(unavailable ? kRowUnavailable : kRow, a * 0.6f));
         }
 
-        const draw::Color nameColor = module.enabled() ? fade(kEnabled, a) : fade(kText, a);
+        // Press-to-open rows (ItemList / EntityList / NbtKeys / HUD Editor)
+        // are buttons: no ON/OFF, and the name is not tinted by `enabled`
+        // (the list windows' gate is always on, the editor's flag is the
+        // window itself -- neither is a state to display).
+        const bool button = module.pressToOpen();
+        const draw::Color nameColor = unavailable ? fade(kUnavailable, a)
+                                      : !button && module.enabled()
+                                          ? fade(kEnabled, a)
+                                          : fade(kText, a);
         draw::text(row, module.name(), nameColor, kTextSize, draw::Align::Left);
-        draw::text(row, module.enabled() ? "ON" : "off",
-                   module.enabled() ? fade(kAccent, a) : fade(kTextDim, a), kTextSize,
-                   draw::Align::Right);
-        // Expand marker just left of the ON/off text.
+        draw::text(row,
+                   unavailable ? "---"
+                   : button    ? "開く"
+                               : (module.enabled() ? "ON" : "off"),
+                   unavailable ? fade(kUnavailable, a)
+                   : button    ? fade(kAccent, a)
+                   : module.enabled() ? fade(kAccent, a)
+                                      : fade(kTextDim, a),
+                   kTextSize, draw::Align::Right);
+        // Expand marker just left of the ON/off (or open-button) text.
         const draw::Rect expand{row.right() - 34.0f, row.y, 12.0f, row.h};
         draw::text(expand, expanded_ == &module ? "v" : ">", fade(kTextDim, a), kTextSize,
                    draw::Align::Center, false);
@@ -244,7 +291,12 @@ namespace mc::modules {
         // ---- click: right strip expands, the rest toggles the module.
         if (gameinput::leftClickAvailable() && hover) {
             gameinput::consumeLeftClick();
-            if (expand.contains(in.mouseX, in.mouseY)) {
+            if (unavailable) {
+                // Swallowed on purpose: a greyed row must not toggle, open its
+                // window, or let the click fall through to the menu behind it.
+                // Right-click still expands the settings.
+                log::info("ClickGui: {} はワールド入場後に使用できます", module.name());
+            } else if (expand.contains(in.mouseX, in.mouseY)) {
                 expanded_ = (expanded_ == &module) ? nullptr : &module;
             } else if (&module == ItemList::instance()) {
                 // The item browser is its own window now: this row OPENS it and
@@ -257,6 +309,20 @@ namespace mc::modules {
                 module.setEnabled(true);
                 if (auto* entities = EntityList::instance()) entities->requestOpen({});
                 log::info("ClickGui: EntityList 行 -> Entities UI を開きます");
+            } else if (&module == NbtKeys::instance()) {
+                module.setEnabled(true);
+                if (auto* nbtkeys = NbtKeys::instance()) nbtkeys->requestOpen();
+                log::info("ClickGui: NbtKeys 行 -> NbtKeys UI を開きます");
+            } else if (&module == BlockNbtKeys::instance()) {
+                module.setEnabled(true);
+                if (auto* block = BlockNbtKeys::instance()) block->requestOpen();
+                log::info("ClickGui: BlockNbtKeys 行 -> BlockNbtKeys UI を開きます");
+            } else if (&module == HudEditor::instance()) {
+                // Opens the editor (its onEnable closes this GUI). Not a
+                // toggle: from here it can only be opening, and the
+                // editor's own Esc / Insert closes it.
+                module.setEnabled(true);
+                log::info("ClickGui: HUD Editor 行 -> HUD Editor を開きます");
             } else {
                 module.toggle();
             }
@@ -276,7 +342,11 @@ namespace mc::modules {
             const bool hover = row.contains(in.mouseX, in.mouseY);
             if (hover) draw::fillRect(row, fade(kRowHover, a * 0.8f));
 
-            draw::text(row, s.name, fade(kTextDim, a), kTextSize, draw::Align::Left, false);
+            // Action rows are buttons: accent the name so they do not
+            // read as another value setting.
+            draw::text(row, s.name,
+                       fade(s.type == SettingType::Action ? kAccent : kTextDim, a),
+                       kTextSize, draw::Align::Left, false);
 
             std::string value;
             if (s.isKeybind) {
@@ -315,7 +385,11 @@ namespace mc::modules {
 
     void ClickGui::drawTooltip(const draw::Rect& hoveredRow, IModule& module) {
         const float a = alphaOf(openFrames_);
-        const std::string& desc = module.description();
+        std::string desc = module.description();
+        if (module.requiresWorld() && !renderbridge::inWorld()) {
+            if (!desc.empty()) desc += " ";
+            desc += "(ワールド入場後に使用できます)";
+        }
         if (desc.empty()) return;
 
         const float pad = 5.0f;

@@ -145,6 +145,21 @@ namespace mc::sig {
                 false, true,
             },
             {
+                "GameMode::useItemOn",
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 58 05 00 00 48 8D AC 24 80 00 00 00 48 C7 85 D0 04 00 00 FE FF FF FF 4C 89 CF 4D 89 C7",
+                false, true,
+            },
+            {
+                "GameMode::startDestroyBlock",
+                "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 78 4C 89 CB 44 89 C5",
+                false, true,
+            },
+            {
+                "GameMode::continueDestroyBlock",
+                "55 41 57 41 56 41 54 56 57 53 48 83 EC 78 48 8D 6C 24 70 48 C7 45 00 FE FF FF FF 44 89 C3 48 89 D7 48 89 CE 48 8B 49 08",
+                false, true,
+            },
+            {
                 "Player::swing",
                 "56 57 55 53 48 81 EC 88 00 00 00 44 89 C7 89 D3 48 89 CE "
                 "80 B9 75 04 00 00 01 ?? ?? 8B AE 48 04 00 00 "
@@ -285,6 +300,21 @@ namespace mc::sig {
                 "48 8D AC 24 ?? ?? ?? ?? 48 C7 85 ?? ?? ?? ?? FE FF FF FF "
                 "44 89 CB 4C 89 85 ?? ?? ?? ?? 49 89 D4 48 89 CE "
                 "C6 85 ?? ?? ?? ?? 00 48 8B 0D",
+                false, true,
+            },
+            {
+                "GameMode::useItemOn",
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 58 05 00 00 48 8D AC 24 80 00 00 00 48 C7 85 D0 04 00 00 FE FF FF FF 4D 89 CD 4D 89 C6",
+                false, true,
+            },
+            {
+                "GameMode::startDestroyBlock",
+                "41 57 41 56 56 57 55 53 48 81 EC 88 00 00 00 4C 89 CB 44 89 C5 48 89 D6",
+                false, true,
+            },
+            {
+                "GameMode::continueDestroyBlock",
+                "55 41 57 41 56 41 54 56 57 53 48 81 EC 80 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 F8 FE FF FF FF 44 89 C3 48 89 D7 48 89 CE 48 8B 49 08",
                 false, true,
             },
             {
@@ -440,6 +470,21 @@ namespace mc::sig {
                 "48 8D AC 24 80 00 00 00 48 C7 85 20 06 00 00 FE FF FF FF "
                 "4C 89 C3 49 89 D6 48 89 CE C6 85 1F 06 00 00 00 "
                 "48 8B 0D ?? ?? ?? ?? 48 8B 01",
+                false, true,
+            },
+            {
+                "GameMode::useItemOn",
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 58 05 00 00 48 8D AC 24 80 00 00 00 48 C7 85 D0 04 00 00 FE FF FF FF 4D 89 CF 4D 89 C6",
+                false, true,
+            },
+            {
+                "GameMode::startDestroyBlock",
+                "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 78 4C 89 CB",
+                false, true,
+            },
+            {
+                "GameMode::continueDestroyBlock",
+                "41 57 41 56 41 54 56 57 55 53 48 83 EC 30 44 89 C3 48 89 D6",
                 false, true,
             },
             {

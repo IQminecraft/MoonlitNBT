@@ -49,6 +49,21 @@ namespace mc::inputhook {
         bool        g_chatOpen = false;
         DWORD       g_lastKeyTick = 0;
 
+        // Lock-free mirror of the chat state for the keybind paths (render
+        // thread drain + worker hotkey poll), which must not take g_mutex
+        // on every key / poll. Updated wherever g_chatOpen changes.
+        std::atomic<bool>  g_chatOpenAtomic{false};
+        std::atomic<DWORD> g_chatClosedTick{0};
+        std::atomic<DWORD> g_lastKeyTickAtomic{0};
+
+        void noteChatOpen(bool open) {
+            g_chatOpenAtomic.store(open, std::memory_order_relaxed);
+            if (!open) {
+                g_chatClosedTick.store(GetTickCount(),
+                                       std::memory_order_relaxed);
+            }
+        }
+
         // Chat is opened by 'T' (and '/' opens it pre-filled with a slash). Both
         // are handled, but '/' is not tracked into `g_pending` because the game
         // inserts the slash itself.
@@ -127,6 +142,9 @@ namespace mc::inputhook {
             // `active()` is false and this keyboard path remains the interceptor
             // instead of leaving the command fail-open.
             if (mc::flags::get().sendHook >= 2 && mc::chatinput::active()) {
+                g_chatOpen = false;
+                noteChatOpen(false);
+                g_pending.clear();
                 return CallNextHookEx(g_hook, code, wparam, lparam);
             }
 
@@ -175,6 +193,7 @@ namespace mc::inputhook {
             const bool fromTypingIsCommand = commands::isClientCommand(typedSoFar);
 
             g_chatOpen = false;
+            noteChatOpen(false);
             g_pending.clear();
 
             if (ours) {
@@ -279,6 +298,53 @@ namespace mc::inputhook {
             // game's key array while this mode is active, so no key is delivered
             // twice.
             if (gameinput::hookInputActive()) {
+                // Windows / system shortcuts must keep working while our UI
+                // is open. Swallowing every key here also swallowed the Win
+                // key itself, Win+Shift+S, Alt+Tab and Alt+F4, because a
+                // low-level hook returning 1 stops the key before the shell
+                // sees it. Pass the modifier keys and anything pressed while
+                // Win or Alt is held straight through; the UI does not use
+                // those combinations. PrintScreen is likewise the shell's.
+                const bool winDown =
+                    (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
+                    (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+                const bool altDown =
+                    (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+                if (vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS ||
+                    vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU ||
+                    vk == VK_SNAPSHOT || winDown || altDown ||
+                    wparam == WM_SYSKEYDOWN) {
+                    return CallNextHookEx(g_hook, code, wparam, lparam);
+                }
+                // Ctrl+V pastes into the search box instead of typing "v".
+                // Other Ctrl combinations are swallowed without producing a
+                // character, so they neither pollute the search nor reach
+                // the game as movement/action keys.
+                if (ctrlDown()) {
+                    if (vk == 'V' || vk == 'v') {
+                        if (OpenClipboard(nullptr)) {
+                            if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+                                if (const auto* w =
+                                        static_cast<const wchar_t*>(
+                                            GlobalLock(h))) {
+                                    int pushed = 0;
+                                    for (const wchar_t* q = w;
+                                         *q && pushed < 100; ++q) {
+                                        if (*q == L'\r' || *q == L'\n') break;
+                                        if (*q >= 0x20 && *q != 0x7F) {
+                                            gameinput::pushChar(
+                                                static_cast<std::uint32_t>(*q));
+                                            ++pushed;
+                                        }
+                                    }
+                                    GlobalUnlock(h);
+                                }
+                            }
+                            CloseClipboard();
+                        }
+                    }
+                    return 1;
+                }
                 gameinput::pushKey(static_cast<int>(vk), isDown);
                 if (const char c = translate(vk, shiftDown()); c) {
                     gameinput::pushChar(
@@ -315,9 +381,11 @@ namespace mc::inputhook {
             // closed; otherwise a forgotten box would capture unrelated input.
             if (g_chatOpen && now - g_lastKeyTick > 120000) {
                 g_chatOpen = false;
+                noteChatOpen(false);
                 g_pending.clear();
             }
             g_lastKeyTick = now;
+            g_lastKeyTickAtomic.store(now, std::memory_order_relaxed);
 
             // ---- VK_PACKET: a character delivered directly, not a virtual key.
             //
@@ -409,6 +477,7 @@ namespace mc::inputhook {
             // ---- opening the chat
             if (!g_chatOpen && isChatOpenKey(vk) && !ctrlDown()) {
                 g_chatOpen = true;
+                noteChatOpen(true);
                 g_pending.clear();
                 // '/' pre-fills a slash; the game adds it, so mirror that.
                 if (vk == VK_OEM_2) g_pending = "/";
@@ -423,6 +492,7 @@ namespace mc::inputhook {
             switch (vk) {
             case VK_ESCAPE:
                 g_chatOpen = false;
+                noteChatOpen(false);
                 g_pending.clear();
                 return CallNextHookEx(g_hook, code, wparam, lparam);
 
@@ -475,6 +545,18 @@ namespace mc::inputhook {
         // in window.hpp handles that without the "title contains Minecraft"
         // substring test this used to carry (C-06).
 
+        // Is a SCREEN point inside the published panel rectangle? Converts
+        // through the foreground window's client area, the same conversion
+        // the menu frame polls the cursor with.
+        [[nodiscard]] bool insideBlockedPanel(POINT screenPt) {
+            if (!gameinput::blockedRectActive()) return false;
+            HWND fg = GetForegroundWindow();
+            if (!fg) return false;
+            POINT pt = screenPt;
+            if (!ScreenToClient(fg, &pt)) return false;
+            return gameinput::pointInBlockedRectClient(pt.x, pt.y);
+        }
+
         LRESULT CALLBACK mouseProc(int code, WPARAM wparam, LPARAM lparam) {
             const HookTimer timer;
             if (code != HC_ACTION) return CallNextHookEx(g_mouseHook, code, wparam, lparam);
@@ -504,11 +586,15 @@ namespace mc::inputhook {
                 return 1;
             }
             case WM_RBUTTONDOWN:
-                gameinput::setRightButton(true);
+            case WM_RBUTTONUP: {
+                gameinput::setRightButton(wparam == WM_RBUTTONDOWN);
+                // Inside the settings panel the click is ours: swallow it
+                // so it cannot press a game menu button behind the panel.
+                // Outside keeps the previous pass-through.
+                const auto* m = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+                if (insideBlockedPanel(m->pt)) return 1;
                 break;
-            case WM_RBUTTONUP:
-                gameinput::setRightButton(false);
-                break;
+            }
             case WM_LBUTTONDOWN:
             case WM_LBUTTONUP: {
                 // The hook only exists while one of our windows is open (see
@@ -520,6 +606,15 @@ namespace mc::inputhook {
                 // click that activates ANOTHER window left that window unusable
                 // ("別タブでマウスが反応しない").
                 const auto* m = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+                if (gameinput::blockedRectActive()) {
+                    // Menu settings panel open: consume clicks INSIDE the
+                    // panel (they must not press the game's buttons behind
+                    // it); outside clicks keep their previous handling and
+                    // pass through to the game.
+                    gameinput::setLeftButton(wparam == WM_LBUTTONDOWN);
+                    if (insideBlockedPanel(m->pt)) return 1;
+                    return CallNextHookEx(g_mouseHook, code, wparam, lparam);
+                }
                 HWND target = WindowFromPoint(m->pt);
                 DWORD targetPid = 0;
                 if (target) GetWindowThreadProcessId(target, &targetPid);
@@ -591,6 +686,22 @@ namespace mc::inputhook {
 
     bool active() { return g_active.load(); }
 
+    bool chatTextInputActive() {
+        const DWORD now = GetTickCount();
+        if (g_chatOpenAtomic.load(std::memory_order_relaxed)) {
+            // Same ~2 minute stale-box rule as the hook itself: a chat
+            // closed by mouse / disconnect never sends Enter or Esc.
+            const DWORD last =
+                g_lastKeyTickAtomic.load(std::memory_order_relaxed);
+            if (last == 0 || now - last <= 120000) return true;
+        }
+        // Grace after Enter/Esc closed the box: that key event is still
+        // in the render bridge's queue and must not fire a keybind.
+        const DWORD closed =
+            g_chatClosedTick.load(std::memory_order_relaxed);
+        return closed != 0 && now - closed < 350;
+    }
+
     void serviceClose() {
         // DISABLED ON PURPOSE -- see the note in `handleEnter`.
         //
@@ -617,7 +728,7 @@ namespace mc::inputhook {
     // EVERY top-level window of this process is subclassed: the live test showed
     // the foreground window receiving only WM_MOUSEMOVE while the game still
     // attacked, so the input is delivered to a window other than the one we had.
-    constexpr int     kMaxSubclass = 8;
+    constexpr int     kMaxSubclass = 32;
     HWND              g_subclassHwnd[kMaxSubclass]{};
     WNDPROC           g_oldWndProc[kMaxSubclass]{};
     int               g_subclassCount{0};
@@ -699,6 +810,24 @@ namespace mc::inputhook {
     LRESULT CALLBACK uiWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         const int idx = subclassIndex(hwnd);
         if (g_uiOwned.load(std::memory_order_relaxed) && mouseMsgName(msg) != nullptr) {
+            if (gameinput::blockedRectActive() && msg != WM_INPUT) {
+                // Menu settings panel: consume only clicks inside the
+                // panel; outside clicks pass to the game as before.
+                // WM_POINTER* carries SCREEN coordinates, the rest client.
+                POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                if (msg == WM_POINTERDOWN || msg == WM_POINTERUP ||
+                    msg == WM_POINTERUPDATE) {
+                    ScreenToClient(hwnd, &pt);
+                }
+                if (!gameinput::pointInBlockedRectClient(pt.x, pt.y)) {
+                    if (msg == WM_MOUSEMOVE) {
+                        gameinput::setMousePixels(pt.x, pt.y);
+                    }
+                    return CallWindowProcW(
+                        idx >= 0 ? g_oldWndProc[idx] : DefWindowProcW, hwnd,
+                        msg, wparam, lparam);
+                }
+            }
             handleOurWindowMessage(msg, wparam, lparam);
             return 0;   // swallowed while one of our windows owns the mouse
         }
@@ -710,6 +839,7 @@ namespace mc::inputhook {
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
         if (pid != GetCurrentProcessId()) return TRUE;
+        if (subclassIndex(hwnd) >= 0) return TRUE;
         if (g_subclassCount >= kMaxSubclass) return FALSE;
         const LONG_PTR old =
             SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&uiWndProc));
@@ -727,8 +857,24 @@ namespace mc::inputhook {
     }
 
     void installUiSubclass() {
-        if (g_subclassCount != 0) return;
+        // Re-scanned periodically while owned (throttled): the game creates
+        // child windows (CoreWindow / swapchain surface) that receive the
+        // pointer messages the top-level window never sees, and they can
+        // appear after the panel opens. enumGameWindows dedups.
+        static std::uint64_t s_lastScan = 0;
+        const std::uint64_t now = GetTickCount64();
+        if (g_subclassCount != 0 && now - s_lastScan < 500) return;
+        s_lastScan = now;
         EnumWindows(&enumGameWindows, 0);
+        // Child windows of every subclassed top-level window: pointer
+        // input for the menu UI is delivered there, bypassing the
+        // top-level subclass entirely (click-through behind the panel).
+        const int topCount = g_subclassCount;
+        for (int i = 0; i < topCount && g_subclassCount < kMaxSubclass; ++i) {
+            if (g_subclassHwnd[i]) {
+                EnumChildWindows(g_subclassHwnd[i], &enumGameWindows, 0);
+            }
+        }
         // EnumWindows only reports TOP-LEVEL windows. A raw-input / input-queue
         // window is very often MESSAGE-ONLY (a child of HWND_MESSAGE), which that
         // enumeration never sees -- and the live test's WM_INPUT traffic had to
@@ -740,6 +886,7 @@ namespace mc::inputhook {
             DWORD pid = 0;
             GetWindowThreadProcessId(msgOnly, &pid);
             if (pid != GetCurrentProcessId()) continue;
+            if (subclassIndex(msgOnly) >= 0) continue;
             const LONG_PTR old = SetWindowLongPtrW(msgOnly, GWLP_WNDPROC,
                                                    reinterpret_cast<LONG_PTR>(&uiWndProc));
             if (!old) continue;
@@ -779,10 +926,9 @@ namespace mc::inputhook {
 
     void setUiWindowOwned(bool owned) {
         const bool was = g_uiOwned.exchange(owned, std::memory_order_relaxed);
-        if (owned == was) return;
         if (owned) {
-            installUiSubclass();
-        } else {
+            installUiSubclass();   // throttled re-scan for new child windows
+        } else if (owned != was) {
             removeUiSubclass();
         }
     }

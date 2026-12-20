@@ -224,24 +224,31 @@ namespace mc::instance {
 
     void* clientInstance() { return g_state.snapshot().ci; }
 
-    void* guiData() {
-        const Snapshot s = g_state.snapshot();
-        if (s.trust != Trust::full || !s.inWorld || !s.ci) return nullptr;
-        const auto& p = game::P();
-        if (p.ciGuiData <= 0 || p.guiVtable == 0) return nullptr;
+    namespace {
+        void* guiDataImpl(bool requireInWorld) {
+            const Snapshot s = g_state.snapshot();
+            if (s.trust != Trust::full || (requireInWorld && !s.inWorld) || !s.ci)
+                return nullptr;
+            const auto& p = game::P();
+            if (p.ciGuiData <= 0 || p.guiVtable == 0) return nullptr;
 
-        void* gui = nullptr;
-        if (!mem::safeRead(static_cast<std::uint8_t*>(s.ci) + p.ciGuiData, &gui,
-                           sizeof(gui))) {
-            return nullptr;
+            void* gui = nullptr;
+            if (!mem::safeRead(static_cast<std::uint8_t*>(s.ci) + p.ciGuiData, &gui,
+                               sizeof(gui))) {
+                return nullptr;
+            }
+            if (!gui || mem::inMainModule(gui) || !mem::isReadable(gui, 8)) return nullptr;
+
+            std::uintptr_t vt = 0;
+            if (!mem::safeRead(gui, &vt, sizeof(vt))) return nullptr;
+            if (vt != reinterpret_cast<std::uintptr_t>(game::va(p.guiVtable))) return nullptr;
+            return gui;
         }
-        if (!gui || mem::inMainModule(gui) || !mem::isReadable(gui, 8)) return nullptr;
+    } // namespace
 
-        std::uintptr_t vt = 0;
-        if (!mem::safeRead(gui, &vt, sizeof(vt))) return nullptr;
-        if (vt != reinterpret_cast<std::uintptr_t>(game::va(p.guiVtable))) return nullptr;
-        return gui;
-    }
+    void* guiData() { return guiDataImpl(true); }
+
+    void* guiDataForMetrics() { return guiDataImpl(false); }
 
     void* localPlayer() {
         const Snapshot s = g_state.snapshot();

@@ -22,6 +22,8 @@
 //
 #include "module.hpp"
 
+#include "../draw/draw.hpp"
+
 namespace mc::modules {
 
     class HudModule : public IModule {
@@ -33,10 +35,36 @@ namespace mc::modules {
 
         static HudModule* instance();
 
+        // ---- HUD editor support
+        // Element positions are ordinary float settings, so they persist
+        // through MoonlitConfig.txt. ArrayList X = 0 keeps the legacy
+        // behaviour (anchored to the right edge); dragging it in the
+        // editor stores an explicit position.
+        [[nodiscard]] draw::Rect watermarkRect() const noexcept { return watermarkRect_; }
+        [[nodiscard]] draw::Rect arrayListRect() const noexcept { return arrayListRect_; }
+        [[nodiscard]] float watermarkX() const noexcept { return watermarkX_; }
+        [[nodiscard]] float watermarkY() const noexcept { return watermarkY_; }
+        [[nodiscard]] float arrayListX() const noexcept { return arrayListX_; }
+        [[nodiscard]] float arrayListY() const noexcept { return arrayListY_; }
+        // Direct assignment (no per-frame config save while dragging);
+        // the editor saves once on release.
+        void setWatermarkPos(float x, float y) noexcept {
+            watermarkX_ = x; watermarkY_ = y;
+        }
+        void setArrayListPos(float x, float y) noexcept {
+            arrayListX_ = x; arrayListY_ = y;
+        }
+
     private:
         void drawWatermark();
         void drawArrayList();
-        bool showArrayList_{true};
+        bool  showArrayList_{true};
+        float watermarkX_{4.0f};
+        float watermarkY_{4.0f};
+        float arrayListX_{0.0f};  // 0 = right-edge anchor (legacy)
+        float arrayListY_{4.0f};
+        draw::Rect watermarkRect_{};
+        draw::Rect arrayListRect_{};
     };
 
 } // namespace mc::modules

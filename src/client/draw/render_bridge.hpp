@@ -49,6 +49,14 @@ namespace mc::renderbridge {
     // The game scene render is currently on the stack (true inside the detour).
     [[nodiscard]] bool inGameRenderActive();
 
+    // A world scene rendered very recently, i.e. the player is in a world
+    // rather than on the main menu / world list / loading screen. This is a
+    // TIMESTAMP test, not the ClientInstance publication: that stays marked
+    // in-world after leaving a world (P1-8 keeps the world instance), so it
+    // cannot answer "are we on the menu right now". The ClickGui uses this
+    // to grey out world-required modules on the menu.
+    [[nodiscard]] bool inWorld();
+
     // True while the OS cursor is (or may be) VISIBLE for one of our UIs: the
     // game's release succeeded, or the Win32 fallback ran after it failed. The
     // self-drawn crosshair is drawn only when this is false.

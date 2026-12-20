@@ -3,6 +3,8 @@
 //
 #include "module.hpp"
 
+#include "config.hpp"
+
 #include "../../core/log.hpp"
 #include "../../core/perf.hpp"
 
@@ -46,7 +48,9 @@ namespace mc::modules {
     }
 
     void Setting::setBool(bool v) noexcept {
-        if (value) *static_cast<bool*>(value) = v;
+        if (!value) return;
+        *static_cast<bool*>(value) = v;
+        config::save();
     }
 
     void Setting::setInt(int v) noexcept {
@@ -54,12 +58,14 @@ namespace mc::modules {
         const int lo = static_cast<int>(std::lround(minValue));
         const int hi = static_cast<int>(std::lround(maxValue));
         *static_cast<int*>(value) = (hi > lo) ? std::clamp(v, lo, hi) : v;
+        config::save();
     }
 
     void Setting::setFloat(float v) noexcept {
         if (!value) return;
         *static_cast<float*>(value) =
             std::clamp(v, static_cast<float>(minValue), static_cast<float>(maxValue));
+        config::save();
     }
 
     void Setting::setEnumIndex(int index) noexcept {
@@ -68,8 +74,13 @@ namespace mc::modules {
         setInt(std::clamp(index, 0, n - 1));
     }
 
+    void Setting::triggerAction() {
+        if (type == SettingType::Action && action) action();
+    }
+
     void Setting::stepUp() {
         switch (type) {
+            case SettingType::Action: triggerAction(); break;
             case SettingType::Bool: setBool(!asBool()); break;
             case SettingType::Int:
                 setInt(asInt() + static_cast<int>(std::lround(step < 1.0 ? 1.0 : step)));
@@ -85,6 +96,7 @@ namespace mc::modules {
 
     void Setting::stepDown() {
         switch (type) {
+            case SettingType::Action: triggerAction(); break;
             case SettingType::Bool: setBool(!asBool()); break;
             case SettingType::Int:
                 setInt(asInt() - static_cast<int>(std::lround(step < 1.0 ? 1.0 : step)));
@@ -102,6 +114,7 @@ namespace mc::modules {
 
     std::string Setting::valueText() const {
         switch (type) {
+            case SettingType::Action: return "実行 >";
             case SettingType::Bool: return asBool() ? "true" : "false";
             case SettingType::Int: return std::format("{}", asInt());
             case SettingType::Float: return std::format("{:.2f}", asFloat());
@@ -136,6 +149,12 @@ namespace mc::modules {
             log::info("module: {} 無効化", name_);
             onDisable();
         }
+        config::save();
+    }
+
+    void IModule::setKeybind(int vk) noexcept {
+        keybind_ = vk;
+        config::save();
     }
 
     Setting* IModule::findSetting(std::string_view name) noexcept {
@@ -205,6 +224,18 @@ namespace mc::modules {
         s.maxValue = s.enumNames.empty() ? 0.0
                                          : static_cast<double>(s.enumNames.size() - 1);
         s.step = 1.0;
+        settings_.push_back(std::move(s));
+        return settings_.back();
+    }
+
+    Setting& IModule::addAction(std::string name, std::function<void()> action,
+                                std::string description) {
+        Setting s;
+        s.name = std::move(name);
+        s.type = SettingType::Action;
+        s.value = nullptr;
+        s.description = std::move(description);
+        s.action = std::move(action);
         settings_.push_back(std::move(s));
         return settings_.back();
     }
@@ -291,7 +322,7 @@ namespace mc::modules {
         bool consumed = false;
         for (auto& m : modules_) {
             if (m->matchesKey(vk)) {
-                m->toggle();
+                m->onKeybindPressed();
                 consumed = true;
             }
         }
@@ -308,7 +339,9 @@ namespace mc::modules {
         for (const auto& m : modules_) {
             out += std::format("  [{:<8}] {:<24} {}{} keybind={:#x}\n",
                                categoryName(m->category()), m->name(),
-                               m->enabled() ? "ON " : "off",
+                               m->pressToOpen() ? "btn"
+                               : m->enabled()   ? "ON "
+                                                : "off",
                                m->dispatchWhenDisabled() ? " (gate)" : "",
                                m->keybind());
         }

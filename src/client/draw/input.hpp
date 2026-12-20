@@ -49,6 +49,11 @@ namespace mc::gameinput {
     // both feeders would let the per-frame left-button read clear the right one.
     void setLeftButton(bool down);
     void setRightButton(bool down);
+    // Sets the held state WITHOUT counting a press edge. For re-syncing to
+    // the physical buttons after an input-source switch (useHookInput resets
+    // the left button to "up"; an OS poll that then reports the still-held
+    // button through setLeftButton would invent a second click).
+    void syncButtons(bool left, bool right);
     void addWheel(float delta);
     void setValid(bool v);
 
@@ -67,6 +72,35 @@ namespace mc::gameinput {
     // input source (which reads them from the draw metrics), so this bridge does
     // not have to link against the draw backend.
     void setScaleFactors(float guiScale, float uiScale);
+
+    // ------------------------------------------------- click-through guard
+    //
+    // A panel (the main-menu settings window) publishes its rectangle in
+    // DESIGN units while open. The mouse hook and the window subclass ask
+    // here whether a click lands inside it: inside clicks are consumed so
+    // they cannot press the game's menu buttons behind the panel, outside
+    // clicks keep their previous handling. Inactive (no panel) means the
+    // in-world UI behaviour -- swallow everything while a window is open.
+    void setBlockedRect(float x, float y, float w, float h);
+    void clearBlockedRect();
+    [[nodiscard]] bool blockedRectActive();
+    [[nodiscard]] bool pointInBlockedRect(float designX, float designY);
+    // CLIENT pixels -> design units with the same factors setMousePixels
+    // uses, then the rectangle test above.
+    [[nodiscard]] bool pointInBlockedRectClient(int clientX, int clientY);
+
+    // ---- text-input state (search box focus), published by the render
+    // bridge each frame so the worker-thread .bind poll can stay silent
+    // while the user is typing. Chat typing is tracked in inputhook.
+    void setTextInputActive(bool on);
+    [[nodiscard]] bool textInputActive();
+
+    // ---- game-screen state (pause / inventory / container), published
+    // by the render bridge each frame so the worker-thread .bind poll
+    // can stay silent while a game screen owns the mouse: module
+    // keybinds must not open our windows over the ESC screen.
+    void setGameScreenActive(bool on);
+    [[nodiscard]] bool gameScreenActive();
 
     // ---- key events. Queued from the input hook and drained on the game thread.
     void pushKey(int vk, bool down);

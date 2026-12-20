@@ -13,5 +13,5 @@
 
 namespace mc {
     inline constexpr std::string_view kClientName{"MOONLITNBT"};
-    inline constexpr std::string_view kClientVersion{"1.0.3"};
+    inline constexpr std::string_view kClientVersion{"1.0.4"};
 } // namespace mc

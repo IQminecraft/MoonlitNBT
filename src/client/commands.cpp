@@ -544,6 +544,31 @@ namespace mc::commands {
         std::mutex               g_spawnMutex;
         std::vector<std::string> g_spawnQueue;
 
+        // CodeBuilder MultiAgent cap (see commands.hpp). Copied out
+        // under the mutex before calling, so a module teardown on
+        // another thread cannot race the invocation.
+        std::mutex                                  g_agentCapMutex;
+        std::function<bool(std::string& refusal)>   g_agentCapCheck;
+        std::function<void()>                       g_agentSpawned;
+
+        [[nodiscard]] bool agentCapAllows(std::string& refusal) {
+            std::function<bool(std::string&)> check;
+            {
+                std::scoped_lock lock(g_agentCapMutex);
+                check = g_agentCapCheck;
+            }
+            return !check || check(refusal);
+        }
+
+        void agentSpawned() {
+            std::function<void()> onSpawned;
+            {
+                std::scoped_lock lock(g_agentCapMutex);
+                onSpawned = g_agentSpawned;
+            }
+            if (onSpawned) onSpawned();
+        }
+
         [[nodiscard]] void* spawnReadPtr(const void* base, std::ptrdiff_t off) {
             void* v = nullptr;
             if (!base) return nullptr;
@@ -620,11 +645,28 @@ namespace mc::commands {
             if (!found) {
                 return std::format("§e[Moonlit] {} の定義が見つかりません", id);
             }
+            // MultiAgent cap (CodeBuilder module): refuse before any
+            // gate patching so a blocked spawn touches nothing.
+            if (id == "minecraft:agent") {
+                std::string refusal;
+                if (!agentCapAllows(refusal)) {
+                    log::warn("[cmd] spawn: agent 上限のため生成を拒否");
+                    return refusal.empty()
+                               ? std::string("§e[Moonlit] agent の上限に"
+                                             "達しています")
+                               : refusal;
+                }
+            }
             void* factoryFn = spawnReadPtr(found, e.nodeSpawnFn);
             std::uint8_t aliasFlag = 0;
             mem::safeRead(found + e.nodeAliasFlag, &aliasFlag,
                           sizeof(aliasFlag));
-            if (!factoryFn && aliasFlag != 1) {
+            // minecraft:agent is the one exception: its node has no
+            // factory fn, but the spawn core routes its type (0x138)
+            // into the agent spawn path before the factory lookup,
+            // provided spawner is the owning player (below).
+            if (!factoryFn && aliasFlag != 1 &&
+                id != "minecraft:agent") {
                 // No factory function: the spawn core returns failure for
                 // this node no matter who calls it. Say so plainly.
                 return std::format(
@@ -679,9 +721,71 @@ namespace mc::commands {
                                                const void*, std::int64_t*,
                                                void*);
             std::int64_t uniqueId = -1;
+            // Agent spawn requires the owning player as spawner; the
+            // core rejects a null spawner for that type. Other types
+            // keep the existing behaviour (ServerPlayer, as shipped).
+            void* spawner = serverPlayer;
+            // Agent gates: isEducationEditionLevel() and
+            // isCodeBuilderEnabled are both false in a normal world,
+            // so the agent spawn body rejects the call there. NOP
+            // its two je branches for this call only (byte-verified,
+            // restored right after); the education flags themselves
+            // are never touched. Builds without pinned gate sites
+            // (Preview/Education) skip this -- Education passes
+            // natively, Preview stays gated.
+            struct GatePatch {
+                void* at = nullptr;
+                std::uint8_t orig[6]{};
+                bool applied = false;
+                ~GatePatch() {
+                    if (applied) write(at, orig);
+                }
+                static bool write(void* dst, const std::uint8_t* src) {
+                    DWORD oldProtect = 0;
+                    if (!VirtualProtect(dst, 6, PAGE_EXECUTE_READWRITE,
+                                        &oldProtect)) {
+                        return false;
+                    }
+                    std::memcpy(dst, src, 6);
+                    FlushInstructionCache(GetCurrentProcess(), dst, 6);
+                    DWORD tmp = 0;
+                    VirtualProtect(dst, 6, oldProtect, &tmp);
+                    return true;
+                }
+                bool apply(std::uintptr_t va,
+                           const std::uint8_t (&expected)[6]) {
+                    if (!va) return false;
+                    at = game::va(va);
+                    if (!at || !mem::safeRead(at, orig, sizeof(orig)) ||
+                        std::memcmp(orig, expected, sizeof(orig)) != 0) {
+                        log::warn("[cmd] spawn: agent gate bytes mismatch "
+                                  "at {:p}, not patching",
+                                  at);
+                        at = nullptr;
+                        return false;
+                    }
+                    static constexpr std::uint8_t kNop[6] = {
+                        0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+                    applied = write(at, kNop);
+                    return applied;
+                }
+            };
+            GatePatch gate1, gate2;
+            if (id == "minecraft:agent") {
+                static constexpr std::uint8_t kGate1[6] = {
+                    0x0f, 0x84, 0xfa, 0x01, 0x00, 0x00};
+                static constexpr std::uint8_t kGate2[6] = {
+                    0x0f, 0x84, 0xc8, 0x01, 0x00, 0x00};
+                const bool g1 = gate1.apply(game::P().agentGate1, kGate1);
+                const bool g2 = gate2.apply(game::P().agentGate2, kGate2);
+                log::info("[cmd] spawn: minecraft:agent special path "
+                          "(spawner=ServerPlayer {:p}, gates patched "
+                          "{}/{})",
+                          spawner, g1, g2);
+            }
             void* actor = reinterpret_cast<SpawnFn>(spawnFn)(
                 dimension, pos, found + e.nodeIdentifier, &uniqueId,
-                serverPlayer);
+                spawner);
             if (!actor) {
                 log::warn("[cmd] spawn: {} の生成が失敗を返しました "
                           "(dim={:p} pos={:.1f},{:.1f},{:.1f})",
@@ -691,9 +795,18 @@ namespace mc::commands {
             log::info("[cmd] spawn: {} を生成 actor={:p} uniqueId={} "
                       "pos={:.1f},{:.1f},{:.1f}",
                       id, actor, uniqueId, pos[0], pos[1], pos[2]);
+            if (id == "minecraft:agent") agentSpawned();
             return std::format("§a[Moonlit] {} を生成しました", id);
         }
     } // namespace
+
+    void setAgentCapCheck(
+        std::function<bool(std::string& refusal)> check,
+        std::function<void()> onSpawned) {
+        std::scoped_lock lock(g_agentCapMutex);
+        g_agentCapCheck = std::move(check);
+        g_agentSpawned = std::move(onSpawned);
+    }
 
     void enqueueSummon(std::string id) {
         if (id.empty()) return;

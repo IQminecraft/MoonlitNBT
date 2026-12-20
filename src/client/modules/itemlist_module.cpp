@@ -4,6 +4,7 @@
 #include "itemlist_module.hpp"
 
 #include "../../core/log.hpp"
+#include "../../core/heap.hpp"
 #include "../commands.hpp"
 #include "../creative.hpp"
 #include "../creative_label.hpp"
@@ -13,6 +14,9 @@
 #include "../itemreg.hpp"
 #include "clickgui.hpp"
 #include "entitylist_module.hpp"
+#include "hud_editor.hpp"
+#include "blocknbtkeys_module.hpp"
+#include "nbtkeys_module.hpp"
 
 #include <windows.h>
 
@@ -53,6 +57,23 @@ namespace mc::modules {
         constexpr draw::Color kAccent = draw::Color::rgba(0x4FC3F7FF);
 
         ItemList* g_instance = nullptr;
+
+        // Item+0xa8 is maxStackSize (uint8): measured on 1.26.70.3 /
+        // 1.26.71.01 (ctor default 64, tool ctors rewrite it to 1), and the
+        // same `mov byte [reg+0xa8], 64` initialisation pattern exists in
+        // the Preview / Education exes. Read it defensively: an unreadable
+        // Item* or an out-of-range byte falls back to a full stack of 64.
+        int giveCountFor(const void* item) {
+            if (item) {
+                std::uint8_t maxStack = 0;
+                if (mem::safeRead(static_cast<const char*>(item) + 0xa8,
+                                  &maxStack, sizeof(maxStack)) &&
+                    maxStack >= 1 && maxStack <= 64) {
+                    return maxStack;
+                }
+            }
+            return 64;
+        }
 
         std::string lower(std::string s) {
             for (auto& c : s) {
@@ -142,6 +163,10 @@ namespace mc::modules {
         // "feature is disabled" warning in applyRequest() never ran.
         // onRenderPost() still refuses to draw (and closes) when disabled.
         setDispatchWhenDisabled(true);
+        // The registry/give path needs a loaded world: greyed out on the menu.
+        setRequiresWorld(true);
+        // Button, not a toggle: no ON/OFF row, `enabled` is not persisted.
+        setPressToOpen(true);
 
         // Live tuning of the game-side icon: the renderer's natural size is
         // bigger than the 22-unit cell, and its anchor is not the cell's corner.
@@ -240,6 +265,15 @@ namespace mc::modules {
         }
         if (auto* entities = EntityList::instance(); entities && entities->isOpen()) {
             entities->requestClose();
+        }
+        if (auto* nbtkeys = NbtKeys::instance(); nbtkeys && nbtkeys->isOpen()) {
+            nbtkeys->requestClose();
+        }
+        if (auto* block = BlockNbtKeys::instance(); block && block->isOpen()) {
+            block->requestClose();
+        }
+        if (auto* editor = HudEditor::instance(); editor && editor->isOpen()) {
+            editor->setEnabled(false);
         }
         open_ = true;
         if (!loaded_) reloadTimer_ = 0.0f;
@@ -661,10 +695,14 @@ namespace mc::modules {
             const creative::Identity expected{variantsOwner_, variantsBegin_, variantsEnd_};
             tagSnbt = creative::tagSnbtAt(cachedRegistry_, expected, entry->index);
         }
-        commands::enqueueGive(entry->id, static_cast<int>(entry->aux), tagSnbt, 1);
-        giveFlash_ = "✔ " + entry->label + " を give";
+        const int giveCount = giveCountFor(entry->item);
+        commands::enqueueGive(entry->id, static_cast<int>(entry->aux), tagSnbt,
+                              giveCount);
+        giveFlash_ = "✔ " + entry->label + " x" +
+                     std::to_string(giveCount) + " を give";
         giveFlashUntil_ = GetTickCount64() + 1500;
-        log::info("ItemList: give を要求 {} aux={} tag={} (enqueueGive 経由)", entry->id,
+        log::info("ItemList: give を要求 {} x{} aux={} tag={} (enqueueGive 経由)", entry->id,
+                  giveCount,
                   static_cast<int>(entry->aux), tagSnbt.empty() ? "no" : "yes");
     }
 

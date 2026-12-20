@@ -20,6 +20,7 @@
 #include "inputhook.hpp"
 #include "game.hpp"
 #include "modules/bootstrap.hpp"
+#include "modules/codebuilder_module.hpp"
 #include "overlay.hpp"
 #include "player.hpp"
 #include "sig.hpp"
@@ -172,11 +173,17 @@ namespace mc::client {
         // the module system itself (the tests link it without), so it is injected
         // here.
         commands::setModuleChecker([](const std::string& name) {
-            return modules::ModuleMgr::get().find(name) != nullptr;
+            return name == "codebuilder-open" ||
+                   modules::ModuleMgr::get().find(name) != nullptr;
         });
         // `.bind` toggles arrive from the worker's key poll and are applied on the
         // render thread (render_bridge calls hotkeys::applyPendingBinds).
         hotkeys::setToggleSink([](const std::string& name) {
+            if (name == "codebuilder-open") {
+                modules::requestCodeBuilderOpen();
+                log::info("bind: codebuilder-open");
+                return;
+            }
             if (auto* m = modules::ModuleMgr::get().find(name)) {
                 m->setEnabled(!m->enabled());
                 log::info("bind: {} を {}", name, m->enabled() ? "有効" : "無効");

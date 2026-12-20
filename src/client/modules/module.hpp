@@ -21,6 +21,7 @@
 // `dispatchWhenDisabled` (the explicit gate the prompt asks for).
 //
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -43,7 +44,12 @@ namespace mc::modules {
     [[nodiscard]] int         categoryCount() noexcept;
 
     // ---------------------------------------------------------------- Setting
-    enum class SettingType { Bool, Int, Float, Enum };
+    // Action is a momentary button row (no value): clicking it in
+    // either settings UI invokes `action`. It is never persisted to
+    // MoonlitConfig.txt. The callback must only QUEUE work -- it runs
+    // inside the UI draw, so anything touching game state belongs in
+    // the module's onTick (game thread) behind a pending flag.
+    enum class SettingType { Bool, Int, Float, Enum, Action };
 
     struct Setting {
         std::string              name;
@@ -55,6 +61,7 @@ namespace mc::modules {
         std::vector<std::string> enumNames;
         std::string              description;
         bool                     isKeybind{false};
+        std::function<void()>    action;  // SettingType::Action only
 
         [[nodiscard]] bool  asBool() const noexcept;
         [[nodiscard]] int   asInt() const noexcept;
@@ -66,7 +73,11 @@ namespace mc::modules {
         void setFloat(float v) noexcept;
         void setEnumIndex(int index) noexcept;
 
-        // Advances an enum/bool, clamps a number to [min,max]. Used by the UI.
+        // Invokes an Action setting's callback (no-op for other types).
+        void triggerAction();
+
+        // Advances an enum/bool, clamps a number to [min,max]. Used by
+        // the UI; for Action both directions trigger the callback.
         void stepUp();
         void stepDown();
 
@@ -96,13 +107,40 @@ namespace mc::modules {
         void setEnabled(bool value);
         void toggle() { setEnabled(!enabled_); }
 
+        // ---- world requirement
+        // True when the module only works inside a loaded world (ItemList /
+        // EntityList). The ClickGui greys such rows out and refuses clicks
+        // while the player is on the main menu; modules that merely toggle a
+        // hook or a flag (NoPhotoTransfer, HUD, Eject) leave this false so
+        // they can be set up before entering a world.
+        [[nodiscard]] bool requiresWorld() const noexcept { return requiresWorld_; }
+
+        // ---- config persistence
+        // False for modules whose enabled state must not be restored
+        // from MoonlitConfig.txt: actions (Eject) and transient UI
+        // (ClickGui). Their settings/keybind are still saved.
+        [[nodiscard]] bool persistEnabled() const noexcept { return persistEnabled_; }
+
+        // ---- press-to-open (button, not a toggle)
+        // True for modules whose row OPENS a window instead of toggling a
+        // feature: ItemList / EntityList / NbtKeys / HUD Editor. They have
+        // no ON/OFF state to show -- the ClickGui and settings rows draw
+        // an "open" button instead, the HUD ArrayList does not list them,
+        // and `enabled` is never saved to / restored from MoonlitConfig.txt
+        // (setPressToOpen forces persistEnabled off; settings and the
+        // keybind are still saved). For the list windows `enabled` stays
+        // as the internal feature gate, set once by bootstrap; for the
+        // HUD editor it IS the window-open flag. Either way it is not a
+        // user-facing state.
+        [[nodiscard]] bool pressToOpen() const noexcept { return pressToOpen_; }
+
         // ---- dispatcher gate
         [[nodiscard]] bool dispatchWhenDisabled() const noexcept { return dispatchWhenDisabled_; }
         void setDispatchWhenDisabled(bool v) noexcept { dispatchWhenDisabled_ = v; }
 
         // ---- keybind (also present in settings() as "Keybind")
         [[nodiscard]] int  keybind() const noexcept { return keybind_; }
-        void setKeybind(int vk) noexcept { keybind_ = vk; }
+        void setKeybind(int vk) noexcept;
         // True when this module's keybind is `vk` (0 = unbound).
         [[nodiscard]] bool matchesKey(int vk) const noexcept {
             return keybind_ != 0 && keybind_ == vk;
@@ -119,6 +157,10 @@ namespace mc::modules {
         [[nodiscard]] const Setting* findSetting(std::string_view name) const noexcept;
 
         // ---- callbacks (override what the module needs)
+        // The module's keybind was pressed. Default: toggle. Press-to-open
+        // windows override this to open/close the WINDOW, so a keybind can
+        // never switch their feature gate off.
+        virtual void onKeybindPressed() { toggle(); }
         virtual void onTick() {}
         virtual void onEnable() {}
         virtual void onDisable() {}
@@ -129,6 +171,13 @@ namespace mc::modules {
         virtual void onSendPacket(void* /*event*/) {}
 
     protected:
+        void setRequiresWorld(bool v) noexcept { requiresWorld_ = v; }
+        void setPersistEnabled(bool v) noexcept { persistEnabled_ = v; }
+        void setPressToOpen(bool v) noexcept {
+            pressToOpen_ = v;
+            if (v) persistEnabled_ = false;
+        }
+
         // Declarative setting registration. The pointed-to values must outlive
         // the module (they are members of the derived class, which is held by
         // unique_ptr and never copied).
@@ -139,12 +188,20 @@ namespace mc::modules {
                           std::string description = {}, float step = 0.1f);
         Setting& addEnum(std::string name, int* value, std::vector<std::string> names,
                          std::string description = {});
+        // Momentary button row; see SettingType::Action. The callback
+        // typically captures `this` and sets a pending flag consumed
+        // by onTick -- it must not touch game state directly.
+        Setting& addAction(std::string name, std::function<void()> action,
+                           std::string description = {});
 
     private:
         std::string              name_;
         Category                 category_;
         std::string              description_;
         bool                     enabled_{false};
+        bool                     requiresWorld_{false};
+        bool                     persistEnabled_{true};
+        bool                     pressToOpen_{false};
         bool                     dispatchWhenDisabled_{false};
         int                      keybind_{0};
         std::vector<Setting>     settings_;

@@ -146,6 +146,10 @@ namespace mc::draw {
     // Drops everything (eject).
     void shutdown();
 
+    // Drops queued commands without drawing them. The menu UI uses this
+    // before re-queueing itself at flushText time (see render_bridge).
+    void clearQueue();
+
     // True once at least one flush succeeded, i.e. the game renderer is known to
     // be usable.
     [[nodiscard]] bool ready();

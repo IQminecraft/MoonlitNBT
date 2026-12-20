@@ -9,8 +9,12 @@
 #include "../../core/memory.hpp"
 #include "../../core/perf.hpp"
 #include "../modules/clickgui.hpp"
+#include "../modules/settings_window.hpp"
 #include "../modules/entitylist_module.hpp"
+#include "../modules/hud_editor.hpp"
 #include "../modules/itemlist_module.hpp"
+#include "../modules/blocknbtkeys_module.hpp"
+#include "../modules/nbtkeys_module.hpp"
 #include "../modules/module.hpp"
 #include "../flags.hpp"
 #include "../game.hpp"
@@ -60,6 +64,35 @@ namespace mc::renderbridge {
         std::atomic<std::uint64_t> g_ctorCalls{0};
         std::atomic<void*>         g_context{nullptr};
         std::atomic<void*>         g_sceneScreenContext{nullptr};
+        // The UIScene (menu) screen context, kept SEPARATE from the in-game
+        // one: the ctor detour derives "world context" from the in-game
+        // context, and a menu context must not publish its ClientInstance as
+        // in-world (P1-8). flushText accepts either as ours.
+        std::atomic<void*>         g_uiSceneScreenContext{nullptr};
+        // Last InGamePlayScreen::render tick; inWorld() is derived from it.
+        std::atomic<std::uint64_t> g_lastSceneMs{0};
+        // Menu UI z-order state. menuFrame() only runs on the OUTERMOST
+        // UIScene pass, but the game then renders its menu screens (and
+        // their buttons) in nested passes whose flushText calls do not
+        // match the outer screen context. Queueing the panel/button once
+        // in menuFrame therefore flushed them UNDER those screens. The
+        // fix is the Education Play button's trick, generalised: record
+        // state in menuFrame, then re-queue the menu UI draw-only at
+        // EVERY flushText inside the menu pass, so the last flush of the
+        // pass paints it above everything the game drew.
+        std::atomic<int>           g_uiSceneDepth{0};
+        std::atomic<std::uint64_t> g_menuFrameMs{0};
+        // First menuFrame tick since the last world scene frame. The world
+        // windows are only closed once the menu has been up continuously
+        // for a while (see menuFrame): a single stale frame after a long
+        // blocking fetch must not read as "left the world".
+        std::atomic<std::uint64_t> g_menuSinceMs{0};
+        std::atomic<bool>          g_menuButtonHover{false};
+        // A game screen (ESC pause / inventory / container) owns the
+        // mouse inside a world. Sampled in the scene detour; module
+        // keybinds are not dispatched while it is up, so Insert cannot
+        // open the ClickGui over the pause screen (2026-12-19).
+        std::atomic<bool>          g_gameScreen{false};
         std::atomic<bool>          g_ctorLogged{false};
 
         // ------------------------------------------------------- cursor grab
@@ -129,6 +162,24 @@ namespace mc::renderbridge {
             log::info("input: マウスの Raw Input を{}しました", enabled ? "再登録" : "解除");
             return true;
         }
+        // Menu settings panel click-through guard: while the cursor is
+        // INSIDE the panel the raw mouse device is removed, exactly like
+        // applyCursor does in-world. The LL hook and the window subclass
+        // already swallow the click, yet the game's menu buttons still
+        // pressed (2026-12-19 live report) -- its UI (cohtml) is fed by a
+        // path neither sees, and raw removal is the switch that stops the
+        // in-world attack. Outside the panel the device stays registered,
+        // so outside clicks keep their previous handling.
+        std::atomic<bool> g_panelRawOff{false};
+        void reconcilePanelRaw(bool cursorInsidePanel) {
+            if (cursorInsidePanel == g_panelRawOff.load(std::memory_order_relaxed))
+                return;
+            g_panelRawOff.store(cursorInsidePanel, std::memory_order_relaxed);
+            (void)setRawMouseEnabled(!cursorInsidePanel);
+            log::info("menu: パネル内クリック貫通防止で Raw Input を{}しました",
+                      cursorInsidePanel ? "解除" : "再登録");
+        }
+
         // The GetRawInputData detour is kept as a second line of defence (it also
         // blanks the raw deltas while a window is open). It was NOT observed to
         // run in the live test, so the device switch above is the one that must
@@ -139,12 +190,38 @@ namespace mc::renderbridge {
         std::atomic<std::uint64_t> g_rawSuppressedCount{0};
         int                  g_rawLogs{0};
 
+        // Menu mouse sinks (see game_profile.hpp / findings-menu-input-
+        // path.md). GameInput polling feeds these directly, bypassing
+        // every window-message filter, so they are hooked and panel-
+        // inside events are dropped here. Separate down-latches per
+        // sink: one physical click produces one event at EACH sink, in
+        // an order we do not control, and each sink's up must be
+        // dropped iff its own down was.
+        using UiMouseButtonFn = void (*)(int buttonMinus1, int down);
+        using InputFeedFn = void (*)(void* device, int button, int down,
+                                     int x, int y, int dx, int dy, int data,
+                                     int flag);
+        hook::FuncHook*   g_uiButtonHook{nullptr};
+        hook::FuncHook*   g_inputFeedHook{nullptr};
+        hook::FuncHook*   g_inputFeedAHook{nullptr};
+        UiMouseButtonFn   g_uiButtonOriginal{nullptr};
+        InputFeedFn       g_inputFeedOriginal{nullptr};
+        using InputFeedAFn = void (*)(int button, int down, int x, int y,
+                                      int dx, int dy, int data);
+        InputFeedAFn      g_inputFeedAOriginal{nullptr};
+        std::atomic<std::uint32_t> g_uiButtonLatch{0};
+        std::atomic<std::uint32_t> g_inputFeedLatch{0};
+        std::atomic<std::uint32_t> g_inputFeedALatch{0};
+        std::atomic<std::uint64_t> g_sinkSwallowed{0};
+
         // Removes the hooks THIS file owns. Never HookRegistry::removeAll():
         // suppress.cpp registers in the same registry, and a failed render-bridge
         // init must not disarm another subsystem.
         void removeOwnHooks() {
             for (hook::FuncHook** h : {&g_renderHook, &g_eduUiSceneHook, &g_ctorHook,
-                                       &g_flushHook, &g_grabHook, &g_rawHook}) {
+                                       &g_flushHook, &g_grabHook, &g_rawHook,
+                                       &g_uiButtonHook, &g_inputFeedHook,
+                                       &g_inputFeedAHook}) {
                 if (*h) {
                     (*h)->remove();
                     *h = nullptr;
@@ -156,6 +233,9 @@ namespace mc::renderbridge {
             g_originalFlushText = nullptr;
             g_grabOriginal = nullptr;
             g_rawOriginal = nullptr;
+            g_uiButtonOriginal = nullptr;
+            g_inputFeedOriginal = nullptr;
+            g_inputFeedAOriginal = nullptr;
         }
 
         UINT WINAPI detourGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data,
@@ -212,6 +292,189 @@ namespace mc::renderbridge {
             }
             log::info("input: Raw Input 抑制フックを設置しました "
                       "(UI表示中はマウスボタン/移動量を落とします)");
+            return true;
+        }
+
+        // Is the OS cursor inside the published settings-panel rect?
+        // Read at event time (not from the frame snapshot): the
+        // GameInput poll that produces these events runs on its own
+        // cadence relative to the render detour.
+        [[nodiscard]] bool cursorInsidePanel() {
+            if (!gameinput::blockedRectActive()) return false;
+            HWND fg = GetForegroundWindow();
+            POINT pt{};
+            if (!fg || !GetCursorPos(&pt) || !ScreenToClient(fg, &pt)) {
+                return false;
+            }
+            return gameinput::pointInBlockedRectClient(pt.x, pt.y);
+        }
+
+        // Down inside the panel: swallow and latch. Up with the latch
+        // set: swallow and clear (even if the panel has since closed
+        // or the cursor moved out -- the game never saw the down, so
+        // it must not see the up either). Everything else passes.
+        [[nodiscard]] bool sinkShouldSwallow(
+            std::atomic<std::uint32_t>& latch, int button, bool down,
+            bool inside) {
+            if (button < 1 || button > 7) return false;
+            const std::uint32_t bit = 1u << static_cast<unsigned>(button);
+            if (down) {
+                if (!inside) return false;
+                latch.fetch_or(bit, std::memory_order_relaxed);
+                return true;
+            }
+            return (latch.fetch_and(~bit, std::memory_order_relaxed) &
+                    bit) != 0;
+        }
+
+        void logSinkSwallow(const char* sink, int button, bool down) {
+            const auto n = g_sinkSwallowed.fetch_add(1) + 1;
+            if (n <= 6) {
+                log::info("menu: {} のボタン{} {} をパネル内で飲みました "
+                          "(計 {} 件)", sink, button,
+                          down ? "down" : "up", n);
+            }
+        }
+
+        void detourUiMouseButton(int buttonMinus1, int down) {
+            const int button = buttonMinus1 + 1;
+            if (sinkShouldSwallow(g_uiButtonLatch, button, down != 0,
+                                  cursorInsidePanel())) {
+                logSinkSwallow("uiMouseButton", button, down != 0);
+                return;
+            }
+            if (g_uiButtonOriginal) g_uiButtonOriginal(buttonMinus1, down);
+        }
+
+        void detourInputFeed(void* device, int button, int down, int x,
+                             int y, int dx, int dy, int data, int flag) {
+            // Only the menu device, only button events: move/wheel
+            // (button == 0) and the grab device (in-world attack) pass
+            // untouched. Coordinates are client pixels (i16).
+            const auto& profile = game::profile();
+            if (button != 0 && profile.inputDeviceA != 0 &&
+                device == game::va(profile.inputDeviceA) &&
+                sinkShouldSwallow(
+                    g_inputFeedLatch, button, down != 0,
+                    gameinput::pointInBlockedRectClient(
+                        static_cast<std::int16_t>(x),
+                        static_cast<std::int16_t>(y)))) {
+                logSinkSwallow("inputFeed", button, down != 0);
+                return;
+            }
+            if (g_inputFeedOriginal) {
+                if (profile.inputFeedHasData) {
+                    g_inputFeedOriginal(device, button, down, x, y, dx, dy,
+                                        data, flag);
+                } else {
+                    // Education: no data argument, arg8 is the flag.
+                    using Feed8Fn = void (*)(void*, int, int, int, int,
+                                             int, int, int);
+                    reinterpret_cast<Feed8Fn>(g_inputFeedOriginal)(
+                        device, button, down, x, y, dx, dy, data);
+                }
+            }
+        }
+
+        // Preview's menu-side feed: deviceA-specialised, no device
+        // argument, coordinates in r8d/r9d.
+        void detourInputFeedA(int button, int down, int x, int y, int dx,
+                              int dy, int data) {
+            if (button != 0 &&
+                sinkShouldSwallow(
+                    g_inputFeedALatch, button, down != 0,
+                    gameinput::pointInBlockedRectClient(
+                        static_cast<std::int16_t>(x),
+                        static_cast<std::int16_t>(y)))) {
+                logSinkSwallow("inputFeedA", button, down != 0);
+                return;
+            }
+            if (g_inputFeedAOriginal) {
+                g_inputFeedAOriginal(button, down, x, y, dx, dy, data);
+            }
+        }
+
+        void removeSinkHooks() {
+            for (hook::FuncHook** h :
+                 {&g_uiButtonHook, &g_inputFeedHook, &g_inputFeedAHook}) {
+                if (*h) {
+                    (*h)->remove();
+                    *h = nullptr;
+                }
+            }
+            g_uiButtonOriginal = nullptr;
+            g_inputFeedOriginal = nullptr;
+            g_inputFeedAOriginal = nullptr;
+        }
+
+        [[nodiscard]] bool installMenuMouseSinkHooks() {
+            const auto& profile = game::profile();
+            struct Sink {
+                std::uintptr_t fileVa;
+                const char*    name;
+                void*          detour;
+                hook::FuncHook** slot;
+            };
+            const Sink sinks[] = {
+                {profile.uiMouseButton, "uiMouseButton",
+                 reinterpret_cast<void*>(&detourUiMouseButton),
+                 &g_uiButtonHook},
+                {profile.inputFeed, "inputFeed",
+                 reinterpret_cast<void*>(&detourInputFeed),
+                 &g_inputFeedHook},
+                {profile.inputFeedA, "inputFeedA",
+                 reinterpret_cast<void*>(&detourInputFeedA),
+                 &g_inputFeedAHook},
+            };
+            int wanted = 0;
+            for (const auto& sink : sinks) {
+                if (!sink.fileVa || *sink.slot) continue;
+                ++wanted;
+                void* target = game::va(sink.fileVa);
+                if (!executableInModule(target)) {
+                    log::warn("menu: {} のアドレスがモジュール外です",
+                              sink.name);
+                    removeSinkHooks();
+                    return false;
+                }
+                *sink.slot = hook::HookRegistry::get().add(
+                    sink.name, target, sink.detour);
+                if (!*sink.slot) {
+                    log::warn("menu: {} フックを作成できません", sink.name);
+                    removeSinkHooks();
+                    return false;
+                }
+                (*sink.slot)->setMaySkipOriginal(true);
+            }
+            if (wanted == 0) {
+                log::info("menu: マウスシンク未特定ビルドのため貫通防止"
+                          "フックは無効です (profile={})", profile.id);
+                return false;
+            }
+            if (g_uiButtonHook) {
+                g_uiButtonOriginal =
+                    g_uiButtonHook->original<UiMouseButtonFn>();
+            }
+            if (g_inputFeedHook) {
+                g_inputFeedOriginal =
+                    g_inputFeedHook->original<InputFeedFn>();
+            }
+            if (g_inputFeedAHook) {
+                g_inputFeedAOriginal =
+                    g_inputFeedAHook->original<InputFeedAFn>();
+            }
+            hook::FuncHook* all[] = {g_uiButtonHook, g_inputFeedHook,
+                                     g_inputFeedAHook};
+            if (!hook::FuncHook::setEnabledBatch(all, true)) {
+                log::warn("menu: マウスシンクフックを有効化できません");
+                removeSinkHooks();
+                return false;
+            }
+            log::info("menu: マウスシンクフックを設置しました "
+                      "(uiMouseButton={} inputFeed={} inputFeedA={})",
+                      g_uiButtonHook != nullptr,
+                      g_inputFeedHook != nullptr,
+                      g_inputFeedAHook != nullptr);
             return true;
         }
 
@@ -318,35 +581,127 @@ namespace mc::renderbridge {
             }
         }
 
+        // How long after the last world scene frame we still count as
+        // in-world. Long enough that a frame hitch cannot flash the menu
+        // button inside a world, short enough that it appears promptly
+        // after leaving one.
+        constexpr std::uint64_t kInWorldGraceMs = 750;
+
+        // How long menuFrame must run continuously (no world scene frame
+        // in between) before it closes the world windows. The first-open
+        // fetch of ItemList / EntityList / NbtKeys blocks the scene frame
+        // for seconds (measured 2.1-3.8 s on 2026-12-19); the UIScene pass
+        // that ran right after it saw a stale last-scene tick and closed
+        // the window it had just filled. A real leave-world keeps
+        // menuFrame running, so it still closes, just this much later; a
+        // stall-slip is a single frame and the next scene frame resets
+        // the timer.
+        constexpr std::uint64_t kMenuCloseConfirmMs = 750;
+
+        [[nodiscard]] bool inWorldNow() {
+            const std::uint64_t last =
+                g_lastSceneMs.load(std::memory_order_relaxed);
+            return last != 0 && GetTickCount64() - last < kInWorldGraceMs;
+        }
+
         [[nodiscard]] bool anyUiOpen() {
+            if (modules::SettingsWindow::instance().isOpen()) return true;
             auto* gui = modules::ClickGui::instance();
             if (gui && gui->isOpen()) return true;
             auto* list = modules::ItemList::instance();
             if (list && list->isOpen()) return true;
             auto* entities = modules::EntityList::instance();
-            return entities && entities->isOpen();
+            if (entities && entities->isOpen()) return true;
+            auto* nbtkeys = modules::NbtKeys::instance();
+            if (nbtkeys && nbtkeys->isOpen()) return true;
+            auto* block = modules::BlockNbtKeys::instance();
+            if (block && block->isOpen()) return true;
+            // The HUD editor is a window like the others. It was missing
+            // here, so opening it (which closes the ClickGui) read as "no
+            // UI open" and the bridge grabbed the cursor back, restored
+            // Raw Input and dropped the input hooks in the same frame --
+            // the editor was up but the mouse never appeared (2026-12-19).
+            auto* editor = modules::HudEditor::instance();
+            return editor && editor->isOpen();
         }
 
         // Key priority, highest first:
-        //   1. the ClickGui's keybind CAPTURE (so Insert can be re-assigned while
+        //   1. the menu settings window (capture / Esc / Insert-to-close),
+        //   2. the ClickGui's keybind CAPTURE (so Insert can be re-assigned while
         //      a keybind capture is listening; it is a normal key then),
-        //   2. the Items UI (search box editing, scrolling, Esc),
-        //   3. the module keybinds (Insert = ClickGui toggle by default).
+        //   3. the Items UI (search box editing, scrolling, Esc),
+        //   4. the module keybinds (Insert = ClickGui toggle by default,
+        //      in-world only -- the menu frame routes Insert itself).
         //
         // There is deliberately NO key that opens an old "item panel": F4 was
         // removed. `.items` / `.item` and the ClickGui row are the only item
         // entry points, and they open the separate Items window -- which is why
         // Insert closing/opening the ClickGui cannot be shadowed here.
+        // True while typed text owns the keyboard: the game chat, or a
+        // focused ItemList / EntityList search box. Module keybinds are
+        // not dispatched then -- a bound letter is just a letter.
+        [[nodiscard]] bool textInputNow() {
+            if (inputhook::chatTextInputActive()) return true;
+            if (auto* list = modules::ItemList::instance();
+                list && list->searchFocused()) {
+                return true;
+            }
+            if (auto* entities = modules::EntityList::instance();
+                entities && entities->searchFocused()) {
+                return true;
+            }
+            return false;
+        }
+
+        // Is a GAME screen up inside the world? While playing, the game
+        // grabs the mouse (OS cursor hidden, clipped to the window);
+        // the pause / inventory / container screens release it. Our own
+        // windows release it too, so this is only sampled while none of
+        // ours is open (the scene detour owns that ordering).
+        [[nodiscard]] bool gameScreenNow() {
+            if (!mc::window::isGameForeground()) return false;
+            CURSORINFO ci{};
+            ci.cbSize = sizeof(ci);
+            if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING)) {
+                return true;
+            }
+            // Cursor hidden but unclipped also means the game let go:
+            // grabbed play clips to (at most) the client area.
+            RECT clip{};
+            HWND fg = GetForegroundWindow();
+            RECT client{};
+            if (fg && GetClipCursor(&clip) && GetClientRect(fg, &client)) {
+                const long clipW = clip.right - clip.left;
+                const long clipH = clip.bottom - clip.top;
+                const long clientW = client.right - client.left;
+                const long clientH = client.bottom - client.top;
+                if (clipW > clientW + 2 || clipH > clientH + 2) return true;
+            }
+            return false;
+        }
+
         void drainKeyEvents() {
+            // Publish for the worker-thread .bind poll (hotkeys.cpp).
+            gameinput::setTextInputActive(textInputNow());
+            gameinput::setGameScreenActive(
+                g_gameScreen.load(std::memory_order_relaxed));
             int vk = 0;
             bool down = false;
             while (gameinput::popKey(vk, down)) {
                 if (!down) continue;  // only act on the transition to down
 
                 bool consumed = false;
-                if (auto* gui = modules::ClickGui::instance();
-                    gui && gui->isOpen() && gui->handleKey(vk)) {
+                // The menu settings window first: its Esc/Insert close and
+                // keybind capture must win over module keybinds, or Insert
+                // would open the ClickGui on the menu behind it.
+                if (modules::SettingsWindow::instance().handleKey(vk)) {
                     consumed = true;
+                }
+                if (!consumed) {
+                    if (auto* gui = modules::ClickGui::instance();
+                        gui && gui->isOpen() && gui->handleKey(vk)) {
+                        consumed = true;
+                    }
                 }
                 if (!consumed) {
                     if (auto* list = modules::ItemList::instance(); list &&
@@ -360,7 +715,39 @@ namespace mc::renderbridge {
                         consumed = true;
                     }
                 }
-                if (!consumed) modules::ModuleMgr::get().keyPressed(vk);
+                if (!consumed) {
+                    if (auto* nbtkeys = modules::NbtKeys::instance(); nbtkeys &&
+                        nbtkeys->handleKey(vk)) {
+                        consumed = true;
+                    }
+                }
+                if (!consumed) {
+                    if (auto* block = modules::BlockNbtKeys::instance();
+                        block && block->handleKey(vk)) {
+                        consumed = true;
+                    }
+                }
+                if (!consumed) {
+                    // Esc closes the HUD editor (its handleKey was never
+                    // called before, so Esc did nothing there).
+                    if (auto* editor = modules::HudEditor::instance();
+                        editor && editor->handleKey(vk)) {
+                        consumed = true;
+                    }
+                }
+                // Re-check per key: Esc/Enter may have just left the
+                // search box, and the chat-open key (T / '/') must not
+                // toggle a module bound to it either.
+                // Re-check per key (see above); a game screen (ESC
+                // pause etc.) also owns the keyboard for keybind
+                // purposes -- Insert there must not open the ClickGui.
+                // Closing one of OUR windows still works: its handleKey
+                // ran above, and g_gameScreen is only sampled while
+                // none of ours is open.
+                if (!consumed && !textInputNow() &&
+                    !g_gameScreen.load(std::memory_order_relaxed)) {
+                    modules::ModuleMgr::get().keyPressed(vk);
+                }
             }
         }
 
@@ -381,32 +768,317 @@ namespace mc::renderbridge {
                     entities && entities->enabled()) {
                     (void)entities->handleChar(cp);
                 }
+                if (auto* nbtkeys = modules::NbtKeys::instance();
+                    nbtkeys && nbtkeys->enabled()) {
+                    (void)nbtkeys->handleChar(cp);
+                }
+                if (auto* block = modules::BlockNbtKeys::instance();
+                    block && block->enabled()) {
+                    (void)block->handleChar(cp);
+                }
             }
         }
 
+
+        // ---------------------------------------------------- main menu frame
+        //
+        // The settings button on the main menu (top-left, opposite the game's
+        // Social button in the top-right) and the SETTINGS WINDOW it opens
+        // (modules/settings_window.hpp -- a single centred panel, not the
+        // in-world ClickGui), driven from UIScene::render while no world
+        // scene has rendered recently. The queued draw commands are flushed
+        // by flushText inside the same UIScene pass, exactly like the
+        // Education Play button.
+        //
+        // Input here is OS-polled (cursor + buttons, the Education button's
+        // proven path): the game's input globals are written by its captured
+        // -mouse path and are not trustworthy on the menu. The cursor pixels
+        // are converted with the SAME metrics the draw layer records with
+        // (draw::guiScale/uiScale, refreshed from the menu GuiData above),
+        // so the button's hit rectangle is its drawn rectangle. Keys are
+        // the one exception -- while the window is open the keyboard hook
+        // owns them and drainKeyEvents() applies capture/Esc/Insert; while
+        // it is closed only the ClickGui keybind is edge-polled, so Insert
+        // opens the settings window from the menu (in a world Insert keeps
+        // toggling the ClickGui through ModuleMgr, unchanged).
+        void drawMenuButton(bool hover) {
+            const draw::Rect button{6.0f, 6.0f, 60.0f, 18.0f};
+            // Minecraft-style bevelled button: black outline, grey face
+            // (blue-grey on hover), light top/left edge and dark
+            // bottom/right edge.
+            const auto face = draw::Color::rgba(hover ? 0x7A86A8FF : 0x6E6E6EFF);
+            const auto light = draw::Color::rgba(hover ? 0xB9C5E2FF : 0xA8A8A8FF);
+            const auto dark = draw::Color::rgba(hover ? 0x454F68FF : 0x3F3F3FFF);
+            draw::fillRect(button, draw::Color::rgba(0x000000FF));
+            draw::fillRect(
+                draw::Rect{button.x + 1.0f, button.y + 1.0f,
+                           button.w - 2.0f, button.h - 2.0f},
+                face);
+            draw::fillRect(
+                draw::Rect{button.x + 1.0f, button.y + 1.0f,
+                           button.w - 2.0f, 1.0f},
+                light);
+            draw::fillRect(
+                draw::Rect{button.x + 1.0f, button.y + 1.0f, 1.0f,
+                           button.h - 2.0f},
+                light);
+            draw::fillRect(
+                draw::Rect{button.x + 1.0f, button.bottom() - 2.0f,
+                           button.w - 2.0f, 1.0f},
+                dark);
+            draw::fillRect(
+                draw::Rect{button.right() - 2.0f, button.y + 1.0f, 1.0f,
+                           button.h - 2.0f},
+                dark);
+            draw::text(
+                draw::Rect{button.x, button.y + 0.5f, button.w, button.h},
+                "Moonlit 設定", draw::Color::rgba(0xFFFFFFFF), 8.5f,
+                draw::Align::Center, true);
+        }
+
+        // Draw-only re-queue of the menu UI, called from detourFlushText
+        // immediately before draw::flush (see g_uiSceneDepth above). The
+        // settings window replaces the button while open, so the button
+        // is never drawn over the panel either.
+        void menuDrawOnly() {
+            auto& settings = modules::SettingsWindow::instance();
+            if (settings.isOpen()) {
+                settings.render(false);
+            } else {
+                drawMenuButton(g_menuButtonHover.load(std::memory_order_relaxed));
+            }
+        }
+
+        void menuFrame(bool inputFedByEdu) {
+            auto* gui = modules::ClickGui::instance();
+            auto& settings = modules::SettingsWindow::instance();
+
+            // Pause screen, not the main menu: the world scene can stop
+            // rendering under the ESC screen, which used to read as
+            // "left the world" here -- the settings button appeared on
+            // the pause screen and Insert opened the settings window
+            // over it. A live LocalPlayer means we are still in that
+            // world, so no menu UI and no world-window closing. After
+            // a real leave the player is gone and the menu works as
+            // before. (Inventory/chat keep the scene rendering; the
+            // scene detour's cursor sample covers those.)
+            if (instance::snapshot().inWorld && instance::localPlayer()) {
+                g_gameScreen.store(true, std::memory_order_relaxed);
+                gameinput::setGameScreenActive(true);
+                if (settings.isOpen()) settings.setOpen(false);
+                g_menuSinceMs.store(0, std::memory_order_relaxed);
+                return;
+            }
+            // Real menu: no game screen owns the mouse here.
+            g_gameScreen.store(false, std::memory_order_relaxed);
+            gameinput::setGameScreenActive(false);
+
+            // A world window must not survive onto the menu (kick/disconnect
+            // with it open): close it here instead of queueing a request
+            // that only a world frame would apply. The ClickGui is in-world
+            // only now, so it closes here too -- the menu has the settings
+            // window instead.
+            //
+            // BUT only once the menu is CONFIRMED (kMenuCloseConfirmMs of
+            // continuous menuFrame with no scene frame in between). One
+            // stale frame after a blocking first-open fetch is not a
+            // leave-world; closing there was the bug where the window was
+            // already gone when the fetch finished. The settings button /
+            // window below are NOT gated: they may appear on the first
+            // stale frame as before.
+            const std::uint64_t nowMs = GetTickCount64();
+            std::uint64_t menuSince =
+                g_menuSinceMs.load(std::memory_order_relaxed);
+            if (menuSince == 0) {
+                menuSince = nowMs;
+                g_menuSinceMs.store(nowMs, std::memory_order_relaxed);
+            }
+            const bool menuConfirmed =
+                nowMs - menuSince >= kMenuCloseConfirmMs;
+            if (menuConfirmed) {
+            if (auto* list = modules::ItemList::instance(); list && list->isOpen()) {
+                list->closeWindow();
+                log::info("menu: ワールド外のため Items UI を閉じました");
+            }
+            if (auto* entities = modules::EntityList::instance();
+                entities && entities->isOpen()) {
+                entities->closeWindow();
+                log::info("menu: ワールド外のため Entities UI を閉じました");
+            }
+            if (auto* nbtkeys = modules::NbtKeys::instance();
+                nbtkeys && nbtkeys->isOpen()) {
+                nbtkeys->closeWindow();
+                log::info("menu: ワールド外のため NbtKeys UI を閉じました");
+            }
+            if (auto* block = modules::BlockNbtKeys::instance();
+                block && block->isOpen()) {
+                block->closeWindow();
+                log::info("menu: ワールド外のため BlockNbtKeys UI を閉じました");
+            }
+            if (gui && gui->isOpen()) {
+                gui->setEnabled(false);
+                log::info("menu: ワールド外のため ClickGui を閉じました "
+                          "(設定は設定ウィンドウで)");
+            }
+            if (auto* editor = modules::HudEditor::instance();
+                editor && editor->isOpen()) {
+                editor->setEnabled(false);
+                log::info("menu: ワールド外のため HUD Editor を閉じました");
+            }
+            }  // menuConfirmed
+
+            draw::refreshMetrics();
+            g_menuFrameMs.store(GetTickCount64(), std::memory_order_relaxed);
+            const bool foreground = mc::window::isGameForeground();
+            bool settingsOpen = settings.isOpen();
+
+            // Leaving a world with a UI open had armed the grab suppression
+            // and removed the raw mouse device (applyCursor in the scene
+            // detour). Closing it here must undo that, or the next world
+            // would start with no mouse. No grab call: the menu owns the
+            // cursor. g_guiOpenLast is cleared so entering a world with a
+            // UI open re-applies the release there.
+            if (!settingsOpen && g_guiOpenLast.load(std::memory_order_relaxed)) {
+                g_guiOpenLast.store(false, std::memory_order_relaxed);
+                g_grabSuppress.store(false, std::memory_order_relaxed);
+                (void)setRawMouseEnabled(true);
+                {
+                    std::scoped_lock lock(g_cursorMutex);
+                    g_cursor.closed();
+                }
+                log::info("menu: カーソル所有を解除しました (Raw Input 再登録)");
+            }
+
+            gameinput::setTextInputActive(false);
+            gameinput::useHookInput(settingsOpen);
+            inputhook::setMouseCapture(settingsOpen);
+            inputhook::setUiWindowOwned(settingsOpen);
+            suppress::setActive(false);
+
+            // Opening the window flips useHookInput on, which resets the left
+            // button to "up" (input.cpp). The OS poll below would then report
+            // the still-held button as a fresh press on the very next frame,
+            // and that phantom click would land on the panel (or, on close,
+            // re-open it from the button). On the first frame after an
+            // open/close transition, re-sync the held state to the physical
+            // buttons without counting an edge.
+            static bool s_prevSettingsOpen = false;
+            if (foreground) {
+                gameinput::setScaleFactors(draw::guiScale(), draw::uiScale());
+                if (HWND hwnd = GetForegroundWindow()) {
+                    POINT pt{};
+                    if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
+                        gameinput::setMousePixels(pt.x, pt.y);
+                    }
+                }
+                const bool leftDown =
+                    (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+                const bool rightDown =
+                    (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+                if (settingsOpen != s_prevSettingsOpen) {
+                    gameinput::syncButtons(leftDown, rightDown);
+                }
+                gameinput::setLeftButton(leftDown);
+                gameinput::setRightButton(rightDown);
+                gameinput::setValid(true);
+            }
+            s_prevSettingsOpen = settingsOpen;
+            // Education's beginUiFrame already began this input frame when its
+            // Play button is showing; beginning again would eat the click edge
+            // it just produced. Our feed above writes the same state, so the
+            // snapshot it took stays correct.
+            if (!inputFedByEdu) gameinput::beginFrame();
+
+            if (foreground) {
+                if (settingsOpen) {
+                    // Hook-owned keys: keybind capture, Esc, Insert-to-close.
+                    drainKeyEvents();
+                    drainCharEvents();
+                    settingsOpen = settings.isOpen();
+                } else if (gui && gui->keybind() != 0) {
+                    static bool s_keybindDown = false;
+                    const bool down =
+                        (GetAsyncKeyState(gui->keybind()) & 0x8000) != 0;
+                    if (down && !s_keybindDown) {
+                        settings.setOpen(true);
+                        settingsOpen = true;
+                        log::info("menu: キーバインドで設定ウィンドウを開きました");
+                    }
+                    s_keybindDown = down;
+                }
+            }
+
+            draw::beginFrame();
+            const auto& in = gameinput::state();
+
+            if (settingsOpen) {
+                // Input only here. The panel is NOT queued now: menuFrame
+                // runs before the game renders its menu screens, so
+                // anything queued here flushes under their buttons.
+                // detourFlushText re-queues it draw-only at every
+                // flushText of the pass (menuDrawOnly), which is what
+                // puts it on top. The button is hidden while open.
+                settings.render(true);
+                reconcilePanelRaw(foreground && in.valid &&
+                                  gameinput::pointInBlockedRect(in.mouseX,
+                                                                in.mouseY));
+                draw::clearQueue();
+                return;
+            }
+            reconcilePanelRaw(false);
+
+            // Settings button: top-left, opposite the Social button (top
+            // -right). Design units, like every other module rectangle;
+            // `in.mouseX/Y` are in the same units (pixels divided by the
+            // guiScale/uiScale the draw layer just recorded with).
+            const draw::Rect button{6.0f, 6.0f, 60.0f, 18.0f};
+            const bool hover = foreground && in.valid &&
+                               button.contains(in.mouseX, in.mouseY);
+            g_menuButtonHover.store(hover, std::memory_order_relaxed);
+            if (hover && gameinput::leftClickAvailable()) {
+                gameinput::consumeLeftClick();
+                settings.setOpen(true);
+                log::info("menu: 設定ボタンで設定ウィンドウを開きました");
+                settings.render(true);
+                draw::clearQueue();
+                return;
+            }
+            // Drawing deferred to detourFlushText (menuDrawOnly), same
+            // z-order reason as the settings window above.
+        }
+
         // ---------------------------------------------------- detours
-        // Education only: UIScene::render also runs on the start/title screen,
-        // where InGamePlayScreen::render does not. The direct Play button is
-        // driven from this pass. The same detour is harmless in-world: the
-        // button hides itself as soon as a world frame has been seen.
+        // UIScene::render runs on the start/title screen (and every other
+        // menu), where InGamePlayScreen::render does not. Two things are
+        // driven from this pass: the Education Play button, and -- while no
+        // world scene has rendered recently -- the main-menu settings button
+        // + settings window (menuFrame). In-world the detour only records the UI
+        // screen context; the scene detour drives everything there.
         void detourUiSceneRender(void* self, void* screenContext, void* frameObject) {
             static thread_local int s_depth = 0;
             ++s_depth;
+            g_uiSceneDepth.fetch_add(1, std::memory_order_relaxed);
             const bool outer = (s_depth == 1);
             if (outer) {
-                g_sceneScreenContext.store(screenContext, std::memory_order_relaxed);
-                mc::edu::beginUiFrame(screenContext);
+                g_uiSceneScreenContext.store(screenContext,
+                                             std::memory_order_relaxed);
+                const bool fedByEdu = mc::edu::beginUiFrame(screenContext);
+                if (!inWorldNow()) menuFrame(fedByEdu);
             }
             if (g_originalUiScene) g_originalUiScene(self, screenContext, frameObject);
             if (outer) {
                 mc::edu::endUiFrame();
             }
+            g_uiSceneDepth.fetch_sub(1, std::memory_order_relaxed);
             --s_depth;
         }
 
         void detourSceneRender(void* self, void* screenContext, void* frameObject) {
             ++g_frames;
             g_inGame.store(true, std::memory_order_relaxed);
+            g_lastSceneMs.store(GetTickCount64(), std::memory_order_relaxed);
+            // A world frame ran: any menu confirmation in progress is void.
+            g_menuSinceMs.store(0, std::memory_order_relaxed);
             mc::edu::noteWorldFrame();
             if (game::isEducationVersion()) {
                 static std::uint64_t s_lastMs = 0;
@@ -427,6 +1099,19 @@ namespace mc::renderbridge {
             }
             const bool perfOn = mc::perf::enabled();
             const std::uint64_t perfStart = perfOn ? mc::perf::nowUs() : 0;
+
+            // The settings window is menu-only: entering a world closes it
+            // (Insert in-world opens the ClickGui, as before). Done before
+            // uiOpen is read so the cursor is grabbed for the world, not
+            // released for a panel that is no longer there.
+            if (modules::SettingsWindow::instance().isOpen()) {
+                modules::SettingsWindow::instance().setOpen(false);
+                log::info("menu: ワールド入場のため設定ウィンドウを閉じました");
+            }
+            // The panel may have removed the raw mouse device; entering a
+            // world must not inherit that (applyCursor only runs on UI
+            // transitions, and this is not one).
+            reconcilePanelRaw(false);
 
             // Refresh the game's UI metrics FIRST: the input bridge divides the
             // cursor pixels by the GUI scale.
@@ -457,7 +1142,7 @@ namespace mc::renderbridge {
             static std::uint64_t s_focusLostSince = 0;
             constexpr std::uint64_t kFocusLossGraceMs = 10000;
             const bool gameForeground = mc::window::isGameForeground();
-            if (uiOpen && gameForeground) s_focusLostSince = 0;
+            if (!uiOpen || gameForeground) s_focusLostSince = 0;
             if (uiOpen && !gameForeground && s_focusLostSince == 0) {
                 s_focusLostSince = GetTickCount64();
             }
@@ -467,16 +1152,36 @@ namespace mc::renderbridge {
                 auto* gui = modules::ClickGui::instance();
                 auto* list = modules::ItemList::instance();
                 auto* entities = modules::EntityList::instance();
+                auto* nbtkeys = modules::NbtKeys::instance();
+                auto* block = modules::BlockNbtKeys::instance();
+                auto* editor = modules::HudEditor::instance();
                 const bool guiWasOpen = gui && gui->isOpen();
                 const bool listWasOpen = list && list->isOpen();
                 const bool entitiesWasOpen = entities && entities->isOpen();
+                const bool nbtkeysWasOpen = nbtkeys && nbtkeys->isOpen();
+                const bool blockWasOpen = block && block->isOpen();
+                const bool editorWasOpen = editor && editor->isOpen();
                 if (guiWasOpen) gui->setEnabled(false);
                 if (listWasOpen) list->requestClose();
                 if (entitiesWasOpen) entities->requestClose();
+                if (nbtkeysWasOpen) nbtkeys->requestClose();
+                if (blockWasOpen) block->requestClose();
+                if (editorWasOpen) editor->setEnabled(false);
                 log::info("ui: ゲームが前面でなくなったため UI を閉じます "
-                          "(ClickGui={}, Items={})", guiWasOpen, listWasOpen);
+                          "(ClickGui={}, Items={}, Entities={}, NbtKeys={}, "
+                          "HudEditor={})",
+                          guiWasOpen, listWasOpen, entitiesWasOpen,
+                          nbtkeysWasOpen, editorWasOpen);
                 uiOpen = anyUiOpen();
             }
+
+            // Sample the game-screen state BEFORE draining keys: with
+            // none of our windows open, a free OS cursor means the
+            // pause / inventory screen is up. With one of ours open
+            // the cursor is free because WE released it, so the flag
+            // clears instead (closing ours must stay possible).
+            g_gameScreen.store(!uiOpen && gameScreenNow(),
+                               std::memory_order_relaxed);
 
             gameinput::useHookInput(uiOpen);
             gameinput::pollGameSource();
@@ -538,6 +1243,14 @@ namespace mc::renderbridge {
             // the keyboard) but applied HERE, where module state is read.
             hotkeys::applyPendingBinds();
 
+            // Stamp the scene tick at frame COMPLETION as well as at the
+            // start. The first-open fetch of the list windows runs inside
+            // renderPost and blocks this frame for seconds; with only the
+            // start stamp, the UIScene pass right after it saw a last-scene
+            // tick older than kInWorldGraceMs, ran menuFrame, and closed
+            // the window the fetch had just filled. The world was never
+            // left -- the frame was just long.
+            g_lastSceneMs.store(GetTickCount64(), std::memory_order_relaxed);
             g_inGame.store(false, std::memory_order_relaxed);
         }
 
@@ -660,15 +1373,42 @@ namespace mc::renderbridge {
             void* screen = nullptr;
             mem::safeRead(static_cast<std::uint8_t*>(self) + 0x10, &screen, sizeof(screen));
 
-            const bool ours = g_inGame.load(std::memory_order_relaxed) ||
+            // Menu pass: any flushText while a UIScene render is on the
+            // stack and menuFrame ran recently. The nested menu screens
+            // have their own screen contexts, so the outer-context check
+            // below alone flushed the panel before those screens drew
+            // their buttons over it.
+            const std::uint64_t menuMs =
+                g_menuFrameMs.load(std::memory_order_relaxed);
+            const bool menuFlush =
+                g_uiSceneDepth.load(std::memory_order_relaxed) > 0 &&
+                !inWorldNow() && menuMs != 0 &&
+                GetTickCount64() - menuMs < 1000;
+            const bool ours = menuFlush ||
+                              g_inGame.load(std::memory_order_relaxed) ||
                               (screen != nullptr &&
-                               screen == g_sceneScreenContext.load(std::memory_order_relaxed));
+                               (screen == g_sceneScreenContext.load(
+                                              std::memory_order_relaxed) ||
+                                screen == g_uiSceneScreenContext.load(
+                                              std::memory_order_relaxed)));
             const std::uint64_t flushStart =
                 (ours && mc::perf::enabled()) ? mc::perf::nowUs() : 0;
             // Education's direct Play button is queued HERE, immediately before
             // the game consumes the text queue, so it is drawn above the screen
             // the game just rendered. It is a no-op on every other build.
-            if (ours) edu::draw();
+            // On the menu the settings panel/button are re-queued after it,
+            // draw-only, at EVERY flushText of the pass: the last flush
+            // paints them above every game screen/button of the pass.
+            // clearQueue drops the input pass's commands (and any stale
+            // button from before the panel opened) so nothing older can
+            // paint over the panel.
+            if (menuFlush) {
+                draw::clearQueue();
+                edu::draw();
+                menuDrawOnly();
+            } else if (ours) {
+                edu::draw();
+            }
             const bool flushed = ours && draw::flush(self);
             if (flushStart != 0) mc::perf::flushTime(mc::perf::nowUs() - flushStart);
             if (flushed) {
@@ -758,14 +1498,21 @@ namespace mc::renderbridge {
 
         edu::initialize();
         void* renderTarget = sig::address("InGamePlayScreen::render");
-        void* uiSceneTarget = edu::detected() ? sig::address("UIScene::render") : nullptr;
+        // Every build's signature table carries UIScene::render (70/71 share
+        // one, Preview and Education have their own): it drives the main-menu
+        // settings button everywhere, plus the Education Play button there.
+        void* uiSceneTarget = sig::address("UIScene::render");
         if (!renderTarget && !uiSceneTarget) {
             log::warn("renderbridge: 描画対象が未解決のため描画を無効化します");
             return false;
         }
         if (!renderTarget) {
             log::warn("renderbridge: InGamePlayScreen::render が未解決です "
-                      "(Education のタイトル描画のみ続行します)");
+                      "(メニュー描画のみ続行します)");
+        }
+        if (!uiSceneTarget) {
+            log::warn("renderbridge: UIScene::render が未解決です "
+                      "(メニューの設定ボタンは無効です)");
         }
         void* ctorTarget = sig::address("MinecraftUIRenderContext::ctor");
         if (!ctorTarget) {
@@ -792,7 +1539,7 @@ namespace mc::renderbridge {
             g_renderHook->setMaySkipOriginal(false);
         }
 
-        // Education-only: UIScene::render runs on the start/title screen too.
+        // UIScene::render runs on the start/title screen too (menu button).
         if (uiSceneTarget) {
             g_eduUiSceneHook = hook::HookRegistry::get().add(
                 "UIScene::render", uiSceneTarget,
@@ -847,6 +1594,9 @@ namespace mc::renderbridge {
         // UI表示中の Raw Input（マウスボタン/移動量）を落とす。LLフックでは
         // 止められない経路で、これが「殴っちゃう」の原因だった。
         (void)installRawInputSuppression();
+        // Menu click-through: GameInput polling bypasses every message
+        // filter, so drop panel-inside events at the two common sinks.
+        (void)installMenuMouseSinkHooks();
         // ゲーム側の攻撃/スイング/ホットバーホイールを止めるフック（設置時は無効。
         // UI表示中だけ setActive(true) で有効になる）。
         (void)suppress::install();
@@ -860,6 +1610,9 @@ namespace mc::renderbridge {
 
     void shutdown() {
         if (!g_active.exchange(false)) return;
+        // Drop the settings window's module pointers before modules are
+        // destroyed (client.cpp shuts modules down right after this).
+        modules::SettingsWindow::instance().setOpen(false);
         // Give the mouse back before the hooks go: a released cursor that stays
         // released makes the game unplayable. applyCursor(false) goes through the
         // grab trampoline, so the suppression must still be installed here.
@@ -903,6 +1656,21 @@ namespace mc::renderbridge {
             g_rawHook = nullptr;
             g_rawOriginal = nullptr;
         }
+        if (g_uiButtonHook) {
+            g_uiButtonHook->remove();
+            g_uiButtonHook = nullptr;
+            g_uiButtonOriginal = nullptr;
+        }
+        if (g_inputFeedHook) {
+            g_inputFeedHook->remove();
+            g_inputFeedHook = nullptr;
+            g_inputFeedOriginal = nullptr;
+        }
+        if (g_inputFeedAHook) {
+            g_inputFeedAHook->remove();
+            g_inputFeedAHook = nullptr;
+            g_inputFeedAOriginal = nullptr;
+        }
         if (g_flushHook) g_flushHook->remove();
         if (g_eduUiSceneHook) g_eduUiSceneHook->remove();
         if (g_renderHook) g_renderHook->remove();
@@ -928,7 +1696,13 @@ namespace mc::renderbridge {
     std::uint64_t flushCount() { return g_flushes.load(); }
     void* currentContext() { return g_context.load(); }
     bool inGameRenderActive() { return g_inGame.load(); }
+    bool inWorld() { return inWorldNow(); }
+
     bool cursorReleased() {
+        // On the menu the OS cursor is naturally visible; reporting "not
+        // released" would make the ClickGui draw its fallback crosshair over
+        // the real cursor there.
+        if (!inWorldNow()) return true;
         std::scoped_lock lock(g_cursorMutex);
         return g_cursor.systemCursorVisible();
     }
