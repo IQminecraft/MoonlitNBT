@@ -53,12 +53,16 @@ namespace mc::inputhook {
         // thread drain + worker hotkey poll), which must not take g_mutex
         // on every key / poll. Updated wherever g_chatOpen changes.
         std::atomic<bool>  g_chatOpenAtomic{false};
+        std::atomic<DWORD> g_chatOpenedTick{0};
         std::atomic<DWORD> g_chatClosedTick{0};
         std::atomic<DWORD> g_lastKeyTickAtomic{0};
 
         void noteChatOpen(bool open) {
             g_chatOpenAtomic.store(open, std::memory_order_relaxed);
-            if (!open) {
+            if (open) {
+                g_chatOpenedTick.store(GetTickCount(),
+                                       std::memory_order_relaxed);
+            } else {
                 g_chatClosedTick.store(GetTickCount(),
                                        std::memory_order_relaxed);
             }
@@ -475,7 +479,14 @@ namespace mc::inputhook {
             }
 
             // ---- opening the chat
-            if (!g_chatOpen && isChatOpenKey(vk) && !ctrlDown()) {
+            // A game screen already owning the cursor (pause / inventory /
+            // container / code_screen) means T or '/' does NOT open the
+            // chat there. Tracking it as open anyway left chatTextInputActive
+            // stuck on -- every later key refreshed the stale timer -- so
+            // Insert and the .bind keys stayed suppressed until an Esc
+            // happened to clear it (2026-12-20).
+            if (!g_chatOpen && isChatOpenKey(vk) && !ctrlDown() &&
+                !gameinput::gameScreenActive()) {
                 g_chatOpen = true;
                 noteChatOpen(true);
                 g_pending.clear();
@@ -689,11 +700,29 @@ namespace mc::inputhook {
     bool chatTextInputActive() {
         const DWORD now = GetTickCount();
         if (g_chatOpenAtomic.load(std::memory_order_relaxed)) {
-            // Same ~2 minute stale-box rule as the hook itself: a chat
-            // closed by mouse / disconnect never sends Enter or Esc.
-            const DWORD last =
-                g_lastKeyTickAtomic.load(std::memory_order_relaxed);
-            if (last == 0 || now - last <= 120000) return true;
+            // Self-heal a stuck "chat open": a real chat is a game screen
+            // (free cursor), so once the opening grace has passed and no
+            // game screen is up, the box was closed without Enter/Esc
+            // (mouse click, death, disconnect) or never opened at all.
+            // Without this the flag survived until an Esc cleared it and
+            // suppressed every keybind meanwhile (2026-12-20).
+            const DWORD opened =
+                g_chatOpenedTick.load(std::memory_order_relaxed);
+            if (opened != 0 && now - opened > 500 &&
+                !gameinput::gameScreenActive()) {
+                std::unique_lock lock(g_mutex, std::try_to_lock);
+                if (lock.owns_lock()) {
+                    g_chatOpen = false;
+                    g_pending.clear();
+                }
+                g_chatOpenAtomic.store(false, std::memory_order_relaxed);
+            } else {
+                // Same ~2 minute stale-box rule as the hook itself: a chat
+                // closed by mouse / disconnect never sends Enter or Esc.
+                const DWORD last =
+                    g_lastKeyTickAtomic.load(std::memory_order_relaxed);
+                if (last == 0 || now - last <= 120000) return true;
+            }
         }
         // Grace after Enter/Esc closed the box: that key event is still
         // in the render bridge's queue and must not fire a keybind.
