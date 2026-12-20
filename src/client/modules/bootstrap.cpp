@@ -4,6 +4,7 @@
 #include "bootstrap.hpp"
 
 #include "../../core/log.hpp"
+#include "../game_profile.hpp"
 #include "../uilink.hpp"
 #include "action_module.hpp"
 #include "clickgui.hpp"
@@ -59,8 +60,14 @@ namespace mc::modules {
         // resolution 128 = vanilla until a larger size is picked).
         mgr.add<PhotoHD>();
         // World: pass the Education/Code Builder gates in a normal
-        // world (/agent, /codebuilder). Default OFF.
-        mgr.add<CodeBuilder>();
+        // world (/agent, /codebuilder). Default OFF. On Education
+        // itself Code Builder is built in, so the module row is not
+        // registered at all (2026-12-20).
+        if (!game::isEducationVersion())
+            mgr.add<CodeBuilder>();
+        else
+            log::info("modules: EducationのためCodeBuilder項目は"
+                      "表示しません");
 
         mgr.add<ActionModule>("Eject", Category::Misc,
                               "クライアントをアンロードします (旧 F10)。", ".eject");

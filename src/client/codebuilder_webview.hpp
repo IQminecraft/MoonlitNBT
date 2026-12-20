@@ -42,7 +42,7 @@
 // the game's delegate is NOT done: capturing it requires
 // creating the holder/WebviewSystem, which crashed retail on
 // 2026-12-20 01:26 and again 02:17 (holder+0x70 null deref,
-// RVA 0x121235f) when CaptureDelegateExperimental was ON, so
+// RVA 0x121235f) when the removed experimental delegate-capture setting was ON, so
 // that setting is inert on retail now (see codebuilder_module).
 //
 #include <string>

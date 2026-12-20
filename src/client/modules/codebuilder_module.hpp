@@ -197,7 +197,6 @@ namespace mc::modules {
 
         // Settings (persisted except the Action buttons).
         bool selfHostedWebView_{true};
-        bool captureDelegate_{false};
         bool multiAgent_{false};
         int  maxAgents_{8};
 

@@ -173,13 +173,17 @@ namespace mc::client {
         // the module system itself (the tests link it without), so it is injected
         // here.
         commands::setModuleChecker([](const std::string& name) {
-            return name == "codebuilder-open" ||
-                   modules::ModuleMgr::get().find(name) != nullptr;
+            // On Education the CodeBuilder module is not registered
+            // and codebuilder-open is not accepted either.
+            if (name == "codebuilder-open")
+                return !game::isEducationVersion();
+            return modules::ModuleMgr::get().find(name) != nullptr;
         });
         // `.bind` toggles arrive from the worker's key poll and are applied on the
         // render thread (render_bridge calls hotkeys::applyPendingBinds).
         hotkeys::setToggleSink([](const std::string& name) {
             if (name == "codebuilder-open") {
+                if (game::isEducationVersion()) return;
                 modules::requestCodeBuilderOpen();
                 log::info("bind: codebuilder-open");
                 return;

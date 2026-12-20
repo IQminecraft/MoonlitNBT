@@ -529,7 +529,6 @@ namespace mc::modules {
         // to a delegate-capturing stub; default OFF.
         std::atomic<bool> g_selfHostedWebView{true};
         std::atomic<std::int64_t> g_pendingOpenMs{0};
-        std::atomic<bool> g_captureDelegate{false};
         std::atomic<bool> g_selfHostedShown{false};
 
         bool platformWebViewAbsent() {
@@ -935,11 +934,10 @@ namespace mc::modules {
         bool ensureWebViewSystemForRoot(void* rootObj) {
             installCrashLogger();
             if (platformWebViewAbsent()) {
-                // CaptureDelegateExperimental used to opt back
-                // into holder creation here; it crashed again
-                // 2026-12-20 02:17 (holder+0x70 null, RVA
-                // 0x121235f) with the setting restored ON from
-                // config, so it is inert on retail now.
+                // Holder creation here crashed twice
+                // (2026-12-20 01:26 / 02:17, holder+0x70 null,
+                // RVA 0x121235f); the experimental opt-in setting
+                // was removed 2026-12-20.
                 // Retail: no platform WebView. Do NOT create the
                 // holder/WebviewSystem (01:26 crash); the
                 // navigate detour shows the self-hosted WebView2
@@ -1140,130 +1138,6 @@ namespace mc::modules {
                                     std::memory_order_relaxed);
         }
 
-        // Experimental delegate capture (setting default OFF):
-        // swap singleton vtable+0x9b8 to this function, which
-        // logs the delegates vector the instance creation
-        // (71 0x93fbd0) passes -- element 0 is the WebView
-        // instance shared_ptr, element 1 the codeScreen
-        // delegate (71 vtable RVA 0x10299ac0; canHandle +0x10
-        // 0x93f5a0, handle +0x18 0x93f670, onLoad +0x30
-        // 0x93f910) -- retains a strong reference to it, and
-        // leaves *out empty exactly like the retail stub.
-        // Enabling this re-enters holder/WebviewSystem
-        // creation, which crashed on 2026-12-20 01:26, so it
-        // is opt-in only and never the default path. Even
-        // captured, handle() is not called yet: its payload is
-        // a game Json::Value passed by value (type byte at
-        // +0x10; verified in 0x93f670), which we cannot
-        // construct from the IPC JSON string yet.
-        void* g_createSlot{nullptr};
-        void* g_createOriginal{nullptr};
-        void* g_capturedDelegate{nullptr};
-        void* g_capturedDelegateControl{nullptr};
-
-        void __fastcall detourPlatformCreate(void* singleton,
-                                             void** out,
-                                             void* delegates) {
-            if (out) {
-                out[0] = nullptr;
-                out[1] = nullptr;
-            }
-            void* begin = nullptr;
-            void* end = nullptr;
-            if (delegates && readAt(delegates, 0, begin) &&
-                readAt(delegates, 8, end) && begin && end &&
-                end >= begin) {
-                const std::size_t count =
-                    (static_cast<std::uint8_t*>(end) -
-                     static_cast<std::uint8_t*>(begin)) / 16;
-                log::warn("CodeBuilder: platform create捕捉 "
-                          "(singleton={:p} delegates={}件)",
-                          singleton, count);
-                for (std::size_t i = 0; i < count && i < 8; ++i) {
-                    void* obj = nullptr;
-                    void* control = nullptr;
-                    void* vtable = nullptr;
-                    const auto* elem =
-                        static_cast<std::uint8_t*>(begin) + i * 16;
-                    if (!readAt(elem, 0, obj) ||
-                        !readAt(elem, 8, control) || !obj ||
-                        !readAt(obj, 0, vtable))
-                        continue;
-                    log::warn("CodeBuilder: delegate[{}] obj={:p} "
-                              "control={:p} vtable RVA {:#x}",
-                              i, obj, control,
-                              vtable && mem::inMainModule(vtable)
-                                  ? rvaOf(vtable)
-                                  : std::uintptr_t{0});
-                    // Retain the codeScreen delegate (71 vtable
-                    // RVA pinned; other builds log only).
-                    if (vtable && mem::inMainModule(vtable) &&
-                        rvaOf(vtable) == 0x10299AC0 &&
-                        control && validControlBlock(control) &&
-                        !g_capturedDelegate) {
-                        refCountAt(control, 8).fetch_add(1);
-                        g_capturedDelegate = obj;
-                        g_capturedDelegateControl = control;
-                        log::warn("CodeBuilder: codeScreen delegate"
-                                  "を保持しました (obj={:p}。"
-                                  "handle配線は未実装: payloadは"
-                                  "Json::Value値渡し)",
-                                  obj);
-                    }
-                }
-            } else {
-                log::warn("CodeBuilder: platform create捕捉 "
-                          "(singleton={:p} delegates読取不可 {:p})",
-                          singleton, delegates);
-            }
-        }
-
-        bool installCreateCapture() {
-            if (g_createSlot) return true;
-            void* obj = nullptr;
-            void* slot = nullptr;
-            void* gateFn = nullptr;
-            if (!resolveGateSingleton(obj, slot, gateFn))
-                return false;
-            void* vtable = nullptr;
-            void* createFn = nullptr;
-            if (!readAt(obj, 0, vtable) || !vtable ||
-                !readAt(vtable, 0x9B8, createFn) || !createFn)
-                return false;
-            void* createSlot =
-                static_cast<std::uint8_t*>(vtable) + 0x9B8;
-            void* ours =
-                reinterpret_cast<void*>(&detourPlatformCreate);
-            if (!hook::patchBytes(createSlot, &ours, sizeof(ours)))
-                return false;
-            g_createSlot = createSlot;
-            g_createOriginal = createFn;
-            log::warn("CodeBuilder: 実験的delegate捕捉を設置"
-                      "しました (vtable+0x9b8: RVA {:#x} -> 自前。"
-                      "holder生成経路のためクラッシュ注意)",
-                      mem::inMainModule(createFn)
-                          ? rvaOf(createFn)
-                          : std::uintptr_t{0});
-            return true;
-        }
-
-        void removeCreateCapture() {
-            if (g_capturedDelegateControl) {
-                releaseSharedStrong(g_capturedDelegateControl);
-                g_capturedDelegateControl = nullptr;
-                g_capturedDelegate = nullptr;
-            }
-            if (!g_createSlot) return;
-            void* current = nullptr;
-            void* ours =
-                reinterpret_cast<void*>(&detourPlatformCreate);
-            if (readAt(g_createSlot, 0, current) && current == ours)
-                hook::patchBytes(g_createSlot, &g_createOriginal,
-                                 sizeof(g_createOriginal));
-            g_createSlot = nullptr;
-            g_createOriginal = nullptr;
-        }
-
         void __fastcall detourNavigate(void* controller, void* url) {
             g_capturedController.store(controller,
                                        std::memory_order_relaxed);
@@ -1309,10 +1183,6 @@ namespace mc::modules {
             }
             if (!ok && controller &&
                 readAt(controller, 0xBF0, root) && root) {
-                if (g_captureDelegate.load(
-                        std::memory_order_relaxed) &&
-                    !platformWebViewAbsent())
-                    installCreateCapture();
                 ok = ensureWebViewSystemForRoot(root);
             }
             else if (!ok)
@@ -1518,10 +1388,6 @@ namespace mc::modules {
         addBool("SelfHostedWebView", &selfHostedWebView_,
                 "通常版で自前WebView2ウィンドウにMakeCodeを表示します "
                 "(既定ON。OFFで従来の空白画面)");
-        addBool("CaptureDelegateExperimental", &captureDelegate_,
-                "実験 (通常版では無効): delegate捕捉はholder生成"
-                "経路でクラッシュしたため (2026-12-20 02:17)、"
-                "通常版ではONでも何もしません (既定OFF)");
         addBool("MultiAgent", &multiAgent_,
                 "agentの1体制限を解除します (モジュールON時のみ有効)。"
                 "操作対象は最新1体のみです");
@@ -1577,7 +1443,6 @@ namespace mc::modules {
         clearWebViewRetry();
         removeWebViewNavigateHook();
         restoreWebViewGate();
-        removeCreateCapture();
         // Eject: detach the companion response target first (it
         // points into this DLL while running), then tear down the
         // host window's WndProc/STA thread. Both must be gone
@@ -1711,7 +1576,6 @@ namespace mc::modules {
         if (navigateHookPermanent_) restored = true;
         clearWebViewRetry();
         removeWebViewNavigateHook();
-        removeCreateCapture();
         cbwebview::hide();
         if (webviewGateSwapped_) restored = true;
         restoreWebViewGate();
@@ -1729,8 +1593,6 @@ namespace mc::modules {
         // openScreenNow below) reads these atomics.
         g_selfHostedWebView.store(selfHostedWebView_,
                                   std::memory_order_relaxed);
-        g_captureDelegate.store(captureDelegate_,
-                                std::memory_order_relaxed);
         // Queued Action buttons first: they work while the module
         // is OFF too (dispatchWhenDisabled), on this game thread.
         if (consumePending(pendingOpenMs_, "Open Code Builder") ||
@@ -1749,7 +1611,6 @@ namespace mc::modules {
         // (Esc in game, world change). The /codebuilder path
         // has no retained screen reference; Esc/dismiss in
         // the WebView window itself covers that case.
-        if (!captureDelegate_) removeCreateCapture();
         cbwebview::tick();
         if (cbwebview::visible() && screenControl_ &&
             validControlBlock(screenControl_) &&
