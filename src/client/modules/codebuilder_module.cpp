@@ -531,7 +531,6 @@ namespace mc::modules {
         std::atomic<std::int64_t> g_pendingOpenMs{0};
         std::atomic<bool> g_captureDelegate{false};
         std::atomic<bool> g_selfHostedShown{false};
-        std::atomic<bool> g_companionProbe{false};
 
         bool platformWebViewAbsent() {
             void* obj = nullptr;
@@ -551,97 +550,6 @@ namespace mc::modules {
                 0x0F, 0x11, 0x02, 0xC3};
             return stubBytesMatch(createFn, kEmptySharedStub,
                                   sizeof(kEmptySharedStub));
-        }
-
-        // Temporary companion-origin diagnosis (2026-12-20).
-        // The exe's setup (71 0x9407a0) reaches the companion
-        // service owner through the embedded object at
-        // [root+0x20]+0x18: vtable+0x10 locks the WebView holder,
-        // vtable+0x30 locks the owner that is passed to the
-        // companion service factory (71 0x267f080). This probe
-        // only reads those two owners and their fields; it never
-        // creates a holder, a WebviewSystem or a service.
-        void probeCompanionOwners(void* rootObj) {
-            static std::atomic<void*> lastRoot{nullptr};
-            if (!rootObj || lastRoot.exchange(rootObj) == rootObj)
-                return;
-            void* inner = nullptr;
-            if (!readAt(rootObj, 0x20, inner) || !inner) {
-                log::warn("CodeBuilder: companion probe root+0x20 "
-                          "null (root={:p})", rootObj);
-                return;
-            }
-            void* embedded =
-                static_cast<std::uint8_t*>(inner) + 0x18;
-            void* vtable = nullptr;
-            if (!readAt(embedded, 0, vtable) || !vtable ||
-                !mem::isReadable(
-                    static_cast<std::uint8_t*>(vtable) + 0x38, 8)) {
-                log::warn("CodeBuilder: companion probe embedded "
-                          "vtable unreadable (root={:p} inner={:p} "
-                          "embedded={:p} vtable={:p})",
-                          rootObj, inner, embedded, vtable);
-                return;
-            }
-            void* lock10 = nullptr;
-            void* lock30 = nullptr;
-            readAt(vtable, 0x10, lock10);
-            readAt(vtable, 0x30, lock30);
-            log::info("CodeBuilder: companion probe root={:p} "
-                      "inner={:p} embedded={:p} vtableRVA={:#x} "
-                      "lock10RVA={:#x} lock30RVA={:#x}",
-                      rootObj, inner, embedded, rvaOf(vtable),
-                      lock10 && mem::inMainModule(lock10)
-                          ? rvaOf(lock10) : 0,
-                      lock30 && mem::inMainModule(lock30)
-                          ? rvaOf(lock30) : 0);
-            struct NonOwnerPtr {
-                const bool* alive;
-                void*       ctrl;
-                void*       ptr;
-            };
-            using LockFn = void* (__fastcall*)(void*, void*);
-            auto describe = [&](const char* name, void* fn) {
-                if (!fn || !mem::inMainModule(fn) ||
-                    !mem::isExecutable(fn)) {
-                    log::warn("CodeBuilder: companion probe {} lock "
-                              "function invalid ({:p})", name, fn);
-                    return;
-                }
-                NonOwnerPtr out{nullptr, nullptr, nullptr};
-                log::info("CodeBuilder: companion probe {} calling "
-                          "lock fnRVA={:#x}", name, rvaOf(fn));
-                reinterpret_cast<LockFn>(fn)(embedded, &out);
-                int alive = -1;
-                if (out.alive &&
-                    mem::isReadable(out.alive, sizeof(bool)))
-                    alive = *out.alive ? 1 : 0;
-                void* ptrVtable = nullptr;
-                void* f28 = nullptr;
-                void* fd8 = nullptr;
-                bool f124ok = false;
-                std::uint32_t f124 = 0;
-                if (out.ptr && !mem::inMainModule(out.ptr)) {
-                    readAt(out.ptr, 0, ptrVtable);
-                    readAt(out.ptr, 0x28, f28);
-                    readAt(out.ptr, 0xD8, fd8);
-                    f124ok = readAt(out.ptr, 0x124, f124);
-                }
-                const auto snap = instance::snapshot();
-                log::info("CodeBuilder: companion probe {} alive={} "
-                          "ctrl={:p} ptr={:p} ptrVtableRVA={:#x} "
-                          "equalsCI={} CI={:p} +0x28={:p} +0xd8={:p} "
-                          "+0x124={}{}",
-                          name, alive, out.ctrl, out.ptr,
-                          ptrVtable && mem::inMainModule(ptrVtable)
-                              ? rvaOf(ptrVtable) : 0,
-                          out.ptr && out.ptr == snap.ci, snap.ci,
-                          f28, fd8, f124ok ? f124 : 0,
-                          f124ok ? "" : " (unreadable)");
-                if (out.ctrl) releaseSharedStrong(out.ctrl);
-            };
-            describe("holder", lock10);
-            describe("owner", lock30);
         }
 
         // Last-resort crash logger: the 01:26 crash left no
@@ -1362,11 +1270,6 @@ namespace mc::modules {
             void* root = nullptr;
             bool ok = false;
             const bool platformAbsent = platformWebViewAbsent();
-            if (g_companionProbe.load(std::memory_order_relaxed) &&
-                controller &&
-                readAt(controller, 0xBF0, root) && root) {
-                probeCompanionOwners(root);
-            }
             // Companion-origin command service, created without a
             // WebviewSystem or platform WebView (the exe's own factory
             // only needs the owner locked from root+0x20+0x18).
@@ -1619,10 +1522,6 @@ namespace mc::modules {
                 "実験 (通常版では無効): delegate捕捉はholder生成"
                 "経路でクラッシュしたため (2026-12-20 02:17)、"
                 "通常版ではONでも何もしません (既定OFF)");
-        addBool("CompanionProbe", &companionProbe_,
-                "診断用: companion origin の owner 候補をログ出力し、"
-                "最初のワールドでCode Builder画面を自動で開きます "
-                "(既定OFF、通常運用では不要)");
         addBool("MultiAgent", &multiAgent_,
                 "agentの1体制限を解除します (モジュールON時のみ有効)。"
                 "操作対象は最新1体のみです");
@@ -1832,8 +1731,6 @@ namespace mc::modules {
                                   std::memory_order_relaxed);
         g_captureDelegate.store(captureDelegate_,
                                 std::memory_order_relaxed);
-        g_companionProbe.store(companionProbe_,
-                               std::memory_order_relaxed);
         // Queued Action buttons first: they work while the module
         // is OFF too (dispatchWhenDisabled), on this game thread.
         if (consumePending(pendingOpenMs_, "Open Code Builder") ||
@@ -1841,81 +1738,6 @@ namespace mc::modules {
             openScreenNow();
         if (consumePending(pendingSpawnMs_, "Spawn Agent"))
             spawnAgentNow();
-        if (companionProbe_ && !companionProbeOpened_ &&
-            enabled() && inWorld()) {
-            companionProbeOpened_ = true;
-            log::info("CodeBuilder: CompanionProbe によりCode "
-                      "Builder画面を自動で開きます");
-            openScreenNow();
-        }
-        // Temporary end-to-end probe: submit through the companion
-        // service after the screen/service are up. Exercises the same
-        // payload handler the MakeCode commandRequest path uses.
-        if (companionProbe_ && enabled() && inWorld() &&
-            mc::companion::ready()) {
-            const std::int64_t now =
-                static_cast<std::int64_t>(GetTickCount64());
-            if (companionDebugStage_ == 0) {
-                companionDebugStage_ = 1;
-                companionDebugNextMs_ = now + 5000;
-            } else if (companionDebugStage_ == 1 &&
-                       now >= companionDebugNextMs_) {
-                // MakeCode protocol 2.X sends agent blocks as
-                // header.messagePurpose="action:agent" with
-                // body.commandLine. Exercise that exact envelope
-                // against the purpose dispatcher without involving
-                // the page, then keep the log for comparison with
-                // the native response shape.
-                const std::string actionPayload =
-                    "{\"header\":{\"version\":1,"
-                    "\"requestId\":\"action-probe-1\","
-                    "\"messagePurpose\":\"action:agent\","
-                    "\"messageType\":\"commandRequest\"},"
-                    "\"body\":{\"commandLine\":"
-                    "\"agent move forward\",\"version\":1}}";
-                std::string err;
-                const bool ok =
-                    mc::companion::submitPayload(actionPayload, err);
-                log::info("CodeBuilder: companion action:agent probe "
-                          "'agent move forward' -> {} requestId="
-                          "action-probe-1{}",
-                          ok ? "submitted" : "FAILED",
-                          ok ? std::string{}
-                             : " (" + err + ")");
-                companionDebugStage_ = 2;
-                companionDebugNextMs_ = now + 3000;
-            } else if (companionDebugStage_ == 2 &&
-                       now >= companionDebugNextMs_) {
-                // Valid argument forms for the two control commands
-                // that previously failed only because our probe
-                // omitted the direction argument.
-                std::string err;
-                const bool ok = mc::companion::submitCommandLine(
-                    "companion-probe-2",
-                    "/agent interact forward", err);
-                log::info("CodeBuilder: companion probe command "
-                          "'/agent interact forward' -> {} "
-                          "requestId=companion-probe-2{}",
-                          ok ? "submitted" : "FAILED",
-                          ok ? std::string{}
-                             : " (" + err + ")");
-                companionDebugStage_ = 3;
-                companionDebugNextMs_ = now + 1500;
-            } else if (companionDebugStage_ == 3 &&
-                       now >= companionDebugNextMs_) {
-                std::string err;
-                const bool ok = mc::companion::submitCommandLine(
-                    "companion-probe-3",
-                    "/agent destroy forward", err);
-                log::info("CodeBuilder: companion probe command "
-                          "'/agent destroy forward' -> {} "
-                          "requestId=companion-probe-3{}",
-                          ok ? "submitted" : "FAILED",
-                          ok ? std::string{}
-                             : " (" + err + ")");
-                companionDebugStage_ = 4;
-            }
-        }
         // Post-push WebviewSystem retry owed by a failed ensure
         // inside navigate (also while OFF: the Open button and
         // its temporary hook work then, and the retry navigate

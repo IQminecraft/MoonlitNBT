@@ -198,10 +198,6 @@ namespace mc::modules {
         // Settings (persisted except the Action buttons).
         bool selfHostedWebView_{true};
         bool captureDelegate_{false};
-        bool companionProbe_{false};
-        bool companionProbeOpened_{false};
-        int  companionDebugStage_{0};
-        std::int64_t companionDebugNextMs_{0};
         bool multiAgent_{false};
         int  maxAgents_{8};
 
