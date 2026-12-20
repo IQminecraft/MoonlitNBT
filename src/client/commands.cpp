@@ -776,8 +776,19 @@ namespace mc::commands {
                     0x0f, 0x84, 0xfa, 0x01, 0x00, 0x00};
                 static constexpr std::uint8_t kGate2[6] = {
                     0x0f, 0x84, 0xc8, 0x01, 0x00, 0x00};
-                const bool g1 = gate1.apply(game::P().agentGate1, kGate1);
-                const bool g2 = gate2.apply(game::P().agentGate2, kGate2);
+                bool g1 = gate1.apply(game::P().agentGate1, kGate1);
+                bool g2 = gate2.apply(game::P().agentGate2, kGate2);
+                if (!g1 || !g2) {
+                    // Preview 1.27.0.22 gate displacements differ.
+                    static constexpr std::uint8_t kPvGate1[6] = {
+                        0x0f, 0x84, 0x06, 0x02, 0x00, 0x00};
+                    static constexpr std::uint8_t kPvGate2[6] = {
+                        0x0f, 0x84, 0x85, 0x01, 0x00, 0x00};
+                    if (!g1)
+                        g1 = gate1.apply(game::P().agentGate1, kPvGate1);
+                    if (!g2)
+                        g2 = gate2.apply(game::P().agentGate2, kPvGate2);
+                }
                 log::info("[cmd] spawn: minecraft:agent special path "
                           "(spawner=ServerPlayer {:p}, gates patched "
                           "{}/{})",

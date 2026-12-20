@@ -182,6 +182,30 @@ namespace mc::modules {
         bool patchRegGate(bool nop) {
             const std::uintptr_t gate = game::P().codebuilderRegGate;
             if (!gate) return false;
+            // Preview 1.27.0.22: 84 c0 | 0f 84 f9 1d 00 00 |
+            // 48 8b 9d 80 02 00 00 (6-byte je).
+            {
+                static constexpr std::uint8_t kPvPrefix[] = {0x84, 0xC0};
+                static constexpr std::uint8_t kPvOrig[] = {
+                    0x0F, 0x84, 0xF9, 0x1D, 0x00, 0x00};
+                static constexpr std::uint8_t kPvNop[] = {
+                    0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+                static constexpr std::uint8_t kPvSuffix[] = {
+                    0x48, 0x8B, 0x9D, 0x80, 0x02, 0x00, 0x00};
+                auto* pvSite =
+                    static_cast<std::uint8_t*>(game::va(gate));
+                if (pvSite && mem::inMainModule(pvSite) &&
+                    mem::isReadable(pvSite - 2, 15) &&
+                    std::memcmp(pvSite - 2, kPvPrefix, 2) == 0 &&
+                    std::memcmp(pvSite + 6, kPvSuffix, 7) == 0) {
+                    const std::uint8_t* want = nop ? kPvNop : kPvOrig;
+                    if (std::memcmp(pvSite, want, 6) == 0) return true;
+                    const std::uint8_t* other = nop ? kPvOrig : kPvNop;
+                    if (std::memcmp(pvSite, other, 6) != 0) return false;
+                    if (!hook::patchBytes(pvSite, want, 6)) return false;
+                    return std::memcmp(pvSite, want, 6) == 0;
+                }
+            }
             auto* site = static_cast<std::uint8_t*>(game::va(gate));
             if (!site || !mem::inMainModule(site) ||
                 !mem::isReadable(site - 2, 11))
@@ -294,10 +318,23 @@ namespace mc::modules {
             static constexpr std::uint8_t kSuffix[] = {
                 0x41, 0x81, 0xE5, 0xF1, 0xFF, 0x00, 0x00, 0x66,
                 0x44, 0x89, 0xAD, 0x7C, 0x01, 0x00, 0x00};
+            if (applyBranchPatch(
+                    {game::P().codebuilderFlagsClearGate, kPrefix,
+                     sizeof(kPrefix), kOrig, kNop, sizeof(kOrig),
+                     kSuffix, sizeof(kSuffix)},
+                    nop))
+                return true;
+            // Preview 1.27.0.22: 40 84 ff | 74 0d |
+            // 81 e6 f1 ff 00 00 66 89 b5 cc 01 00 00
+            static constexpr std::uint8_t kPvPrefix[] = {0x40, 0x84, 0xFF};
+            static constexpr std::uint8_t kPvOrig[]   = {0x74, 0x0D};
+            static constexpr std::uint8_t kPvSuffix[] = {
+                0x81, 0xE6, 0xF1, 0xFF, 0x00, 0x00, 0x66,
+                0x89, 0xB5, 0xCC, 0x01, 0x00, 0x00};
             return applyBranchPatch(
-                {game::P().codebuilderFlagsClearGate, kPrefix,
-                 sizeof(kPrefix), kOrig, kNop, sizeof(kOrig), kSuffix,
-                 sizeof(kSuffix)},
+                {game::P().codebuilderFlagsClearGate, kPvPrefix,
+                 sizeof(kPvPrefix), kPvOrig, kNop, sizeof(kPvOrig),
+                 kPvSuffix, sizeof(kPvSuffix)},
                 nop);
         }
 
@@ -332,10 +369,21 @@ namespace mc::modules {
                                                         0x00, 0x00, 0x90};
             static constexpr std::uint8_t kSuffix[]  = {0x49, 0x89, 0xC7,
                                                         0x48, 0x89, 0xF9};
+            if (applyBranchPatch(
+                    {game::P().agentCreateReuseGate, kPrefix,
+                     sizeof(kPrefix), kOrig, kPatched, sizeof(kOrig),
+                     kSuffix, sizeof(kSuffix)},
+                    alwaysCreate))
+                return true;
+            // Preview 1.27.0.22: je +0x136 instead of +0xcf.
+            static constexpr std::uint8_t kPvOrig[] = {
+                0x0F, 0x84, 0x36, 0x01, 0x00, 0x00};
+            static constexpr std::uint8_t kPvPatched[] = {
+                0xE9, 0x36, 0x01, 0x00, 0x00, 0x90};
             return applyBranchPatch(
                 {game::P().agentCreateReuseGate, kPrefix,
-                 sizeof(kPrefix), kOrig, kPatched, sizeof(kOrig),
-                 kSuffix, sizeof(kSuffix)},
+                 sizeof(kPrefix), kPvOrig, kPvPatched,
+                 sizeof(kPvOrig), kSuffix, sizeof(kSuffix)},
                 alwaysCreate);
         }
 

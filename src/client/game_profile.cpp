@@ -757,6 +757,39 @@ namespace mc::game {
             .photoTexPair       = 0x143CC95F3,   // RVA 0x3cc95f3 movabs pair
             .photoTexRegister   = 0x141ED3C50,   // RVA 0x1ed3c50
             .entitySpawn        = 0x143249220,   // RVA 0x3249220 (core)
+            // CodeBuilder (2026-12-20, structural anchors: string/call
+            // xrefs, .pdata boundaries, vtable offsets; byte-exact for
+            // availMask/payload/setCallback/textPacketDtor):
+            .agentGate1         = 0x147D5AC58,   // RVA 0x7d5ac58 je (education level)
+            .agentGate2         = 0x147D5ACD9,   // RVA 0x7d5acd9 je (code builder)
+            .codebuilderRegGate = 0x14B3717DB,   // RVA 0xb3717db je (education cmd registration)
+            .codebuilderAvailMask = 0x14323DFA6, // RVA 0x323dfa6 mask byte
+            .codebuilderOpenScreen = 0x141588E40, // RVA 0x1588e40 screen opener
+            .codebuilderScreenLayout = 0x141FD1FE0, // RVA 0x1fd1fe0 screen layout
+            .codebuilderFlagsClearGate = 0x14321AC13, // RVA 0x321ac13 je
+            .agentReuseGate     = 0x147D5AE07,   // RVA 0x7d5ae07 je
+            .agentCreateReuseGate = 0x14B386309, // RVA 0xb386309 je
+            .webviewGateSingleton = 0x1564E38D8, // RVA 0x164e38d8 .data
+            .webviewGateTrueStub  = 0x14012C760, // RVA 0x12c760 return-true stub
+            .webviewSystemVtable  = 0x15248D778, // RVA 0x1248d778
+            .webviewSystemBaseCtor = 0x140FD1540, // RVA 0xfd1540
+            .webviewNavigate       = 0x141692E00, // RVA 0x1692e00
+            .webviewHolderInit     = 0x1411BB900, // RVA 0x11bb900
+            .companionServiceFactory = 0x143845A60, // RVA 0x3845a60
+            .companionPayloadHandler = 0x142131E20, // RVA 0x2131e20
+            .companionSetResponseCallback = 0x142134F50, // RVA 0x2134f50
+            .companionResponseCallbackVtable = 0x15248DEC0, // RVA 0x1248dec0
+            .textPacketFactory     = 0x144D33230, // RVA 0x4d33230
+            .textPacketDtor        = 0x1431C5EC0, // RVA 0x31c5ec0
+            .textPacketBaseVtable  = 0x152623E10, // RVA 0x12623e10
+            .gameSizedDelete       = 0x1522CE090, // RVA 0x122ce090
+            .slashCommandHandler   = 0x140EF6E40, // RVA 0xef6e40
+            .commandExecute        = 0x14325BB90, // RVA 0x325bb90
+            .commandOriginVtableBase  = 0x152626220, // RVA 0x12626220
+            .commandOriginVtableFinal = 0x1526243B0, // RVA 0x126243b0
+            .commandOriginUuidInit    = 0x14291A820, // RVA 0x291a820
+            .commandOriginPlayerFn    = 0x141DE61B0, // RVA 0x1de61b0
+            .gameAllocatorGlobal      = 0x156472A80, // RVA 0x16472a80
             .uiMouseButton = 0, .inputFeed = 0, .inputDeviceA = 0,
             .inputFeedA         = 0x140CAEC10,   // RVA 0xcaec10 deviceA-specialised feed
             // Entity offsets: 71 defaults except the factory member
