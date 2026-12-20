@@ -69,6 +69,15 @@ namespace mc::game {
         std::ptrdiff_t actorDimension{0x1f0}; // shared_ptr holder for Dimension
         std::ptrdiff_t dimensionLockSlot{0x68};    // holder vtable: lock -> Dimension*
         std::ptrdiff_t dimensionGetLevelSlot{0x160}; // Dimension vtable: getLevel
+        // Dimension vtable slot13 -> BlockSource* (findings
+        // block-raycast: useItemOn/startDestroyBlock consume it).
+        // Education's Dimension vtable sits one slot earlier
+        // (getLevel 0x158), so its BlockSource slot is 0x60.
+        std::ptrdiff_t dimensionBlockSourceSlot{0x68};
+        // BlockLegacy-embedded HashedString (block identifier):
+        // hash+0x00, string/data+0x08, size+0x18, cap+0x20,
+        // kind+0x28 (findings block-raycast 2026-12-20).
+        std::ptrdiff_t legacyHashedString{0xe8};
         std::ptrdiff_t actorPosition{0x248};  // Vec3*
         // First 14 bytes of entitySpawn. 70/71/Education pin the /summon
         // entry wrapper; Preview has no wrapper, so its profile pins the
@@ -410,6 +419,11 @@ namespace mc::game {
         // 0 elsewhere (Preview/Education/63 unpinned): the button
         // logs a warning and does nothing there.
         std::uintptr_t codebuilderOpenScreen;
+        // obj = *(LocalPlayer+off), inner = *(game+off). Preview
+        // is +8 on both (display path 0x1d88890 loads
+        // [player+0xdb8]; opener 0x1588e5f loads [game+0x158]).
+        std::uintptr_t codebuilderPlayerObjOffset = 0xDB0;
+        std::uintptr_t codebuilderGameInnerOffset = 0x150;
 
         // Screen-layout function the opener chain calls with the
         // freshly created root control (71: RVA 0xe94710, 70:

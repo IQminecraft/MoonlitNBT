@@ -153,7 +153,7 @@ namespace mc::transfer {
         return inGameCode(game::P().itemFromTag) && inGameCode(game::P().compoundCopy);
     }
 
-    bool createEmpty() {
+    void* createEmptyCompound() {
         // Use the game's OWN factory, but with the CORRECT signature.
         //
         // Measured from `Tag::create`'s callers (the NBT deserializer at
@@ -167,55 +167,60 @@ namespace mc::transfer {
         // Declaring the type as a normal first argument put it in CL, left RDX
         // as garbage, and the tail then wrote through that garbage pointer --
         // which crashed the game. The wrapper below mirrors the real ABI.
-        if (inGameCode(game::P().tagCreate)) {
-            using CreateFn = void (*)(void**, char);
-            auto create = reinterpret_cast<CreateFn>(game::va(game::P().tagCreate));
-
-            void* slot = nullptr;
-            // The type must be in DL while RCX is the out-parameter.
-            create(&slot, 10 /* CompoundTag */);
-
-            // Some builds return the tag in rax as well; accept either.
-            void* tag = slot;
-            if (!tag) {
-                log::error("createEmpty: Tag::create がタグを返しませんでした");
-                return false;
-            }
-            if (gamenbt::tagTypeId(tag) != 10) {
-                log::error("createEmpty: 生成物の getId が 10 ではありません");
-                return false;
-            }
-
-            gamenbt::ReadLimits limits;
-            const auto snbt = gamenbt::tagToSnbt(tag, limits);
-            if (!snbt || *snbt != "{}") {
-                log::error("createEmpty: 空の CompoundTag として読めません ({})",
-                           snbt ? *snbt : "(失敗)");
-                return false;
-            }
-
-            {
-                std::scoped_lock lock(g_mutex);
-                g_userClone = tag;
-                g_saved = Saved{};
-                g_saved.have = true;
-                g_saved.snbt = "{}";
-                g_saved.entries = 0;
-                g_saved.cloneOk = true;
-                g_saved.note = "Tag::create で空の CompoundTag を生成";
-            }
-            log::info("createEmpty: Tag::create で生成 {:p}", tag);
-            return true;
+        if (!inGameCode(game::P().tagCreate)) {
+            // The old manual fallback (operator new + std::map ctor) was
+            // removed: the address it used for "operator new" is a
+            // one-time-initialisation stub, not an allocator, and the map
+            // constructor is not pinned for 1.26.70.03. `Tag::create` is
+            // the game's own factory and is validated below, so there is
+            // nothing safe to fall back to.
+            log::error("createEmptyCompound: Tag::create が使えないため"
+                       "空タグを作れません");
+            return nullptr;
         }
+        using CreateFn = void (*)(void**, char);
+        auto create = reinterpret_cast<CreateFn>(game::va(game::P().tagCreate));
 
-        // The old manual fallback (operator new + std::map ctor) was removed:
-        // the address it used for "operator new" (0x1409BC760 in 1.26.63.01) is
-        // a one-time-initialisation stub that returns whatever is in rax, not an
-        // allocator, and the map constructor is not pinned for 1.26.70.03.
-        // `Tag::create` is the game's own factory and is validated above, so
-        // there is nothing safe to fall back to.
-        log::error("createEmpty: Tag::create が使えないため空タグを作れません");
-        return false;
+        void* slot = nullptr;
+        // The type must be in DL while RCX is the out-parameter.
+        create(&slot, 10 /* CompoundTag */);
+
+        void* tag = slot;
+        if (!tag) {
+            log::error("createEmptyCompound: Tag::create がタグを"
+                       "返しませんでした");
+            return nullptr;
+        }
+        if (gamenbt::tagTypeId(tag) != 10) {
+            log::error("createEmptyCompound: 生成物の getId が 10 では"
+                       "ありません");
+            return nullptr;
+        }
+        const auto snbt = gamenbt::tagToSnbt(tag, gamenbt::ReadLimits{});
+        if (!snbt || *snbt != "{}") {
+            log::error("createEmptyCompound: 空の CompoundTag として"
+                       "読めません ({})",
+                       snbt ? *snbt : "(失敗)");
+            return nullptr;
+        }
+        return tag;
+    }
+
+    bool createEmpty() {
+        void* tag = createEmptyCompound();
+        if (!tag) return false;
+        {
+            std::scoped_lock lock(g_mutex);
+            g_userClone = tag;
+            g_saved = Saved{};
+            g_saved.have = true;
+            g_saved.snbt = "{}";
+            g_saved.entries = 0;
+            g_saved.cloneOk = true;
+            g_saved.note = "Tag::create で空の CompoundTag を生成";
+        }
+        log::info("createEmpty: Tag::create で生成 {:p}", tag);
+        return true;
     }
 
     const Saved& saved() { return g_saved; }

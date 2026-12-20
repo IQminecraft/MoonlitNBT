@@ -9,7 +9,10 @@
 #include "../draw/input.hpp"
 #include "../draw/render_bridge.hpp"
 #include "../../core/memory.hpp"
+#include "../game.hpp"
+#include "../gamenbt.hpp"
 #include "../instance.hpp"
+#include "../transfer.hpp"
 #include "clickgui.hpp"
 #include "entitylist_module.hpp"
 #include "hud_editor.hpp"
@@ -22,6 +25,7 @@
 #include <cstring>
 #include <cctype>
 #include <format>
+#include <optional>
 #include <utility>
 
 namespace mc::modules {
@@ -140,14 +144,70 @@ namespace mc::modules {
             rows.push_back(std::move(row));
         }
 
-        // Representative block-entity keys grouped by block kind. The
-        // targeted block's id cannot be read yet (BlockType identifier
-        // layout unidentified), so every group is listed; narrowing by
-        // block kind happens once the id path is pinned. MovingBlock
-        // keys are findings-confirmed [F]; chest / sign / command etc.
-        // are known Bedrock BE NBT [W].
-        void addDictionary(std::vector<BlockNbtKeys::Row>& rows) {
+        // Which dictionary sections to show for this target.
+        // std::nullopt = all (id/BE unknown, so nothing to narrow by);
+        // an empty list = none (known block without a BE, e.g. stone).
+        [[nodiscard]] std::optional<std::vector<std::string>>
+        wantedSections(const std::string& blockId, int beTypeId,
+                       bool hasBe, bool beKnown) {
+            const auto has = [&](const char* sub) {
+                return blockId.find(sub) != std::string::npos;
+            };
+            std::vector<std::string> wanted;
+            const auto add = [&](const char* title) {
+                if (std::find(wanted.begin(), wanted.end(), title) ==
+                    wanted.end()) {
+                    wanted.emplace_back(title);
+                }
+            };
+            if (has("chest") || has("barrel") || has("shulker") ||
+                has("hopper") || has("dispenser") || has("dropper") ||
+                beTypeId == 2) {
+                add("コンテナ（チェスト/樽/シュルカー/ホッパー等）");
+            }
+            if (has("sign") || beTypeId == 4) add("看板");
+            if (has("command_block") || beTypeId == 0x1a) {
+                add("コマンドブロック");
+            }
+            if (has("furnace") || has("smoker") || has("brewing") ||
+                has("beacon") || has("jukebox") || has("lectern") ||
+                beTypeId == 1) {
+                add("かまど/醸造/ビーコン/ジュークボックス等");
+                // Furnace/brewing also carry Items.
+                if (has("furnace") || has("smoker") || has("brewing") ||
+                    beTypeId == 1) {
+                    add("コンテナ（チェスト/樽/シュルカー/ホッパー等）");
+                }
+            }
+            if (has("spawner") || has("banner") || has("bed") ||
+                has("skull") || has("head")) {
+                add("スポナー/旗/ベッド/頭");
+            }
+            if (has("piston") || has("moving") || beTypeId == 0x13) {
+                add("ピストン / MovingBlock [F]");
+            }
+            if (has("structure") || has("end_gateway") ||
+                has("reactor")) {
+                add("その他");
+            }
+            if (wanted.empty()) {
+                if (beKnown && !hasBe) return wanted;  // none
+                return std::nullopt;                   // all
+            }
+            wanted.insert(wanted.begin(),
+                          "共通（全ブロックエンティティ）");
+            return wanted;
+        }
+
+        // Representative block-entity keys grouped by block kind,
+        // narrowed to the targeted block when its id / BE type is
+        // known. MovingBlock keys are findings-confirmed [F]; chest /
+        // sign / command etc. are known Bedrock BE NBT [W].
+        void addDictionary(std::vector<BlockNbtKeys::Row>& out,
+                           const std::string& blockId, int beTypeId,
+                           bool hasBe, bool beKnown) {
             using S = BlockNbtKeys::Source;
+            std::vector<BlockNbtKeys::Row> rows;
             const auto key = [&](const KeyDef& def) { addKey(rows, def); };
             const auto section = [&](const char* t) { addSection(rows, t); };
 
@@ -311,6 +371,21 @@ namespace mc::modules {
                  "{seed:0l}", S::Wiki});
             key({"showBoundingBox", "Byte", "ストラクチャー: 枠表示",
                  "{showBoundingBox:1b}", S::Wiki});
+
+            const auto wanted =
+                wantedSections(blockId, beTypeId, hasBe, beKnown);
+            if (!wanted) {
+                out.insert(out.end(), rows.begin(), rows.end());
+                return;
+            }
+            std::string current;
+            for (auto& row : rows) {
+                if (row.header) current = row.key;
+                if (std::find(wanted->begin(), wanted->end(), current) !=
+                    wanted->end()) {
+                    out.push_back(std::move(row));
+                }
+            }
         }
 
         [[nodiscard]] const char* sourceBadge(BlockNbtKeys::Source s) {
@@ -335,10 +410,11 @@ namespace mc::modules {
 
     BlockNbtKeys::BlockNbtKeys()
         : IModule("BlockNbtKeys", Category::Visual,
-                  "視点先ブロックの座標・面と、ブロックエンティティの"
-                  "NBTキー辞書を表示します。行クリックでSNBT雛形をコピー。"
+                  "視点先ブロックのid・座標・面、ブロックエンティティの"
+                  "現在値とNBTキー辞書を表示します。"
+                  "行クリックでSNBTをコピー。"
                   "F=findings確定 / W=Bedrock既知仕様 / ?=要検証・推測。"
-                  "ブロックidとBE現在値は取得経路未特定のため未表示。") {
+                  "Educationは現在値未対応（save未確定）。") {
         setDispatchWhenDisabled(true);
         setRequiresWorld(true);
         setPressToOpen(true);
@@ -456,7 +532,8 @@ namespace mc::modules {
     // ----------------------------------------------------------------- data
     namespace {
         // HitResult pair layout (findings block-raycast, 1.26.71.01):
-        // LocalPlayer+0x200 = Level*, Level+0x1e8 -> two HitResults of
+        // Actor+actorLevel = Level* (0x200, Education 0x1d8),
+        // Level+0x1e8 -> two HitResults of
         // 0x88 each (A then B). A: type+0x18 (0=block, 1=entity,
         // 2=block-ish, initial 3), face+0x1c, BlockPos+0x20,
         // hitPos+0x2c. The destroy path consumes B's +0x68 flag /
@@ -498,11 +575,298 @@ namespace mc::modules {
                 default: return "?";
             }
         }
+
+        // ---- block id / block entity lookup (findings block-raycast
+        // 2026-12-20). Dimension acquisition mirrors the commands.cpp
+        // spawn path: Actor shared_ptr holder -> lock slot ->
+        // Dimension*, validated by Dimension::getLevel == the
+        // player's Level. Then Dimension slot13 -> BlockSource*,
+        // slot2 getBlock / slot3 getBlockEntity. Every vtable and
+        // slot target must live in the main module or the call is
+        // refused. Runs only on open / R (render thread).
+        struct TargetInfo {
+            std::string blockId;             // "" = unread
+            bool        beKnown{false};      // BE lookup succeeded
+            bool        hasBe{false};
+            int         beTypeId{-1};
+            std::vector<BlockNbtKeys::Row> current;
+        };
+
+        [[nodiscard]] void* readPtrAt(const void* base,
+                                      std::ptrdiff_t off) {
+            void* v = nullptr;
+            if (!base) return nullptr;
+            const auto* p = static_cast<const std::uint8_t*>(base) + off;
+            if (!mem::safeRead(p, &v, sizeof(v))) return nullptr;
+            return v;
+        }
+
+        [[nodiscard]] void* virtualFn(void* obj, std::ptrdiff_t slotOff) {
+            void* vtable = readPtrAt(obj, 0);
+            if (!vtable || !mem::inMainModule(vtable)) return nullptr;
+            void* fn = readPtrAt(vtable, slotOff);
+            if (!fn || !mem::inMainModule(fn)) return nullptr;
+            return fn;
+        }
+
+        [[nodiscard]] std::uint64_t fnv1_64(const std::string& s) {
+            std::uint64_t h = 0xcbf29ce484222325ull;
+            for (const unsigned char c : s) {
+                h *= 0x100000001b3ull;  // FNV-1: multiply, then xor
+                h ^= c;
+            }
+            return h;
+        }
+
+        // BlockLegacy + legacyHashedString is an embedded HashedString:
+        // hash+0x00 / string+0x08 (size+0x18, cap+0x20) / kind+0x28.
+        // kind0: std::string shape (SSO when cap < 0x10).
+        // kind1: data pointer at +0x08, size at +0x10.
+        // The FNV-1 64 hash must match or the id is not shown.
+        [[nodiscard]] std::string readBlockId(void* block) {
+            void* legacy = readPtrAt(block, 0x68);
+            if (!legacy) return {};
+            const auto* hs = static_cast<const std::uint8_t*>(legacy) +
+                             game::P().entity.legacyHashedString;
+            std::uint64_t hash = 0;
+            std::uint8_t  kind = 0xff;
+            if (!readAt(hs, 0x00, hash) || !readAt(hs, 0x28, kind)) {
+                return {};
+            }
+            const std::uint8_t* data = nullptr;
+            std::uint64_t       size = 0;
+            if (kind == 0) {
+                std::uint64_t cap = 0;
+                if (!readAt(hs, 0x18, size) || !readAt(hs, 0x20, cap)) {
+                    return {};
+                }
+                if (cap < 0x10) {
+                    data = hs + 0x08;
+                } else {
+                    data = static_cast<const std::uint8_t*>(
+                        readPtrAt(hs, 0x08));
+                }
+            } else if (kind == 1) {
+                if (!readAt(hs, 0x10, size)) return {};
+                data = static_cast<const std::uint8_t*>(
+                    readPtrAt(hs, 0x08));
+            } else {
+                log::warn("BlockNbtKeys: HashedString kind={} 不正",
+                          static_cast<int>(kind));
+                return {};
+            }
+            if (!data || size == 0 || size > 128 ||
+                !mem::isReadable(data, static_cast<std::size_t>(size))) {
+                log::warn("BlockNbtKeys: ブロックid文字列不正 kind={} "
+                          "size={}",
+                          static_cast<int>(kind), size);
+                return {};
+            }
+            std::string id(reinterpret_cast<const char*>(data),
+                           static_cast<std::size_t>(size));
+            const bool charsetOk = std::all_of(
+                id.begin(), id.end(), [](char c) {
+                    return (c >= 'a' && c <= 'z') ||
+                           (c >= '0' && c <= '9') || c == '_' ||
+                           c == ':' || c == '.' || c == '/' || c == '-';
+                });
+            if (!charsetOk || fnv1_64(id) != hash) {
+                log::warn("BlockNbtKeys: ブロックid照合失敗 id='{}' "
+                          "hash={:#x} fnv={:#x}",
+                          id, hash, fnv1_64(id));
+                return {};
+            }
+            return id;
+        }
+
+        [[nodiscard]] const char* beTypeName(int typeId) {
+            // Only the ids named in findings block-raycast; the save
+            // result's own "id" key carries the full name anyway.
+            switch (typeId) {
+                case 1:    return "Furnace";
+                case 2:    return "Chest";
+                case 4:    return "Sign";
+                case 0x13: return "MovingBlock";
+                case 0x1a: return "CommandBlock";
+                default:   return "";
+            }
+        }
+
+        [[nodiscard]] TargetInfo lookupTarget(void* player, void* level,
+                                              const std::int32_t pos[3]) {
+            TargetInfo info;
+            const auto& e = game::P().entity;
+            if (game::P().entitySpawn == 0) {
+                // 1.26.63.01: Actor/Dimension offsets unpinned there.
+                addNote(info.current,
+                        "このビルドではブロックid/BE取得は未対応",
+                        BlockNbtKeys::Source::Guess);
+                return info;
+            }
+            void* dimHolder = readPtrAt(player, e.actorDimension);
+            void* getDimension = virtualFn(dimHolder, e.dimensionLockSlot);
+            if (!dimHolder || !getDimension) {
+                log::warn("BlockNbtKeys: Dimension取得経路を検証できません "
+                          "(holder={:p})",
+                          dimHolder);
+                addNote(info.current, "Dimensionを取得できません（ログ参照）",
+                        BlockNbtKeys::Source::Guess);
+                return info;
+            }
+            using GetFn = void*(__fastcall*)(void*);
+            void* dimension =
+                reinterpret_cast<GetFn>(getDimension)(dimHolder);
+            void* getLevel = virtualFn(dimension, e.dimensionGetLevelSlot);
+            if (!dimension || !getLevel) {
+                log::warn("BlockNbtKeys: Dimension={:p} を検証できません",
+                          dimension);
+                addNote(info.current, "Dimensionを検証できません（ログ参照）",
+                        BlockNbtKeys::Source::Guess);
+                return info;
+            }
+            void* dimLevel = reinterpret_cast<GetFn>(getLevel)(dimension);
+            if (dimLevel != level) {
+                log::warn("BlockNbtKeys: DimensionのLevel {:p} が "
+                          "LocalPlayerのLevel {:p} と不一致",
+                          dimLevel, level);
+                addNote(info.current, "Dimensionが一致しません（ログ参照）",
+                        BlockNbtKeys::Source::Guess);
+                return info;
+            }
+            void* getBlockSource =
+                virtualFn(dimension, e.dimensionBlockSourceSlot);
+            if (!getBlockSource) {
+                log::warn("BlockNbtKeys: BlockSourceスロットを検証できません");
+                addNote(info.current,
+                        "BlockSourceを取得できません（ログ参照）",
+                        BlockNbtKeys::Source::Guess);
+                return info;
+            }
+            void* blockSource =
+                reinterpret_cast<GetFn>(getBlockSource)(dimension);
+            void* getBlockFn = virtualFn(blockSource, 0x10);       // slot2
+            void* getBeFn = virtualFn(blockSource, 0x18);          // slot3
+            if (!blockSource || !getBlockFn || !getBeFn) {
+                log::warn("BlockNbtKeys: BlockSource={:p} を検証できません",
+                          blockSource);
+                addNote(info.current,
+                        "BlockSourceを検証できません（ログ参照）",
+                        BlockNbtKeys::Source::Guess);
+                return info;
+            }
+            std::int32_t blockPos[3] = {pos[0], pos[1], pos[2]};
+            using GetAtFn = void*(__fastcall*)(void*, const std::int32_t*);
+            void* block =
+                reinterpret_cast<GetAtFn>(getBlockFn)(blockSource, blockPos);
+            if (block) {
+                info.blockId = readBlockId(block);
+            } else {
+                log::warn("BlockNbtKeys: getBlockがnull ({},{},{})",
+                          pos[0], pos[1], pos[2]);
+            }
+            void* be =
+                reinterpret_cast<GetAtFn>(getBeFn)(blockSource, blockPos);
+            info.beKnown = true;
+            log::info("BlockNbtKeys: id='{}' block={:p} be={:p}",
+                      info.blockId, block, be);
+            if (!be) return info;  // hasBe stays false
+
+            // BE layout: +0x08 BlockPos, +0x14 uint8 type id (1..0x3e).
+            std::int32_t bePos[3]{};
+            std::uint8_t beType = 0;
+            const auto*  beBytes = static_cast<const std::uint8_t*>(be);
+            void*        beVt = readPtrAt(be, 0);
+            if (!beVt || !mem::inMainModule(beVt) ||
+                !readAt(beBytes, 0x08, bePos) ||
+                !readAt(beBytes, 0x14, beType) ||
+                bePos[0] != pos[0] || bePos[1] != pos[1] ||
+                bePos[2] != pos[2] || beType == 0 || beType > 0x3e) {
+                log::warn("BlockNbtKeys: BE検証失敗 be={:p} vt={:p} "
+                          "pos=({},{},{}) type={}",
+                          be, beVt, bePos[0], bePos[1], bePos[2],
+                          static_cast<int>(beType));
+                info.beKnown = false;
+                addNote(info.current,
+                        "ブロックエンティティの検証に失敗（ログ参照）",
+                        BlockNbtKeys::Source::Guess);
+                return info;
+            }
+            info.hasBe = true;
+            info.beTypeId = beType;
+
+            if (game::P().id == "1.26.34.00") {
+                // Education: save slot unconfirmed -- id + BE
+                // presence/type only, current values unsupported.
+                addNote(info.current,
+                        "Education: 現在値は未対応（save未確定）",
+                        BlockNbtKeys::Source::Guess);
+                return info;
+            }
+            // bool save(BlockActor*, CompoundTag*, uint8_t* mode);
+            // mode=0 = everything (id/x/y/z + components). The real
+            // call site for mode=0 is unpinned, hence the in-game
+            // check; mode=4/1 are the confirmed omitting variants.
+            void* saveFn = virtualFn(be, 0x10);  // slot2
+            void* compound = transfer::createEmptyCompound();
+            if (!saveFn || !compound) {
+                log::warn("BlockNbtKeys: save経路を使えません "
+                          "(saveFn={:p} compound={:p})",
+                          saveFn, compound);
+                addNote(info.current, "現在値を取得できません（ログ参照）",
+                        BlockNbtKeys::Source::Guess);
+                return info;
+            }
+            std::uint8_t mode = 0;
+            using SaveFn = bool(__fastcall*)(void*, void*, std::uint8_t*);
+            const bool saved =
+                reinterpret_cast<SaveFn>(saveFn)(be, compound, &mode);
+            const std::size_t entries = gamenbt::entryCount(compound);
+            log::info("BlockNbtKeys: BE save mode=0 ok={} entries={} "
+                      "type={}",
+                      saved, entries, info.beTypeId);
+            // The compound is leaked: no verified free path for game
+            // tags (existing design, see transfer.hpp).
+            gamenbt::forEachEntry(
+                compound,
+                [&](const std::string& key, const void* tag) {
+                    const auto snbt = gamenbt::tagToSnbt(tag);
+                    BlockNbtKeys::Row row;
+                    row.key = key;
+                    row.note = "= " + truncate(snbt ? *snbt
+                                                    : std::string("(読取失敗)"),
+                                               180);
+                    if (snbt) row.snbt = "{" + key + ":" + *snbt + "}";
+                    row.source = BlockNbtKeys::Source::Findings;
+                    info.current.push_back(std::move(row));
+                },
+                256);
+            if (info.current.empty()) {
+                addNote(info.current,
+                        saved ? "現在値なし（save結果が空）"
+                              : "saveが失敗を返しました（要実機確認）",
+                        BlockNbtKeys::Source::Guess);
+            }
+            return info;
+        }
+
     } // namespace
 
     void BlockNbtKeys::rebuildRows(bool hasBlock) {
         rows_.clear();
-        if (hasBlock) addDictionary(rows_);
+        if (hasBlock) {
+            addSection(rows_, "現在値（ブロックエンティティ）");
+            if (currentRows_.empty()) {
+                addNote(rows_,
+                        beKnown_ && !hasBe_
+                            ? "ブロックエンティティなし"
+                            : "現在値を取得できませんでした",
+                        Source::Findings);
+            } else {
+                rows_.insert(rows_.end(), currentRows_.begin(),
+                             currentRows_.end());
+            }
+            addDictionary(rows_, blockId_, beTypeId_, hasBe_, beKnown_);
+        }
         scroll_ = std::clamp(scroll_, 0, maxScroll());
     }
 
@@ -510,13 +874,22 @@ namespace mc::modules {
         head_.clear();
         status_.clear();
         scroll_ = 0;
+        currentRows_.clear();
+        blockId_.clear();
+        beTypeId_ = -1;
+        hasBe_ = false;
+        beKnown_ = false;
 
         void* player = instance::localPlayer();
         void* level = nullptr;
         void* pair = nullptr;
         void* levelVt = nullptr;
         const auto* lp = static_cast<const std::uint8_t*>(player);
-        if (!player || !readAt(lp, 0x200, level) || !level ||
+        if (!player ||
+            !readAt(lp, static_cast<std::size_t>(
+                            game::P().entity.actorLevel),
+                    level) ||
+            !level ||
             !readAt(static_cast<const std::uint8_t*>(level), 0, levelVt) ||
             !levelVt || !mem::inMainModule(levelVt) ||
             !readAt(static_cast<const std::uint8_t*>(level), 0x1e8, pair) ||
@@ -570,10 +943,27 @@ namespace mc::modules {
         }
         const std::int32_t* pos = useB ? hit.bPos : hit.pos;
         const int face = useB ? hit.bFace : hit.face;
-        head_ = std::format(
-            "ブロック ({}, {}, {})  面={}({})  type={}  "
-            "id/BE現在値: 未特定（取得経路未特定）",
-            pos[0], pos[1], pos[2], face, faceName(face), hit.type);
+        // Block id / BE / current values: game calls, so only here
+        // (open / R on the render thread), never per frame.
+        TargetInfo info = lookupTarget(player, level, pos);
+        blockId_ = info.blockId;
+        beKnown_ = info.beKnown;
+        hasBe_ = info.hasBe;
+        beTypeId_ = info.beTypeId;
+        currentRows_ = std::move(info.current);
+        std::string beText;
+        if (hasBe_) {
+            const char* name = beTypeName(beTypeId_);
+            beText = name[0] ? std::format("BE: {} (型id {})", name,
+                                           beTypeId_)
+                             : std::format("BE: 型id {}", beTypeId_);
+        } else {
+            beText = beKnown_ ? "BEなし" : "BE不明";
+        }
+        head_ = std::format("{} ({}, {}, {}) 面={}({}) type={} {}",
+                            blockId_.empty() ? "id不明" : blockId_,
+                            pos[0], pos[1], pos[2], face, faceName(face),
+                            hit.type, beText);
         rebuildRows(true);
     }
 
@@ -610,7 +1000,7 @@ namespace mc::modules {
         if (row.header || row.snbt.empty()) return;
         if (clipboard::setText(row.snbt)) {
             flash_ = "✔ コピー: " + truncate(row.snbt, 72);
-            log::info("BlockNbtKeys: SNBT雛形をコピー {}", row.snbt);
+            log::info("BlockNbtKeys: SNBTをコピー {}", row.snbt);
         } else {
             flash_ = "✘ コピー失敗（クリップボード使用中？）";
             log::warn("BlockNbtKeys: クリップボードへ書けませんでした");
@@ -645,7 +1035,7 @@ namespace mc::modules {
              Align::Left, false);
         text(Rect{L.header.x + 2.0f, L.header.y + L.header.h / 2.0f,
                   L.header.w - 4.0f, L.header.h / 2.0f},
-             "行クリックでSNBT雛形コピー   [F]=findings確定  "
+             "行クリックでSNBTコピー   [F]=findings確定  "
              "[W]=Bedrock既知仕様  [?]=要検証・推測   R=再取得",
              kDim, kTextSize - 1.0f, Align::Left, false);
 

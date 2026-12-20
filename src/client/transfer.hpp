@@ -120,6 +120,14 @@ namespace mc::transfer {
     // The result becomes the pending tag for `.nbt load`.
     bool createEmpty();
 
+    // The generation half of createEmpty(), extracted for callers that
+    // need their own empty game CompoundTag (BlockNbtKeys hands one to
+    // BlockActor::save). Returns a verified empty compound (getId 10,
+    // renders "{}") or nullptr. No verified free path exists for game
+    // tags, so the caller leaks it -- the same accepted design as the
+    // retained clone above.
+    [[nodiscard]] void* createEmptyCompound();
+
     // Applies an SNBT item compound (e.g. a file from `Minecrafts\NBT`) to
     // `itemStack` by building a REAL game CompoundTag and calling
     // `ItemStack::fromTag`, which is what replaces the item WHOLE (Name, Count,

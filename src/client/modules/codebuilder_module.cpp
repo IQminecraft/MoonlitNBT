@@ -1834,7 +1834,7 @@ namespace mc::modules {
         void* obj = nullptr;
         void* vtable = nullptr;
         void* getGame = nullptr;
-        if (!readAt(player, 0xDB0, obj) || !obj ||
+        if (!readAt(player, game::P().codebuilderPlayerObjOffset, obj) || !obj ||
             !readAt(obj, 0, vtable) || !vtable ||
             !mem::inMainModule(vtable) ||
             !readAt(vtable, 0x648, getGame) || !getGame ||
@@ -1851,7 +1851,7 @@ namespace mc::modules {
         void* inner = nullptr;
         void* innerVtable = nullptr;
         void* innerFn = nullptr;
-        if (!gameObj || !readAt(gameObj, 0x150, inner) || !inner ||
+        if (!gameObj || !readAt(gameObj, game::P().codebuilderGameInnerOffset, inner) || !inner ||
             !readAt(inner, 0, innerVtable) || !innerVtable ||
             !mem::inMainModule(innerVtable) ||
             !readAt(innerVtable, 0x40, innerFn) || !innerFn ||

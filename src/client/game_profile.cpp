@@ -765,6 +765,8 @@ namespace mc::game {
             .codebuilderRegGate = 0x14B3717DB,   // RVA 0xb3717db je (education cmd registration)
             .codebuilderAvailMask = 0x14323DFA6, // RVA 0x323dfa6 mask byte
             .codebuilderOpenScreen = 0x141588E40, // RVA 0x1588e40 screen opener
+            .codebuilderPlayerObjOffset = 0xDB8,
+            .codebuilderGameInnerOffset = 0x158,
             .codebuilderScreenLayout = 0x141FD1FE0, // RVA 0x1fd1fe0 screen layout
             .codebuilderFlagsClearGate = 0x14321AC13, // RVA 0x321ac13 je
             .agentReuseGate     = 0x147D5AE07,   // RVA 0x7d5ae07 je
@@ -994,6 +996,8 @@ namespace mc::game {
                 .actorDimension = 0x1C8,
                 .dimensionLockSlot = 0x60,
                 .dimensionGetLevelSlot = 0x158,
+                .dimensionBlockSourceSlot = 0x60,
+                .legacyHashedString = 0xE0,
                 .actorPosition = 0x218,
             },
         };
