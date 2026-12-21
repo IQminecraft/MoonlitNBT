@@ -31,10 +31,13 @@ namespace mc::modules {
         std::unordered_map<std::string, float> g_widths;
 
         [[nodiscard]] float widthOf(const std::string& text, float size) {
-            const auto it = g_widths.find(text);
+            // Key includes the size: HUD Editor scroll-resize changes it.
+            const std::string key =
+                text + "@" + std::to_string(static_cast<int>(size * 10.0f));
+            const auto it = g_widths.find(key);
             if (it != g_widths.end()) return it->second;
             const float w = draw::measureText(text, size);
-            g_widths.emplace(text, w);
+            g_widths.emplace(key, w);
             return w;
         }
 
@@ -54,6 +57,11 @@ namespace mc::modules {
                  "ArrayListの横位置。0で右端に固定 (HUD Editorでドラッグ可)", 1.0f);
         addFloat("ArrayList Y", &arrayListY_, 0.0f, 4000.0f,
                  "ArrayListの縦位置 (HUD Editorでドラッグ可)", 1.0f);
+        addFloat("Watermark Scale", &watermarkScale_, 0.5f, 3.0f,
+                 "ウォーターマークの大きさ (HUD Editorでホイール可)",
+                 0.1f);
+        addFloat("ArrayList Scale", &arrayListScale_, 0.5f, 3.0f,
+                 "ArrayListの大きさ (HUD Editorでホイール可)", 0.1f);
         g_instance = this;
     }
 
@@ -76,26 +84,30 @@ namespace mc::modules {
         const auto screenSize = virtualScreen();
         if (screenSize.w <= 1.0f) return;
 
+        const float scale = std::clamp(watermarkScale_, 0.5f, 3.0f);
         const std::string name{mc::kClientName};
         const std::string version{"v" + std::string{mc::kClientVersion}};
-        const float nameW = widthOf(name, kTextSize + 1.0f);
-        const float verW  = widthOf(version, kTextSize);
-        const float lineH = lineHeight(kTextSize + 1.0f);
-        const float padX  = 5.0f;
+        const float nameW = widthOf(name, (kTextSize + 1.0f) * scale);
+        const float verW  = widthOf(version, kTextSize * scale);
+        const float lineH = lineHeight((kTextSize + 1.0f) * scale);
+        const float padX  = 5.0f * scale;
         const float x = watermarkX_;
         const float y = watermarkY_;
 
         // A thin plate behind the text keeps it readable over bright terrain
         // (the same reason the game's own HUD uses a dark background).
-        const Rect plate{x, y, padX * 2.0f + nameW + 6.0f + verW, lineH + 2.0f};
+        const Rect plate{x, y,
+                         padX * 2.0f + nameW + 6.0f * scale + verW,
+                         lineH + 2.0f * scale};
         watermarkRect_ = plate;
         fillRect(plate, kBar);
-        fillRect(Rect{x, y, 1.5f, plate.h}, kAccent);
+        fillRect(Rect{x, y, 1.5f * scale, plate.h}, kAccent);
 
-        text(Rect{x + padX, y + 1.0f, nameW, lineH}, name, kText, kTextSize + 1.0f,
-             Align::Left, true);
-        text(Rect{x + padX + nameW + 6.0f, y + 1.5f, verW, lineH}, version, kDim, kTextSize,
-             Align::Left, true);
+        text(Rect{x + padX, y + scale, nameW, lineH}, name, kText,
+             (kTextSize + 1.0f) * scale, Align::Left, true);
+        text(Rect{x + padX + nameW + 6.0f * scale, y + 1.5f * scale, verW,
+                  lineH},
+             version, kDim, kTextSize * scale, Align::Left, true);
     }
 
     void HudModule::drawArrayList() {
@@ -114,25 +126,29 @@ namespace mc::modules {
             // it is being used to drag this very list.
             if (m->pressToOpen()) continue;
             if (m->name() == "HUD") continue;  // the HUD itself is not listed
-            entries.push_back(Entry{m->name(), widthOf(m->name(), kTextSize)});
+            entries.push_back(Entry{
+                m->name(),
+                widthOf(m->name(),
+                        kTextSize * std::clamp(arrayListScale_, 0.5f, 3.0f))});
         }
         std::sort(entries.begin(), entries.end(),
                   [](const Entry& a, const Entry& b) { return a.width > b.width; });
 
         const auto screenSize = virtualScreen();
         if (screenSize.w <= 1.0f) return;
-        const float lineH = lineHeight(kTextSize) + 1.0f;
+        const float scale = std::clamp(arrayListScale_, 0.5f, 3.0f);
+        const float lineH = lineHeight(kTextSize * scale) + scale;
         float y = arrayListY_;
         float maxW = 0.0f;
         for (const auto& e : entries) {
-            const float w = e.width + 10.0f;
+            const float w = e.width + 10.0f * scale;
             maxW = std::max(maxW, w);
             const float x = arrayListX_ > 0.0f ? arrayListX_
                                                : screenSize.w - w - 3.0f;
             fillRect(Rect{x, y, w, lineH}, kBar);
-            fillRect(Rect{x, y, 1.5f, lineH}, kAccent);
-            text(Rect{x + 5.0f, y, w - 6.0f, lineH}, e.name, kText, kTextSize,
-                 Align::Left, true);
+            fillRect(Rect{x, y, 1.5f * scale, lineH}, kAccent);
+            text(Rect{x + 5.0f * scale, y, w - 6.0f * scale, lineH}, e.name,
+                 kText, kTextSize * scale, Align::Left, true);
             y += lineH;
         }
         // Bounding box for the HUD editor (empty when nothing is listed).

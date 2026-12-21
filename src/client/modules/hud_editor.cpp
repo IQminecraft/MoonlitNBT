@@ -30,8 +30,9 @@ namespace mc::modules {
 
     HudEditor::HudEditor()
         : IModule("HUD Editor", Category::Visual,
-                  "HUD要素（ウォーターマーク / ArrayList）をドラッグで移動します。"
-                  "位置は設定として保存されます。Escで閉じます。") {
+                  "HUD要素（ウォーターマーク / ArrayList）をドラッグで移動、"
+                  "要素の上でホイールで大きさ変更します。"
+                  "位置と大きさは設定として保存されます。Escで閉じます。") {
         // Button, not a toggle: no ON/OFF row, and never restored as open
         // (`enabled` is the window-open flag and is not persisted).
         setPressToOpen(true);
@@ -104,6 +105,37 @@ namespace mc::modules {
         if (rects[0].w <= 1.0f) rects[0] = Rect{hud->watermarkX(),
                                                 hud->watermarkY(), 110.0f, 14.0f};
 
+        // ---- wheel resize: hovered (or dragged) element scales
+        {
+            const float wheel = gameinput::wheelAvailable();
+            if (wheel != 0.0f) {
+                int target = dragTarget_;
+                if (target < 0) {
+                    for (int i = 1; i >= 0; --i) {
+                        if (rects[i].contains(in.mouseX, in.mouseY)) {
+                            target = i;
+                            break;
+                        }
+                    }
+                }
+                if (target >= 0) {
+                    gameinput::consumeWheel();
+                    const float step = wheel > 0.0f ? 0.1f : -0.1f;
+                    if (target == 0) {
+                        hud->setWatermarkScale(std::clamp(
+                            hud->watermarkScale() + step, 0.5f, 3.0f));
+                    } else {
+                        hud->setArrayListScale(std::clamp(
+                            hud->arrayListScale() + step, 0.5f, 3.0f));
+                    }
+                    config::save();
+                    log::info("HUD Editor: {} scale {:.1f}", labels[target],
+                              target == 0 ? hud->watermarkScale()
+                                          : hud->arrayListScale());
+                }
+            }
+        }
+
         // ---- dragging
         if (dragTarget_ < 0 && in.leftPressed &&
             gameinput::leftClickAvailable()) {
@@ -149,11 +181,20 @@ namespace mc::modules {
             strokeRect(rects[i], hot ? kOutlineHot : kOutline, 1.0f);
             const float labelY = rects[i].y >= 14.0f ? rects[i].y - 13.0f
                                                      : rects[i].bottom() + 1.0f;
-            fillRect(Rect{rects[i].x, labelY, 62.0f, 12.0f}, kPlate);
-            text(Rect{rects[i].x + 3.0f, labelY, 60.0f, 12.0f}, labels[i],
-                 kText, 8.0f, Align::Left, true);
+            const float scale =
+                i == 0 ? hud->watermarkScale() : hud->arrayListScale();
+            const std::string label =
+                std::string(labels[i]) + " x" +
+                std::to_string(static_cast<int>(scale * 10.0f) / 10) + "." +
+                std::to_string(static_cast<int>(scale * 10.0f) % 10);
+            const float labelW = measureText(label, 8.0f) + 8.0f;
+            fillRect(Rect{rects[i].x, labelY, labelW, 12.0f}, kPlate);
+            text(Rect{rects[i].x + 3.0f, labelY, labelW - 4.0f, 12.0f},
+                 label, kText, 8.0f, Align::Left, true);
         }
-        const char* hint = "HUD Editor: ドラッグで移動 / Escで閉じる";
+        const char* hint =
+            "HUD Editor: ドラッグで移動 / 要素の上でホイールで大きさ / "
+            "Escで閉じる";
         const float hintW = measureText(hint, 9.0f) + 12.0f;
         const Rect hintRect{(screenSize.w - hintW) / 2.0f, 6.0f, hintW, 16.0f};
         fillRect(hintRect, kPlate);

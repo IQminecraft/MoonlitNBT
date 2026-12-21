@@ -71,6 +71,9 @@ namespace mc::modules {
                           const gameinput::State& in, float* outHeight,
                           bool handleInput, float alpha);
         void drawTooltip(const draw::Rect& hoveredRow, IModule& module);
+        // Classic ClickGui (category columns), kept as an alternative
+        // to the unified settings UI; "Insert UI" setting switches.
+        void drawClassic(const gameinput::State& in, float alpha);
         void openDetail(IModule* module);
         void closeDetail();
 
@@ -89,6 +92,8 @@ namespace mc::modules {
         std::string listeningBind_;  // .bind name being captured
         float       openFrames_{0.0f};
         bool        showTooltips_{true};
+        int         uiStyle_{0};  // 0 = 設定UI, 1 = ClickGui (classic)
+        IModule*    expanded_{};  // classic: settings-expanded module
         IModule*    hovered_{};
         draw::Rect  hoveredRow_{};
         float       cursorX_{0.0f};

@@ -130,6 +130,9 @@ namespace mc::modules {
         setPersistEnabled(false);
         addBool("Show Tooltips", &showTooltips_,
                 "モジュール行にホバーしたとき説明を表示します");
+        addEnum("Insert UI", &uiStyle_, {"設定UI", "ClickGui"},
+                "Insertで開くUI。設定UI=左カテゴリ+詳細、"
+                "ClickGui=カテゴリ列の旧形式");
         g_instance = this;
     }
 
@@ -205,6 +208,10 @@ namespace mc::modules {
         if (detail_ && detail_->textEditing() && detail_->handleKey(vk)) {
             return true;
         }
+        if (uiStyle_ == 1 && expanded_ && expanded_->textEditing() &&
+            expanded_->handleKey(vk)) {
+            return true;
+        }
         if (listeningKey_) {
             if (vk != VK_ESCAPE && !listeningBind_.empty()) {
                 binds::set(listeningBind_, vk);
@@ -222,7 +229,11 @@ namespace mc::modules {
             return true;
         }
         if (vk == VK_ESCAPE) {
-            if (detail_) closeDetail();
+            if (uiStyle_ == 1 && expanded_) {
+                if (expanded_->textEditing())
+                    expanded_->commitTextEdit();
+                expanded_ = nullptr;
+            } else if (detail_) closeDetail();
             else setEnabled(false);
             return true;
         }
@@ -572,6 +583,156 @@ namespace mc::modules {
                    desc, fade(kText, a), kTextSize, draw::Align::Left, false);
     }
 
+
+    void ClickGui::drawClassic(const gameinput::State& in, float alpha) {
+        // Classic category-column ClickGui (pre-2026-12-21 layout),
+        // kept behind the "Insert UI" setting. Left click toggles /
+        // opens, right click expands the module's settings inline.
+        if (expanded_ && expanded_->textEditing() &&
+            (gameinput::leftClickAvailable() ||
+             gameinput::rightClickAvailable())) {
+            expanded_->commitTextEdit();
+        }
+        const auto vs = draw::virtualScreen();
+        constexpr float kColW = 176.0f;
+        constexpr float kHeadH = 22.0f;
+        constexpr float kClassicRowH = 21.0f;
+        int cols = 0;
+        for (int i = 0; i < static_cast<int>(Category::Count); ++i)
+            if (categoryHasModules(static_cast<Category>(i))) ++cols;
+        if (cols == 0) return;
+        const float totalW = kColW * static_cast<float>(cols) +
+                             8.0f * static_cast<float>(cols - 1);
+        if (vs.w > 0.0f)
+            x_ = std::clamp(x_, 0.0f, std::max(0.0f, vs.w - totalW));
+        if (vs.h > 0.0f)
+            y_ = std::clamp(y_, 0.0f, std::max(0.0f, vs.h - 60.0f));
+
+        float maxBottom = y_;
+        float colX = x_;
+        for (int i = 0; i < static_cast<int>(Category::Count); ++i) {
+            const auto category = static_cast<Category>(i);
+            if (!categoryHasModules(category)) continue;
+            const auto modules = ModuleMgr::get().inCategory(category);
+            float colH = kHeadH + kClassicRowH *
+                                       static_cast<float>(modules.size());
+            if (expanded_ && expanded_->category() == category) {
+                colH += kSettingH *
+                            static_cast<float>(expanded_->settings().size()) +
+                        expanded_->customSettingsHeight() + 4.0f;
+            }
+            const draw::Rect col{colX, y_, kColW, colH};
+            roundedBox(col, kPanel, kBorder, alpha, 8.0f);
+            const draw::Rect head{colX + 1.0f, y_ + 1.0f, kColW - 2.0f,
+                                  kHeadH - 1.0f};
+            draw::fillRoundedRect(head, fade(kTitle, alpha), 7.0f,
+                                  draw::Corners::Top);
+            draw::text(draw::Rect{colX + 8.0f, y_, kColW - 16.0f, kHeadH},
+                       categoryName(category), fade(kEnabled, alpha),
+                       11.0f, draw::Align::Left, false);
+            // Drag the whole classic GUI by any column header.
+            if (head.contains(in.mouseX, in.mouseY) &&
+                gameinput::leftClickAvailable()) {
+                gameinput::consumeLeftClick();
+                dragging_ = true;
+                dragOffsetX_ = in.mouseX - x_;
+                dragOffsetY_ = in.mouseY - y_;
+            }
+            float cy = y_ + kHeadH;
+            for (auto* m : modules) {
+                const draw::Rect row{colX + 3.0f, cy, kColW - 6.0f,
+                                     kClassicRowH - 2.0f};
+                const bool unavailable =
+                    m->requiresWorld() && !renderbridge::inWorld();
+                const bool hover = row.contains(in.mouseX, in.mouseY);
+                if (hover) {
+                    hovered_ = m;
+                    hoveredRow_ = row;
+                }
+                draw::fillRoundedRect(
+                    row,
+                    fade(unavailable ? kRowUnavailable
+                         : hover     ? kRowHover
+                                     : kRow,
+                         alpha),
+                    5.0f);
+                const bool on = !m->pressToOpen() && !m->actionButton() &&
+                                m != this && m->enabled();
+                draw::text(
+                    draw::Rect{row.x + 7.0f, row.y, row.w - 14.0f, row.h},
+                    m->name(),
+                    fade(unavailable ? kUnavailable
+                         : on        ? kEnabled
+                                     : kText,
+                         alpha),
+                    kTextSize, draw::Align::Left, false);
+                const char* state = unavailable ? "入場後"
+                                    : m == this ? "Insert"
+                                    : m->actionButton() ? "実行"
+                                    : m->pressToOpen()  ? "開く"
+                                    : on                ? "ON"
+                                                        : "off";
+                draw::text(
+                    draw::Rect{row.x + 7.0f, row.y, row.w - 14.0f, row.h},
+                    state,
+                    fade(unavailable ? kUnavailable : kTextDim, alpha),
+                    kTextSize, draw::Align::Right, false);
+                if (hover && gameinput::rightClickAvailable()) {
+                    gameinput::consumeRightClick();
+                    if (expanded_ && expanded_->textEditing())
+                        expanded_->commitTextEdit();
+                    expanded_ = expanded_ == m ? nullptr : m;
+                } else if (hover && gameinput::leftClickAvailable()) {
+                    gameinput::consumeLeftClick();
+                    if (unavailable) {
+                        expanded_ = m;
+                    } else if (m == this) {
+                        setEnabled(false);
+                        return;
+                    } else if (m->pressToOpen()) {
+                        openPressToOpen(*m);
+                        return;
+                    } else if (m->actionButton()) {
+                        m->setEnabled(true);
+                    } else {
+                        m->toggle();
+                    }
+                }
+                cy += kClassicRowH;
+                if (expanded_ == m) {
+                    float used = 0.0f;
+                    drawSettings(*m, colX + 8.0f, cy, kColW - 16.0f, in,
+                                 &used, true, alpha);
+                    cy += used;
+                    const float customH = m->customSettingsHeight();
+                    if (customH > 0.0f) {
+                        m->renderCustomSettings(colX + 8.0f, cy,
+                                                kColW - 16.0f, true, alpha);
+                        cy += customH;
+                    }
+                    cy += 4.0f;
+                }
+            }
+            maxBottom = std::max(maxBottom, col.bottom());
+            colX += kColW + 8.0f;
+        }
+        panel_ = draw::Rect{x_, y_, totalW, maxBottom - y_};
+        if (dragging_ && in.leftDown) {
+            x_ = in.mouseX - dragOffsetX_;
+            y_ = in.mouseY - dragOffsetY_;
+        }
+        if (!in.leftDown) dragging_ = false;
+        if (hovered_ && showTooltips_)
+            drawTooltip(hoveredRow_, *hovered_);
+        if (cursorVisible_ && !renderbridge::cursorReleased()) {
+            constexpr float k = 5.0f;
+            draw::fillRect(draw::Rect{cursorX_ - k, cursorY_, k * 2.0f, 1.0f},
+                           fade(kCursor, alpha));
+            draw::fillRect(draw::Rect{cursorX_, cursorY_ - k, 1.0f, k * 2.0f},
+                           fade(kCursor, alpha));
+        }
+    }
+
     void ClickGui::onRenderPost() {
         if (!enabled()) return;
         const auto& in = gameinput::state();
@@ -581,6 +742,10 @@ namespace mc::modules {
         cursorVisible_ = in.valid;
         hovered_ = nullptr;
         layoutDefaults();
+        if (uiStyle_ == 1) {
+            drawClassic(in, alphaOf(openFrames_));
+            return;
+        }
 
         // Commit a focused text field on any click before handling it
         // (same fix as the settings window): the click still reaches

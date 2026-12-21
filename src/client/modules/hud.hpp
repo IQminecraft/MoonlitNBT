@@ -54,6 +54,14 @@ namespace mc::modules {
         void setArrayListPos(float x, float y) noexcept {
             arrayListX_ = x; arrayListY_ = y;
         }
+        [[nodiscard]] float watermarkScale() const noexcept {
+            return watermarkScale_;
+        }
+        [[nodiscard]] float arrayListScale() const noexcept {
+            return arrayListScale_;
+        }
+        void setWatermarkScale(float s) noexcept { watermarkScale_ = s; }
+        void setArrayListScale(float s) noexcept { arrayListScale_ = s; }
 
     private:
         void drawWatermark();
@@ -63,6 +71,8 @@ namespace mc::modules {
         float watermarkY_{4.0f};
         float arrayListX_{0.0f};  // 0 = right-edge anchor (legacy)
         float arrayListY_{4.0f};
+        float watermarkScale_{1.0f};
+        float arrayListScale_{1.0f};
         draw::Rect watermarkRect_{};
         draw::Rect arrayListRect_{};
     };
