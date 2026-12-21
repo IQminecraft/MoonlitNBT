@@ -3,17 +3,20 @@
 // Moonlit Client - main-menu settings window
 // ------------------------------------------
 // The window the "Moonlit 設定" button on the main menu opens. It is NOT
-// the ClickGui: the ClickGui is the in-world (Insert) UI with one window
-// per category, while this is a single centred panel for setting modules
-// up before entering a world. The two never show at the same time -- the
-// render bridge closes the ClickGui when the menu frame runs, and closes
-// this window when a world scene renders.
+// the ClickGui: the ClickGui is the in-world (Insert) UI, while this is
+// a single centred panel for setting modules up before entering a
+// world. The two never show at the same time -- the render bridge
+// closes the ClickGui when the menu frame runs, and closes this window
+// when a world scene renders.
 //
-// Rows toggle modules through setEnabled (so onEnable/onDisable run) and
-// expand to the same declarative settings the ClickGui edits, including
-// keybind capture. A world-required module (ItemList / EntityList) is
-// greyed out here and its row refuses the toggle; its settings can still
-// be expanded and edited so they are ready on world entry.
+// Layout (2026-12-21 refresh, shared with the ClickGui): a category
+// sidebar on the left (Visual / World / Misc -- empty categories are
+// omitted), the selected category's module list on the right, and a
+// detail page per module (click a module name; "< 戻る" or Esc goes
+// back). The ON/off pill on each row toggles without leaving the list;
+// press-to-open rows show "開く" instead of ON/off, and a
+// world-required module is greyed out here (its detail page still
+// opens so its settings can be prepared before entering a world).
 //
 // Not an IModule: it must not appear as a row in either UI, and its
 // open/close state is owned by the menu frame, not by a keybind toggle
@@ -42,20 +45,34 @@ namespace mc::modules {
         void render(bool handleInput = true);
 
         // Key events while open (bridge drains them before module
-        // keybinds). Consumes Esc (close), the ClickGui keybind (close,
-        // so Insert toggles this window on the menu instead of opening
-        // the ClickGui), and any key while a keybind capture is listening.
+        // keybinds). A focused text field owns the keyboard first;
+        // then keybind capture; Esc goes detail -> list -> close;
+        // the ClickGui keybind (Insert) closes the window.
         bool handleKey(int vk);
 
     private:
         SettingsWindow() = default;
 
-        void drawModuleRow(IModule& module, const draw::Rect& row,
-                           const gameinput::State& in, bool handleInput);
+        // Right-pane content height (list or detail), for panel sizing
+        // and scrolling.
+        [[nodiscard]] float contentHeight() const;
+        void drawSidebar(const draw::Rect& body, const gameinput::State& in,
+                         bool handleInput, float alpha);
+        void drawModuleList(const draw::Rect& pane, const gameinput::State& in,
+                            bool handleInput, float alpha);
+        void drawDetail(const draw::Rect& pane, const gameinput::State& in,
+                        bool handleInput, float alpha);
+        // ON/off (or 開く / unavailable) pill; returns true when a click
+        // on it was consumed. `menu` = main-menu rules (ClickGui row
+        // cannot toggle here).
+        bool drawPill(IModule& module, const draw::Rect& pill,
+                      const gameinput::State& in, bool handleInput,
+                      float alpha);
         void drawSettings(IModule& module, float x, float y, float width,
                           const gameinput::State& in, float* outHeight,
-                          bool handleInput);
-        [[nodiscard]] float contentHeight() const;
+                          bool handleInput, float alpha);
+        void openDetail(IModule* module);
+        void closeDetail();
 
         bool     open_{false};
         bool     initialised_{false};
@@ -65,7 +82,8 @@ namespace mc::modules {
         bool     dragging_{false};
         float    dragOffsetX_{0.0f};
         float    dragOffsetY_{0.0f};
-        IModule* expanded_{};
+        Category category_{Category::Visual};
+        IModule* detail_{};  // nullptr = module list
         bool     listeningKey_{false};
         IModule* keybindTarget_{};
         float    openFrames_{0.0f};

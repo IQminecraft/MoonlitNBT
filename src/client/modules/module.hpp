@@ -187,6 +187,13 @@ namespace mc::modules {
         [[nodiscard]] virtual bool textEditing() const { return false; }
         virtual bool handleChar(std::uint32_t /*codepoint*/) { return false; }
         virtual bool handleKey(int /*vk*/) { return false; }
+        // Flush any in-progress text edit and drop focus. The settings
+        // UIs call this on ANY click while a field is focused (before
+        // the click is handled), so clicking another button can never
+        // leave the keyboard captured by a stale field -- the bug
+        // where typing a FlatLayers count made other buttons/keys
+        // stop responding until Esc/Enter.
+        virtual void commitTextEdit() {}
 
         // ---- extra config lines
         // Free-form `key=value` lines inside the module's

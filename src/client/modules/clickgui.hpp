@@ -1,25 +1,20 @@
 #pragma once
 //
-// Moonlit Client - ClickGui (Horion style)
-// ----------------------------------------
-// One window per category (Combat / Visual / Movement / Player / World / Misc).
-// Title bar drags the window, rows toggle modules through setEnabled (so
-// onEnable/onDisable run), an expanded row edits the module's settings.
+// Moonlit Client - ClickGui (in-world, Insert)
+// --------------------------------------------
+// Layout (2026-12-21 refresh, shared with the main-menu settings
+// window): one panel with a category sidebar on the left (Visual /
+// World / Misc -- empty categories are omitted), the selected
+// category's module list on the right, and a detail page per module
+// (click a module name; "< 戻る" or Esc goes back). The ON/off pill
+// toggles without leaving the list; press-to-open rows (ItemList /
+// EntityList / NbtKeys / BlockNbtKeys / HUD Editor) show "開く" and
+// open their window instead of toggling. Title bar drags the panel.
 //
-// The panel is drawn through DrawUtils only. The open/close state is the
-// module's own `enabled` flag (Insert toggles it through the normal keybind
-// path); the Items UI is a SEPARATE window and the two are mutually exclusive.
-//
-// Cursor grab/release
-// -------------------
-// Horion calls IMinecraftGame::grabMouse / releaseMouse in onEnable/onDisable.
-// The slots are verified at runtime in the render bridge (280/281 on
-// retail/Preview, 311/312 on Education) and the ClientInstance is identified
-// by its primary vtable (slot 13 is the LocalPlayer getter, not GuiData).
-// They are called only on a transition. Nothing is called here: this module
-// merely changes its `enabled` flag, and `renderbridge::cursorReleased()` tells
-// it whether the OS cursor is actually visible (the fallback crosshair is
-// drawn only when it is not).
+// The open/close state is the module's own `enabled` flag (Insert
+// toggles it through the normal keybind path); the list UIs are
+// SEPARATE windows and mutually exclusive with this one. Cursor
+// grab/release is the render bridge's job; nothing is called here.
 //
 #include "module.hpp"
 
@@ -39,41 +34,56 @@ namespace mc::modules {
         void onDisable() override;
         void onRenderPost() override;
 
-        // Called by the render bridge before ModuleMgr::keyPressed for every
-        // key event. Returns true when the GUI consumed it (keybind capture).
+        // Called by the render bridge before ModuleMgr::keyPressed for
+        // every key event. Returns true when the GUI consumed it
+        // (text field / keybind capture / Esc navigation).
         bool handleKey(int vk);
 
         [[nodiscard]] bool isOpen() const noexcept { return enabled(); }
         [[nodiscard]] bool tooltipsEnabled() const noexcept { return showTooltips_; }
 
-        // The rectangle of a category window, for panels that must not overlap.
+        // The panel rectangle when `c` is the selected category
+        // (empty otherwise), for panels that must not overlap.
         [[nodiscard]] draw::Rect windowRect(Category c) const;
 
-        // True when the point lies inside any open ClickGui window.
+        // True when the point lies inside the open panel.
         [[nodiscard]] bool hitAnyWindow(float x, float y) const;
 
         int  scrollForItemPanel{0};
 
     private:
-        struct WindowState {
-            float x{30.0f};
-            float y{30.0f};
-            bool  collapsed{false};
-            bool  initialised{false};
-        };
-
         void layoutDefaults();
-        void drawWindow(Category category, const gameinput::State& in);
-        void drawModuleRow(IModule& module, const draw::Rect& row, const gameinput::State& in);
+        [[nodiscard]] float contentHeight() const;
+        void drawSidebar(const draw::Rect& body, const gameinput::State& in,
+                         float alpha);
+        void drawModuleList(const draw::Rect& pane,
+                            const gameinput::State& in, float alpha);
+        void drawDetail(const draw::Rect& pane, const gameinput::State& in,
+                        float alpha);
+        // ON/off (or 開く / unavailable) pill; true when its click was
+        // consumed.
+        bool drawPill(IModule& module, const draw::Rect& pill,
+                      const gameinput::State& in, bool handleInput,
+                      float alpha);
+        // Press-to-open row action (open the module's own window).
+        void openPressToOpen(IModule& module);
         void drawSettings(IModule& module, float x, float y, float width,
-                          const gameinput::State& in, float* outHeight);
+                          const gameinput::State& in, float* outHeight,
+                          bool handleInput, float alpha);
         void drawTooltip(const draw::Rect& hoveredRow, IModule& module);
+        void openDetail(IModule* module);
+        void closeDetail();
 
-        WindowState windows_[static_cast<int>(Category::Count)];
-        IModule*    expanded_{};
-        int         dragCategory_{-1};
+        float       x_{40.0f};
+        float       y_{40.0f};
+        bool        initialised_{false};
+        bool        dragging_{false};
         float       dragOffsetX_{0.0f};
         float       dragOffsetY_{0.0f};
+        float       scroll_{0.0f};
+        Category    category_{Category::Visual};
+        IModule*    detail_{};  // nullptr = module list
+        draw::Rect  panel_{};
         bool        listeningKey_{false};
         IModule*    keybindTarget_{};
         float       openFrames_{0.0f};

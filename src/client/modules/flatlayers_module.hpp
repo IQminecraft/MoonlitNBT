@@ -62,6 +62,7 @@ namespace mc::modules {
         }
         bool handleChar(std::uint32_t codepoint) override;
         bool handleKey(int vk) override;
+        void commitTextEdit() override;
 
         // ---- config persistence (Layers= line; Biome is a setting)
         void configExtraSave(std::string& out) const override;
@@ -86,7 +87,9 @@ namespace mc::modules {
         int presetIndex_{0};     // editor preset picker (not persisted)
         int focusIndex_{-1};     // layer row being typed into, -1 = none
         bool focusCount_{false}; // focused field: false=block, true=count
+        bool countFresh_{false}; // first typed digit replaces countText_
         std::string countText_;  // count field while typing
+        void flushCountText();   // countText_ -> layer (no save)
     };
 
 } // namespace mc::modules

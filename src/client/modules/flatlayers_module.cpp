@@ -313,7 +313,7 @@ namespace mc::modules {
 
     void FlatLayers::onDisable() {
         g_active.store(false, std::memory_order_relaxed);
-        focusIndex_ = -1;
+        commitTextEdit();
         log::info("FlatLayers: OFF");
     }
 
@@ -364,7 +364,27 @@ namespace mc::modules {
         g_json = validationError().empty() ? buildJson() : std::string{};
     }
 
+    void FlatLayers::flushCountText() {
+        if (focusIndex_ >= 0 && focusCount_ && !countText_.empty() &&
+            focusIndex_ < static_cast<int>(layers_.size())) {
+            layers_[static_cast<std::size_t>(focusIndex_)].count =
+                std::clamp(std::atoi(countText_.c_str()), 1, kMaxCount);
+        }
+        countFresh_ = false;
+    }
+
+    void FlatLayers::commitTextEdit() {
+        if (focusIndex_ < 0) return;
+        flushCountText();
+        focusIndex_ = -1;
+        commitEdit();
+    }
+
     void FlatLayers::commitEdit() {
+        // A typed-but-uncommitted count must land before anything
+        // else reads/saves the layers (button clicks, focus switch,
+        // preset load, add/delete/reorder all come through here).
+        flushCountText();
         for (auto& layer : layers_) {
             layer.block = normalisedId(layer.block);
             layer.count = std::clamp(layer.count, 1, kMaxCount);
@@ -422,8 +442,16 @@ namespace mc::modules {
         }
         const char c = static_cast<char>(codepoint);
         if (focusCount_) {
-            if (c >= '0' && c <= '9' && countText_.size() < 4)
-                countText_ += c;
+            if (c >= '0' && c <= '9') {
+                // Select-all on focus: the first digit replaces the
+                // old count instead of appending to it (3 -> type 30
+                // used to give 330).
+                if (countFresh_) {
+                    countText_.clear();
+                    countFresh_ = false;
+                }
+                if (countText_.size() < 4) countText_ += c;
+            }
         } else {
             std::string& block =
                 layers_[static_cast<std::size_t>(focusIndex_)].block;
@@ -435,16 +463,12 @@ namespace mc::modules {
     bool FlatLayers::handleKey(int vk) {
         if (focusIndex_ < 0) return false;
         if (vk == VK_ESCAPE || vk == VK_RETURN) {
-            if (focusCount_ && !countText_.empty()) {
-                layers_[static_cast<std::size_t>(focusIndex_)].count =
-                    std::clamp(std::atoi(countText_.c_str()), 1, kMaxCount);
-            }
-            focusIndex_ = -1;
-            commitEdit();
+            commitTextEdit();
             return true;
         }
         if (vk == VK_BACK) {
             if (focusCount_) {
+                countFresh_ = false;
                 if (!countText_.empty()) countText_.pop_back();
             } else {
                 std::string& block =
@@ -454,8 +478,10 @@ namespace mc::modules {
             return true;
         }
         if (vk == VK_DELETE) {
-            if (focusCount_)
+            if (focusCount_) {
+                countFresh_ = false;
                 countText_.clear();
+            }
             else
                 layers_[static_cast<std::size_t>(focusIndex_)].block.clear();
             return true;
@@ -503,6 +529,7 @@ namespace mc::modules {
         const auto& all = presets();
         if (button(draw::Rect{x, cy, kBtnW, kRowH - 2}, "<", alpha,
                    handleInput)) {
+            commitTextEdit();
             presetIndex_ = (presetIndex_ + static_cast<int>(all.size()) - 1) %
                            static_cast<int>(all.size());
         }
@@ -511,6 +538,7 @@ namespace mc::modules {
                    fade(kText, alpha), kTextSz, draw::Align::Left, false);
         if (button(draw::Rect{x + kBtnW + 114, cy, kBtnW, kRowH - 2}, ">",
                    alpha, handleInput)) {
+            commitTextEdit();
             presetIndex_ =
                 (presetIndex_ + 1) % static_cast<int>(all.size());
         }
@@ -554,7 +582,7 @@ namespace mc::modules {
             if (handleInput && field.contains(in.mouseX, in.mouseY) &&
                 gameinput::leftClickAvailable()) {
                 gameinput::consumeLeftClick();
-                if (focusIndex_ >= 0 && focusIndex_ != i) commitEdit();
+                commitTextEdit();
                 focusIndex_ = i;
                 focusCount_ = false;
             }
@@ -562,6 +590,7 @@ namespace mc::modules {
             float bx = field.right() + 4.0f;
             if (button(draw::Rect{bx, cy, kBtnW, kRowH - 2}, "-", alpha,
                        handleInput)) {
+                commitTextEdit();
                 layer.count = std::clamp(layer.count - 1, 1, kMaxCount);
                 commitEdit();
             }
@@ -579,14 +608,16 @@ namespace mc::modules {
             if (handleInput && countField.contains(in.mouseX, in.mouseY) &&
                 gameinput::leftClickAvailable()) {
                 gameinput::consumeLeftClick();
-                if (focusIndex_ >= 0 && focusIndex_ != i) commitEdit();
+                commitTextEdit();
                 focusIndex_ = i;
                 focusCount_ = true;
+                countFresh_ = true;
                 countText_ = std::to_string(layer.count);
             }
             bx += kCountW + 2.0f;
             if (button(draw::Rect{bx, cy, kBtnW, kRowH - 2}, "+", alpha,
                        handleInput)) {
+                commitTextEdit();
                 layer.count = std::clamp(layer.count + 1, 1, kMaxCount);
                 commitEdit();
             }
@@ -595,6 +626,7 @@ namespace mc::modules {
             if (button(draw::Rect{bx, cy, kBtnW, kRowH - 2}, "^", alpha,
                        handleInput,
                        i + 1 < static_cast<int>(layers_.size()))) {
+                commitTextEdit();
                 std::swap(layers_[static_cast<std::size_t>(i)],
                           layers_[static_cast<std::size_t>(i + 1)]);
                 focusIndex_ = -1;
@@ -603,6 +635,7 @@ namespace mc::modules {
             bx += kBtnW + 2.0f;
             if (button(draw::Rect{bx, cy, kBtnW, kRowH - 2}, "v", alpha,
                        handleInput, i > 0)) {
+                commitTextEdit();
                 std::swap(layers_[static_cast<std::size_t>(i)],
                           layers_[static_cast<std::size_t>(i - 1)]);
                 focusIndex_ = -1;
@@ -611,6 +644,7 @@ namespace mc::modules {
             bx += kBtnW + 2.0f;
             if (button(draw::Rect{bx, cy, kBtnW, kRowH - 2}, "x", alpha,
                        handleInput)) {
+                commitTextEdit();
                 layers_.erase(layers_.begin() + i);
                 focusIndex_ = -1;
                 commitEdit();
@@ -623,6 +657,7 @@ namespace mc::modules {
         // ---- add layer
         if (button(draw::Rect{x, cy, 110.0f, kRowH - 2}, "+ レイヤー追加",
                    alpha, handleInput, layers_.size() < kMaxLayers)) {
+            commitTextEdit();
             layers_.push_back({"minecraft:stone", 1});
             commitEdit();
         }
