@@ -240,17 +240,20 @@ namespace mc::draw {
         // the middle, inset by the circle equation inside the corner
         // bands.
         //
-        // Anti-aliasing (2026-12-21, "UIカクカク"): the game
-        // tessellator rasterises without MSAA, so the old adaptive
-        // step (rad/5, i.e. 2 design units on the panel) left visible
-        // stair-steps on every corner and pill end. Strips are now
-        // 0.75 design units (about a physical pixel at the usual GUI
-        // scale) and each corner band also gets a soft alpha fringe
-        // just outside the curve, merged over ~1.5 design units of
-        // height so the fringe does not triple the command count.
-        // The middle of the rect is still a single fill, and the
-        // fringe is skipped where the curve is nearly vertical
-        // (inset ~0), where aliasing is not visible anyway.
+        // Anti-aliasing vs command count (2026-12-21): the game
+        // tessellator rasterises without MSAA, so coarse strips left
+        // visible stair-steps ("UIカクカク"), but 0.75-unit strips
+        // plus fringe made one pill ~90 fill commands and the whole
+        // settings panel 781 commands, replayed at EVERY flushText
+        // of the menu pass -- measured 33-134 ms per self flush in
+        // the log, i.e. the panel itself was the heaviness. The
+        // compromise: a fixed small number of bands per corner
+        // (4 for panel/pill radii, 3 for rows/controls, 2 for tiny
+        // radii) with the soft alpha fringe kept on the large radii
+        // where the silhouette is actually read, merged over two
+        // bands. That keeps the fringe-softened edge the 0.75 step
+        // bought while cutting the panel to roughly a third of the
+        // commands. The middle of the rect is still a single fill.
         void fillRoundedImpl(const Rect& r, Color color, float radius,
                              Corners corners, bool overlay, bool fringe) {
             if (r.w <= 0.0f || r.h <= 0.0f) return;
@@ -266,8 +269,13 @@ namespace mc::draw {
             }
             const bool roundTop = corners != Corners::Bottom;
             const bool roundBottom = corners != Corners::Top;
-            constexpr float kStep = 0.75f;
+            const int bands = rad >= 7.0f ? 4 : rad >= 4.0f ? 3 : 2;
+            const float kStep = rad / static_cast<float>(bands);
             constexpr float kFringeW = 0.8f;
+            // Fringe only where the silhouette is read (panel, pills);
+            // rows/controls sit on the panel fill and their edge
+            // aliasing is not visible against it.
+            fringe = fringe && rad >= 7.0f;
 
             // Pending fringe run (merged strips).
             float fringeY = 0.0f;
@@ -325,7 +333,7 @@ namespace mc::draw {
                 fringeH += stripH;
                 fringeInsetSum += inset;
                 ++fringeCount;
-                if (fringeH >= 1.5f) flushFringe();
+                if (fringeH >= kStep * 1.5f) flushFringe();
                 y += stripH;
             }
             flushFringe();

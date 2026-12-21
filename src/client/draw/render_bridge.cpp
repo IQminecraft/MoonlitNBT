@@ -861,6 +861,16 @@ namespace mc::renderbridge {
         // first pass before any menuFrame ran.
         std::uint64_t g_menuBuilds = 0;
         std::uint64_t g_menuReplays = 0;
+        // Menu-pass flush shape: how many flushText replays one
+        // UIScene pass actually contains, and at what nesting depth.
+        // The panel is replayed at every one of them for z-order;
+        // whether that multiplier is ~3 or ~10 decides if replay
+        // reduction is worth the z-order risk, and the log had no
+        // way to tell (2026-12-21, main menu still heavy).
+        std::atomic<std::uint64_t> g_menuPassFlushes{0};
+        std::atomic<int> g_menuPassMaxDepth{0};
+        std::uint64_t g_menuStatsLastMs = 0;
+        std::uint64_t g_menuStatsBuilds = 0;
         std::uint64_t g_menuBuildUs = 0;
         std::uint64_t g_menuPerfLastMs = 0;
         bool g_menuLogNextBuild = false;
@@ -893,6 +903,34 @@ namespace mc::renderbridge {
                           "(flushTextでは再利用、再構築しない)",
                           static_cast<double>(g_menuLastBuildUs) / 1000.0,
                           commands);
+            }
+            if (settingsOpen) {
+                const std::uint64_t nowMs = GetTickCount64();
+                if (g_menuStatsLastMs == 0) {
+                    g_menuStatsLastMs = nowMs;
+                    g_menuStatsBuilds = g_menuBuilds;
+                    g_menuPassFlushes.store(0, std::memory_order_relaxed);
+                    g_menuPassMaxDepth.store(0, std::memory_order_relaxed);
+                } else if (nowMs - g_menuStatsLastMs >= 5000) {
+                    const std::uint64_t passes =
+                        g_menuBuilds - g_menuStatsBuilds;
+                    const std::uint64_t flushes =
+                        g_menuPassFlushes.exchange(
+                            0, std::memory_order_relaxed);
+                    log::info("menu統計: passes={} flushes={} "
+                              "flush/pass={:.2f} maxDepth={} commands={}",
+                              passes, flushes,
+                              passes ? static_cast<double>(flushes) /
+                                           static_cast<double>(passes)
+                                     : 0.0,
+                              g_menuPassMaxDepth.exchange(
+                                  0, std::memory_order_relaxed),
+                              draw::snapshotCount());
+                    g_menuStatsLastMs = nowMs;
+                    g_menuStatsBuilds = g_menuBuilds;
+                }
+            } else {
+                g_menuStatsLastMs = 0;
             }
             if (mc::perf::enabled()) {
                 const std::uint64_t nowMs = GetTickCount64();
@@ -1518,6 +1556,14 @@ namespace mc::renderbridge {
             // button from before the panel opened) so nothing older can
             // paint over the panel.
             if (menuFlush) {
+                g_menuPassFlushes.fetch_add(1, std::memory_order_relaxed);
+                const int depth =
+                    g_uiSceneDepth.load(std::memory_order_relaxed);
+                int seen = g_menuPassMaxDepth.load(std::memory_order_relaxed);
+                while (depth > seen &&
+                       !g_menuPassMaxDepth.compare_exchange_weak(
+                           seen, depth, std::memory_order_relaxed)) {
+                }
                 draw::clearQueue();
                 edu::draw();
                 menuDrawOnly();

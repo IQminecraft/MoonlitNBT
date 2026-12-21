@@ -922,7 +922,11 @@ namespace mc::draw::backend {
     bool flush(void* uiContext, const std::vector<Command>& commands, Phase phase) {
         const bool perfOn = mc::perf::enabled();
         mc::perf::flushCall();
-        std::uint64_t perfT = perfOn ? mc::perf::nowUs() : 0;
+        std::uint64_t perfT = mc::perf::nowUs();
+        const std::uint64_t flushStartUs = perfT;
+        std::uint64_t sectionUs[4]{};
+        const std::uint64_t fillsBefore = g_fillCount;
+        std::size_t textCount = 0;
         if (!contextUsable(uiContext)) return false;
         const std::uint64_t perfCtx = perfOn ? mc::perf::nowUs() : 0;
         const auto& flags = mc::flags::get();
@@ -1057,9 +1061,11 @@ namespace mc::draw::backend {
         // wrapper needs the same live context the strings are queued on.
         const bool doItem = (phase == Phase::Both || phase == Phase::TextOnly) &&
                             flags.itemIcon != 0;
-        if (perfOn) {
-            mc::perf::flushSection(0, mc::perf::nowUs() - perfT);
-            perfT = mc::perf::nowUs();
+        {
+            const std::uint64_t nowUs = mc::perf::nowUs();
+            sectionUs[0] = nowUs - perfT;
+            if (perfOn) mc::perf::flushSection(0, sectionUs[0]);
+            perfT = nowUs;
         }
         if (doFill) {
             for (const auto& cmd : commands) {
@@ -1085,9 +1091,11 @@ namespace mc::draw::backend {
                 ++g_fillCount;
             }
         }
-        if (perfOn) {
-            mc::perf::flushSection(1, mc::perf::nowUs() - perfT);
-            perfT = mc::perf::nowUs();
+        {
+            const std::uint64_t nowUs = mc::perf::nowUs();
+            sectionUs[1] = nowUs - perfT;
+            if (perfOn) mc::perf::flushSection(1, sectionUs[1]);
+            perfT = nowUs;
         }
         // ICONS between the panels and the text: `drawItemWrapper` paints
         // immediately (like fillRectangle), so an icon recorded in the same frame
@@ -1105,9 +1113,11 @@ namespace mc::draw::backend {
                           drawn, uiContext);
             }
         }
-        if (perfOn) {
-            mc::perf::flushSection(2, mc::perf::nowUs() - perfT);
-            perfT = mc::perf::nowUs();
+        {
+            const std::uint64_t nowUs = mc::perf::nowUs();
+            sectionUs[2] = nowUs - perfT;
+            if (perfOn) mc::perf::flushSection(2, sectionUs[2]);
+            perfT = nowUs;
         }
         if (doText) {
             // OVERLAY fills first: they must cover the item icons (a tooltip
@@ -1145,6 +1155,7 @@ namespace mc::draw::backend {
             }
             for (const auto& cmd : commands) {
                 if (cmd.kind != Command::Kind::Text) continue;
+                ++textCount;
                 const RectArea area{cmd.rect.x, cmd.rect.right(), cmd.rect.y,
                                     cmd.rect.bottom()};
                 const Color4 color{cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a};
@@ -1176,7 +1187,25 @@ namespace mc::draw::backend {
                 }
             }
         }
-        if (perfOn) mc::perf::flushSection(3, mc::perf::nowUs() - perfT);
+        sectionUs[3] = mc::perf::nowUs() - perfT;
+        if (perfOn) mc::perf::flushSection(3, sectionUs[3]);
+        // Always-on slow-flush breakdown (throttled): the menu panel
+        // replay measured 33-134 ms per flush with no way to tell
+        // fills from text from context validation in the log.
+        {
+            const std::uint64_t totalUs = mc::perf::nowUs() - flushStartUs;
+            static std::uint64_t s_lastSlowMs = 0;
+            const std::uint64_t nowMs = GetTickCount64();
+            if (totalUs > 20000 && nowMs - s_lastSlowMs >= 1000) {
+                s_lastSlowMs = nowMs;
+                log::info("flush内訳: total={:.1f}ms ctx={:.1f} fill={:.1f}({}件) "
+                          "item={:.1f} text={:.1f}({}件) commands={}",
+                          totalUs / 1000.0, sectionUs[0] / 1000.0,
+                          sectionUs[1] / 1000.0, g_fillCount - fillsBefore,
+                          sectionUs[2] / 1000.0, sectionUs[3] / 1000.0,
+                          textCount, commands.size());
+            }
+        }
         if (g_dumpNext) {
             g_dumpNext = false;
             log::info("draw: flush 完了 (phase={}, commands={}, fills={})",
