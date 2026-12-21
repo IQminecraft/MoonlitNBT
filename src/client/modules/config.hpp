@@ -7,11 +7,11 @@
 // lives), so they survive a game restart / re-inject like other
 // clients. The file is a plain INI-like text:
 //
-//   [PhotoHD]
+//   [FlatLayers]
 //   enabled=1
-//   Width=2048
-//   Height=2048
+//   Biome=1
 //   Keybind=0
+//   Layers=minecraft:bedrock*1;minecraft:dirt*2
 //
 // Enum settings are stored by name, numbers as plain numbers, bools
 // as 1/0. Loading is forgiving: a missing file means defaults, and
@@ -33,8 +33,8 @@ namespace mc::modules::config {
     [[nodiscard]] std::string path();
 
     // Applies the saved state to every registered module: settings
-    // first, then enabled states, so onEnable (e.g. PhotoHD's patch)
-    // already sees the restored values. Call after registration and
+    // first, then enabled states, so onEnable already sees the
+    // restored values. Call after registration and
     // after the built-in defaults, before the world is entered.
     void load();
 

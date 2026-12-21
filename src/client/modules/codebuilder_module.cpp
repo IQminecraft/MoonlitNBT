@@ -218,7 +218,7 @@ namespace mc::modules {
             const std::uint8_t* other = nop ? kRegJe : kRegNop;
             if (std::memcmp(site, other, 2) != 0) return false;
             // hook::patchBytes: VirtualProtect + memcpy + instruction
-            // cache flush + protection restore (the PhotoHD path).
+            // cache flush + protection restore.
             if (!hook::patchBytes(site, want, 2)) return false;
             return std::memcmp(site, want, 2) == 0;
         }

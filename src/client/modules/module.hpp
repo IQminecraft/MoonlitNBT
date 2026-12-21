@@ -22,6 +22,7 @@
 //
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -169,6 +170,33 @@ namespace mc::modules {
         // Reserved for the packet layer; the event type is intentionally opaque
         // until a packet path is identified for this build.
         virtual void onSendPacket(void* /*event*/) {}
+
+        // ---- custom settings editor (main-menu settings window)
+        // A module with an editor too rich for declarative settings
+        // (FlatLayers' layer rows) renders it under its settings rows
+        // in the settings-window expansion. customSettingsHeight is
+        // the reserved height; renderCustomSettings draws inside
+        // (x, y, width, height) and handles clicks when handleInput.
+        // While textEditing() the settings window / render bridge
+        // route typed characters and keys to handleChar/handleKey
+        // before Esc-close and module keybinds.
+        [[nodiscard]] virtual float customSettingsHeight() const { return 0.0f; }
+        virtual void renderCustomSettings(float /*x*/, float /*y*/,
+                                          float /*width*/, bool /*handleInput*/,
+                                          float /*alpha*/) {}
+        [[nodiscard]] virtual bool textEditing() const { return false; }
+        virtual bool handleChar(std::uint32_t /*codepoint*/) { return false; }
+        virtual bool handleKey(int /*vk*/) { return false; }
+
+        // ---- extra config lines
+        // Free-form `key=value` lines inside the module's
+        // MoonlitConfig.txt section, for state that is not a
+        // declarative setting (FlatLayers' layer list). Save appends
+        // to `out`; load receives the section's whole key/value map
+        // (settings are applied first, enabled state after).
+        virtual void configExtraSave(std::string& /*out*/) const {}
+        virtual void configExtraLoad(
+            const std::map<std::string, std::string>& /*kv*/) {}
 
     protected:
         void setRequiresWorld(bool v) noexcept { requiresWorld_ = v; }

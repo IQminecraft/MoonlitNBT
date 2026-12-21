@@ -65,6 +65,8 @@ namespace mc::modules {
         openFrames_ = 0.0f;
         dragging_ = false;
         if (!open) {
+            if (expanded_ && expanded_->textEditing())
+                (void)expanded_->handleKey(VK_ESCAPE);
             expanded_ = nullptr;
             listeningKey_ = false;
             keybindTarget_ = nullptr;
@@ -74,6 +76,13 @@ namespace mc::modules {
 
     bool SettingsWindow::handleKey(int vk) {
         if (!open_) return false;
+        // A module editor with a focused text field (FlatLayers)
+        // owns the keyboard: Esc/Enter leave the field, they do not
+        // close this window.
+        if (expanded_ && expanded_->textEditing() &&
+            expanded_->handleKey(vk)) {
+            return true;
+        }
         if (listeningKey_) {
             if (vk != VK_ESCAPE && keybindTarget_) {
                 keybindTarget_->setKeybind(vk);
@@ -111,7 +120,8 @@ namespace mc::modules {
                 if (!listed(*m)) continue;
                 h += kRowH;
                 if (expanded_ == m) {
-                    h += kSettingH * static_cast<float>(m->settings().size()) + 2.0f;
+                    h += kSettingH * static_cast<float>(m->settings().size()) +
+                         m->customSettingsHeight() + 2.0f;
                 }
             }
         }
@@ -229,17 +239,26 @@ namespace mc::modules {
                 if (visible(cy, kRowH)) drawModuleRow(*m, row, in, handleInput);
                 cy += kRowH;
                 if (expanded_ == m) {
+                    const float settingsH =
+                        kSettingH * static_cast<float>(m->settings().size());
+                    const float customH = m->customSettingsHeight();
                     float used = 0.0f;
-                    // Settings rows are drawn only when fully inside the
-                    // viewport; the height is accounted either way.
-                    if (visible(cy, kSettingH * static_cast<float>(m->settings().size()))) {
+                    // Settings rows + custom editor are drawn only
+                    // when fully inside the viewport; the height is
+                    // accounted either way.
+                    if (visible(cy, settingsH + customH)) {
                         drawSettings(*m, x_ + kPad + 10.0f, cy,
                                      kPanelW - kPad * 2 - 10.0f, in, &used,
                                      handleInput);
+                        if (customH > 0.0f) {
+                            m->renderCustomSettings(
+                                x_ + kPad + 10.0f, cy + used,
+                                kPanelW - kPad * 2 - 10.0f, handleInput, a);
+                        }
                     } else {
-                        used = kSettingH * static_cast<float>(m->settings().size());
+                        used = settingsH;
                     }
-                    cy += used + 2.0f;
+                    cy += used + customH + 2.0f;
                 }
             }
         }

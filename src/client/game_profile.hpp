@@ -316,21 +316,22 @@ namespace mc::game {
         std::uintptr_t photoCheck;
         std::uintptr_t photoHas;
 
-        // PhotoHD: the photo texture is registered at a fixed 128x128.
-        // Both registration sites load the size as immediates
-        //   mov r8d, 128 / mov r9d, 128 / call photoTexRegister
-        // (41 B8 imm32 41 B9 imm32 E8 rel32) and the generation path also
-        // builds a (128,128) pair with movabs rax, 0x8000000080
-        // (48 B8 imm32 imm32). PhotoHD rewrites only those imm32 fields,
-        // after verifying the full instruction shape and that the call
-        // really targets photoTexRegister. Pinned on 1.26.70.03,
-        // 1.26.71.01, Preview 1.27.0.22 and Education 1.26.34.0 by the
-        // unique byte pattern (exactly two sites per image, identical
-        // surrounding lookup code); 0 elsewhere, where PhotoHD is inert.
-        std::uintptr_t photoTexDraw;     // draw-path registration site
-        std::uintptr_t photoTexGen;      // generation-path registration site
-        std::uintptr_t photoTexPair;     // movabs (size,size) pair site
-        std::uintptr_t photoTexRegister; // call target of both sites
+        // ------------------------------------------------- flat layers
+        // FlatLayers module (1.26.71.01 only; 0 elsewhere, where the
+        // module is inert and shows 無効). flatPresetToJson is the
+        // options-struct -> JSON conversion (RVA 0x8082930, sole
+        // caller preset application 0x20d3e2d); the detour calls it,
+        // then substitutes our JSON parsed with the game's own
+        // Json::Reader (ctor 0xcd60 / parse 0xd2d0 / dtor 0xcf60)
+        // into a tmp Json::Value (0x10 bytes), move-assigns it over
+        // the output (0x19b0) and destroys the tmp (0x10e0).
+        // Findings: findings-flat-world-presets-abi.md (doc 142).
+        std::uintptr_t flatPresetToJson;
+        std::uintptr_t jsonReaderCtor;
+        std::uintptr_t jsonReaderParse;
+        std::uintptr_t jsonReaderDtor;
+        std::uintptr_t jsonValueMoveAssign;
+        std::uintptr_t jsonValueDtor;
 
         // ------------------------------------------------- entity spawn
         //

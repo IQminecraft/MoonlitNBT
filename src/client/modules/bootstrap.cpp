@@ -18,7 +18,7 @@
 #include "nbtkeys_module.hpp"
 #include "module.hpp"
 #include "photo_module.hpp"
-#include "photohd_module.hpp"
+#include "flatlayers_module.hpp"
 
 namespace mc::modules {
     namespace {
@@ -56,9 +56,9 @@ namespace mc::modules {
         // commands, they are just not ClickGui rows any more.
         // World: suppress the PhotoTransfer request (default OFF).
         mgr.add<NoPhotoTransfer>();
-        // World: raise the photo texture registration size (default OFF,
-        // resolution 128 = vanilla until a larger size is picked).
-        mgr.add<PhotoHD>();
+        // World: custom flat-world layers (default OFF; editor in the
+        // settings-window expansion, 1.26.71.01 only).
+        mgr.add<FlatLayers>();
         // World: pass the Education/Code Builder gates in a normal
         // world (/agent, /codebuilder). Default OFF. On Education
         // itself Code Builder is built in, so the module row is not
@@ -87,7 +87,7 @@ namespace mc::modules {
 
         // Restore the saved module states/settings (MoonlitConfig.txt
         // next to the DLL). Runs before any world is entered, so e.g.
-        // PhotoHD is already patched when the first photo registers.
+        // FlatLayers is already armed when a world is created.
         config::load();
 
         uilink::setItemListOpener(&openItemListFromCommand);

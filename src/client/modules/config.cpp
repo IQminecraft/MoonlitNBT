@@ -177,8 +177,9 @@ namespace mc::modules::config {
         auto& mgr = ModuleMgr::get();
         g_suppressed = true;
         // Settings first for every module, then enabled states, so an
-        // onEnable that reads its settings (PhotoHD) patches with the
-        // restored values already in place.
+        // onEnable that reads its settings sees the restored values
+        // already in place. Unknown sections (e.g. a removed module's
+        // old [PhotoHD]) are simply never looked up.
         for (const auto& owned : mgr.all()) {
             const auto it = sections.find(owned->name());
             if (it == sections.end()) continue;
@@ -186,6 +187,7 @@ namespace mc::modules::config {
                 const auto kv = it->second.find(s.name);
                 if (kv != it->second.end()) applySetting(s, kv->second);
             }
+            owned->configExtraLoad(it->second);
         }
         for (const auto& owned : mgr.all()) {
             if (!owned->persistEnabled()) continue;
@@ -228,6 +230,7 @@ namespace mc::modules::config {
                 if (s.type == SettingType::Action) continue;  // button
                 text += s.name + "=" + settingText(s) + "\n";
             }
+            owned->configExtraSave(text);
         }
 
         text += "\n[Binds]\n";

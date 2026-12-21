@@ -170,10 +170,6 @@ namespace mc::game {
             .inventoryVtable = 0,
             .photoCheck = 0,
             .photoHas = 0,
-            .photoTexDraw = 0,
-            .photoTexGen = 0,
-            .photoTexPair = 0,
-            .photoTexRegister = 0,
             .entitySpawn = 0,   // not pinned on this build
             .uiMouseButton = 0, .inputFeed = 0, .inputDeviceA = 0,
         };
@@ -339,10 +335,6 @@ namespace mc::game {
             .inventoryVtable    = 0x1503EEE30,   // RVA 0x103EEE30, slot7 getItem
             .photoCheck         = 0x14315ACF0,   // RVA 0x315acf0
             .photoHas           = 0x1420CB5F0,   // RVA 0x20cb5f0
-            .photoTexDraw       = 0x145EE877A,   // RVA 0x5ee877a (71: 0x5f0dc2a)
-            .photoTexGen        = 0x145EE4810,   // RVA 0x5ee4810 (71: 0x5f09cc0)
-            .photoTexPair       = 0x145EE4822,   // RVA 0x5ee4822 movabs pair
-            .photoTexRegister   = 0x14303AB60,   // RVA 0x303ab60 (71: 0x3060020)
             .entitySpawn        = 0x1426DD7F0,   // RVA 0x26dd7f0 (71: 0x2702810)
             .agentGate1         = 0x1432B6162,   // RVA 0x32b6162 je (education level)
             .agentGate2         = 0x1432B6194,   // RVA 0x32b6194 je (code builder)
@@ -534,10 +526,12 @@ namespace mc::game {
             .inventoryVtable    = 0x150417060,   // RVA 0x10417060 (70: 0x103EEE30), slot7 getItem
             .photoCheck         = 0x1431801B0,   // RVA 0x31801b0 (70: 0x315acf0)
             .photoHas           = 0x1420F0610,   // RVA 0x20f0610 (70: 0x20cb5f0)
-            .photoTexDraw       = 0x145F0DC2A,   // RVA 0x5f0dc2a
-            .photoTexGen        = 0x145F09CC0,   // RVA 0x5f09cc0
-            .photoTexPair       = 0x145F09CD2,   // RVA 0x5f09cd2 movabs pair
-            .photoTexRegister   = 0x143060020,   // RVA 0x3060020
+            .flatPresetToJson   = 0x148082930,   // RVA 0x8082930
+            .jsonReaderCtor     = 0x14000CD60,   // RVA 0xcd60
+            .jsonReaderParse    = 0x14000D2D0,   // RVA 0xd2d0
+            .jsonReaderDtor     = 0x14000CF60,   // RVA 0xcf60
+            .jsonValueMoveAssign = 0x1400019B0,  // RVA 0x19b0
+            .jsonValueDtor      = 0x1400010E0,   // RVA 0x10e0
             .entitySpawn        = 0x142702810,   // RVA 0x2702810 (70: 0x26dd7f0)
             .agentGate1         = 0x1432DB622,   // RVA 0x32db622 je (education level)
             .agentGate2         = 0x1432DB654,   // RVA 0x32db654 je (code builder)
@@ -752,10 +746,6 @@ namespace mc::game {
             // itself (same 5-arg ABI, no post-spawn notification).
             .photoCheck         = 0x141D17A90,   // RVA 0x1d17a90
             .photoHas           = 0x141B1C9E0,   // RVA 0x1b1c9e0
-            .photoTexDraw       = 0x143CCD701,   // RVA 0x3ccd701
-            .photoTexGen        = 0x143CC95E1,   // RVA 0x3cc95e1
-            .photoTexPair       = 0x143CC95F3,   // RVA 0x3cc95f3 movabs pair
-            .photoTexRegister   = 0x141ED3C50,   // RVA 0x1ed3c50
             .entitySpawn        = 0x143249220,   // RVA 0x3249220 (core)
             // CodeBuilder (2026-12-20, structural anchors: string/call
             // xrefs, .pdata boundaries, vtable offsets; byte-exact for
@@ -969,10 +959,6 @@ namespace mc::game {
             // signature-matched + /summon caller. Same semantics/ABI as 71.
             .photoCheck         = 0x141909D10,   // RVA 0x1909d10
             .photoHas           = 0x142AB1490,   // RVA 0x2ab1490
-            .photoTexDraw       = 0x1434DC686,   // RVA 0x34dc686
-            .photoTexGen        = 0x1434D801C,   // RVA 0x34d801c
-            .photoTexPair       = 0x1434D802D,   // RVA 0x34d802d movabs pair
-            .photoTexRegister   = 0x142F8C6B0,   // RVA 0x2f8c6b0
             .entitySpawn        = 0x1416B3210,   // RVA 0x16b3210 (core 0x16b3300)
             .inputFeed          = 0x14172A360,   // RVA 0x172a360
             .inputDeviceA       = 0x14F640CA8,   // RVA 0xf640ca8

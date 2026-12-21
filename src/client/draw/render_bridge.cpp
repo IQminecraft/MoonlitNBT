@@ -15,6 +15,7 @@
 #include "../modules/itemlist_module.hpp"
 #include "../modules/blocknbtkeys_module.hpp"
 #include "../modules/nbtkeys_module.hpp"
+#include "../modules/flatlayers_module.hpp"
 #include "../modules/module.hpp"
 #include "../flags.hpp"
 #include "../game.hpp"
@@ -650,6 +651,10 @@ namespace mc::renderbridge {
                 entities && entities->searchFocused()) {
                 return true;
             }
+            if (auto* flat = modules::FlatLayers::instance();
+                flat && flat->textEditing()) {
+                return true;
+            }
             return false;
         }
 
@@ -775,6 +780,10 @@ namespace mc::renderbridge {
                 if (auto* block = modules::BlockNbtKeys::instance();
                     block && block->enabled()) {
                     (void)block->handleChar(cp);
+                }
+                if (auto* flat = modules::FlatLayers::instance();
+                    flat && flat->textEditing()) {
+                    (void)flat->handleChar(cp);
                 }
             }
         }
