@@ -185,6 +185,15 @@ namespace mc::client {
         hotkeys::setToggleSink([](const std::string& name) {
             if (name == "codebuilder-open") {
                 if (game::isEducationVersion()) return;
+                // The open shortcut only works while the CodeBuilder
+                // module itself is ON; while OFF the press is dropped
+                // (not queued, so turning it ON later does not open).
+                auto* cb = modules::ModuleMgr::get().find("CodeBuilder");
+                if (!cb || !cb->enabled()) {
+                    log::info("bind: codebuilder-open はCodeBuilderが"
+                              "OFFのため無効です");
+                    return;
+                }
                 modules::requestCodeBuilderOpen();
                 log::info("bind: codebuilder-open");
                 return;

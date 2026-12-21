@@ -1642,6 +1642,9 @@ namespace mc::modules {
     }
 
     void CodeBuilder::onDisable() {
+        // Drop any queued codebuilder-open press so it cannot fire
+        // after re-enabling.
+        g_pendingOpenMs.store(0);
         bool restored = false;
         if (installed_) {
             removeHooks();
@@ -1703,8 +1706,17 @@ namespace mc::modules {
                                   std::memory_order_relaxed);
         // Queued Action buttons first: they work while the module
         // is OFF too (dispatchWhenDisabled), on this game thread.
+        // The codebuilder-open bind is the exception: it only opens
+        // while the module is ON (the bind sink in client.cpp also
+        // drops the press while OFF; this covers a press queued
+        // just before turning OFF).
+        const bool bindOpen =
+            consumePending(g_pendingOpenMs, "Open Code Builder (bind)");
+        if (bindOpen && !enabled())
+            log::info("CodeBuilder: codebuilder-openはOFFのため"
+                      "無効です");
         if (consumePending(pendingOpenMs_, "Open Code Builder") ||
-            consumePending(g_pendingOpenMs, "Open Code Builder (bind)"))
+            (bindOpen && enabled()))
             openScreenNow();
         if (consumePending(pendingSpawnMs_, "Spawn Agent"))
             spawnAgentNow();
