@@ -18,7 +18,7 @@ namespace mc::modules {
         // and the UIs draw a 実行 pill instead of ON/off.
         setActionButton(true);
         // Detail-page action row ("Eject 実行 >"), first in the list.
-        addAction(name() + " 実行", [this] { setEnabled(true); },
+        addAction(name() + " RUN", [this] { setEnabled(true); },
                   this->description());
         std::rotate(settings().begin(), settings().end() - 1,
                     settings().end());

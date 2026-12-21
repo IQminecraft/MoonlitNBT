@@ -532,6 +532,8 @@ namespace mc::game {
             .jsonReaderDtor     = 0x14000CF60,   // RVA 0xcf60
             .jsonValueMoveAssign = 0x1400019B0,  // RVA 0x19b0
             .jsonValueDtor      = 0x1400010E0,   // RVA 0x10e0
+            .blockStateToTag    = 0x143CA0950,   // RVA 0x3ca0950
+            .dataLoadHelperVtable = 0x1503AB8C0, // RVA 0x103ab8c0
             .entitySpawn        = 0x142702810,   // RVA 0x2702810 (70: 0x26dd7f0)
             .agentGate1         = 0x1432DB622,   // RVA 0x32db622 je (education level)
             .agentGate2         = 0x1432DB654,   // RVA 0x32db654 je (code builder)

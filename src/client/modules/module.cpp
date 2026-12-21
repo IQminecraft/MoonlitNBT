@@ -114,7 +114,7 @@ namespace mc::modules {
 
     std::string Setting::valueText() const {
         switch (type) {
-            case SettingType::Action: return "実行 >";
+            case SettingType::Action: return "RUN >";
             case SettingType::Bool: return asBool() ? "true" : "false";
             case SettingType::Int: {
                 if (intLabel) {

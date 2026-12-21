@@ -6,9 +6,11 @@
 // (R Root / > Compound / [ List / T String / I Int / B Byte /
 // S Short / L Long / F Float / D Double, lowercase b/i/l for the
 // arrays), the key and the value each in an underlined field, an
-// expand arrow and indent guides per depth level. Display only --
-// the underlined fields look like Toolbox's inputs but value
-// editing is NOT implemented yet (row click still copies SNBT).
+// expand arrow and indent guides per depth level. Clicking a
+// scalar value field edits it in place (Enter commits, Esc
+// cancels); the "+" at the right of a Compound/List/Root row adds
+// a tag (type "key:Type=value", e.g. foo:Int=3, bar:String=hi,
+// baz:Compound; in a List just ":Int=3").
 //
 // Flattens a compound into display rows honouring the caller's
 // expanded-path set: Compound/List (and array) values can be
@@ -20,6 +22,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <format>
 #include <string>
 #include <unordered_set>
@@ -51,6 +56,8 @@ namespace mc::modules::nbttree {
         bool        expandable{false};
         bool        expanded{false};
         bool        note{false};
+        bool        editable{false};  // scalar value field
+        bool        canAdd{false};    // Compound/List/Root: "+" adds a tag
     };
 
     [[nodiscard]] inline Row noteRow(std::string text) {
@@ -143,6 +150,9 @@ namespace mc::modules::nbttree {
             Row row;
             row.key = label;
             row.type = std::string(nbt::typeName(tag->type()));
+            // typeName() returns "TAG_Byte" etc.; badgeFor/badgeColor
+            // key on the bare name (this mismatch made every badge "?").
+            if (row.type.starts_with("TAG_")) row.type.erase(0, 4);
             row.badge = badgeFor(row.type);
             row.path = path;
             row.depth = depth;
@@ -152,33 +162,37 @@ namespace mc::modules::nbttree {
             std::size_t childCount = 0;
             if (const auto* c = tag->as<nbt::CompoundTag>()) {
                 childCount = c->size();
-                row.value = childCount ? std::format("{{}} {}件", childCount)
-                                       : "{} (空)";
+                row.value = childCount ? std::format("{{}} {} items", childCount)
+                                       : "{} (empty)";
             } else if (const auto* l = tag->as<nbt::ListTag>()) {
                 childCount = l->size();
-                row.value = childCount ? std::format("[] {}件", childCount)
-                                       : "[] (空)";
+                row.value = childCount ? std::format("[] {} items", childCount)
+                                       : "[] (empty)";
             } else if (const auto* a = tag->as<nbt::ByteArrayTag>()) {
                 childCount = a->value.size();
                 row.value = childCount
-                                ? std::format("[B;] {}件", childCount)
-                                : "[B;] (空)";
+                                ? std::format("[B;] {} items", childCount)
+                                : "[B;] (empty)";
             } else if (const auto* a = tag->as<nbt::IntArrayTag>()) {
                 childCount = a->value.size();
                 row.value = childCount
-                                ? std::format("[I;] {}件", childCount)
-                                : "[I;] (空)";
+                                ? std::format("[I;] {} items", childCount)
+                                : "[I;] (empty)";
             } else if (const auto* a = tag->as<nbt::LongArrayTag>()) {
                 childCount = a->value.size();
                 row.value = childCount
-                                ? std::format("[L;] {}件", childCount)
-                                : "[L;] (空)";
+                                ? std::format("[L;] {} items", childCount)
+                                : "[L;] (empty)";
             } else {
                 row.value = plainValue(tag, snbt);
             }
-            row.expandable = childCount > 0 &&
-                             (tag->isCompound() || tag->isList() ||
-                              tag->isArray());
+            row.canAdd = tag->isCompound() || tag->isList();
+            row.editable = !tag->isCompound() && !tag->isList() &&
+                           !tag->isArray();
+            // Empty containers expand too, so their "+" is reachable
+            // and a just-added first tag is visible.
+            row.expandable = tag->isCompound() || tag->isList() ||
+                             (childCount > 0 && tag->isArray());
             row.expanded = row.expandable && expanded.contains(path);
             const bool descend = row.expanded;
             out.push_back(std::move(row));
@@ -233,12 +247,13 @@ namespace mc::modules::nbttree {
         rootRow.type = "Root";
         rootRow.badge = badgeFor(rootRow.type);
         rootRow.value = compound->empty()
-                            ? "{} (空)"
-                            : std::format("{{}} {}件", compound->size());
+                            ? "{} (empty)"
+                            : std::format("{{}} {} items", compound->size());
         rootRow.snbt = root->toSnbt();
         rootRow.path = kRootPath;
         rootRow.depth = 0;
-        rootRow.expandable = !compound->empty();
+        rootRow.expandable = true;
+        rootRow.canAdd = true;
         rootRow.expanded =
             rootRow.expandable && !expanded.contains(kRootPath);
         const bool descend = rootRow.expanded;
@@ -249,9 +264,218 @@ namespace mc::modules::nbttree {
             }
         }
         if (out.size() >= kMaxRows) {
-            out.push_back(noteRow("... (行数が多いため省略)"));
+            out.push_back(noteRow("... (truncated)"));
         }
         return out;
+    }
+
+
+    // ------------------------------------------------------------ editing
+    // Path segments of a row (Root = {}). Compound children are keyed
+    // by name, List/array elements by decimal index.
+    [[nodiscard]] inline std::vector<std::string>
+    segments(const Row& row) {
+        std::vector<std::string> out;
+        if (row.path == kRootPath || row.path.empty()) return out;
+        std::size_t start = 0;
+        while (start <= row.path.size()) {
+            const std::size_t sep = row.path.find('\x1f', start);
+            out.push_back(row.path.substr(
+                start, sep == std::string::npos ? sep : sep - start));
+            if (sep == std::string::npos) break;
+            start = sep + 1;
+        }
+        return out;
+    }
+
+    [[nodiscard]] inline nbt::Tag*
+    findTag(nbt::Tag* root, const std::vector<std::string>& segs) {
+        nbt::Tag* cur = root;
+        for (const std::string& seg : segs) {
+            if (!cur) return nullptr;
+            if (auto* c = cur->as<nbt::CompoundTag>()) {
+                cur = c->get(seg);
+            } else if (auto* l = cur->as<nbt::ListTag>()) {
+                std::size_t i = 0;
+                const auto r = std::from_chars(seg.data(),
+                                               seg.data() + seg.size(), i);
+                if (r.ec != std::errc{} || i >= l->size()) return nullptr;
+                cur = l->at(i);
+            } else {
+                return nullptr;
+            }
+        }
+        return cur;
+    }
+
+    // Parse a scalar field by type name ("Byte".."String"). Numbers
+    // are range-checked; String is taken verbatim.
+    [[nodiscard]] inline nbt::TagPtr parseScalar(const std::string& type,
+                                                 const std::string& text) {
+        if (type == "String") return std::make_unique<nbt::StringTag>(text);
+        if (text.empty()) return nullptr;
+        auto num = [&](auto& out) {
+            const char* b = text.data();
+            const char* e = b + text.size();
+            const auto r = std::from_chars(b, e, out);
+            return r.ec == std::errc{} && r.ptr == e;
+        };
+        if (type == "Byte") {
+            int v = 0;
+            if (!num(v) || v < -128 || v > 127) return nullptr;
+            return std::make_unique<nbt::ByteTag>(static_cast<std::int8_t>(v));
+        }
+        if (type == "Short") {
+            int v = 0;
+            if (!num(v) || v < -32768 || v > 32767) return nullptr;
+            return std::make_unique<nbt::ShortTag>(
+                static_cast<std::int16_t>(v));
+        }
+        if (type == "Int") {
+            std::int32_t v = 0;
+            if (!num(v)) return nullptr;
+            return std::make_unique<nbt::IntTag>(v);
+        }
+        if (type == "Long") {
+            std::int64_t v = 0;
+            if (!num(v)) return nullptr;
+            return std::make_unique<nbt::LongTag>(v);
+        }
+        if (type == "Float" || type == "Double") {
+            char* end = nullptr;
+            const double v = std::strtod(text.c_str(), &end);
+            if (!end || *end != '\0' || !std::isfinite(v)) return nullptr;
+            if (type == "Float")
+                return std::make_unique<nbt::FloatTag>(
+                    static_cast<float>(v));
+            return std::make_unique<nbt::DoubleTag>(v);
+        }
+        return nullptr;
+    }
+
+    // Replace the scalar at `segs` with parseScalar(type, text).
+    inline bool setScalar(nbt::Tag* root,
+                          const std::vector<std::string>& segs,
+                          const std::string& type,
+                          const std::string& text, std::string* err) {
+        nbt::TagPtr value = parseScalar(type, text);
+        if (!value) {
+            if (err) *err = "bad " + type + " value: " + text;
+            return false;
+        }
+        if (segs.empty()) {
+            if (err) *err = "cannot edit Root";
+            return false;
+        }
+        std::vector<std::string> parentSegs(segs.begin(), segs.end() - 1);
+        nbt::Tag* parent = findTag(root, parentSegs);
+        if (auto* c = parent ? parent->as<nbt::CompoundTag>() : nullptr) {
+            c->put(segs.back(), std::move(value));
+            return true;
+        }
+        if (auto* l = parent ? parent->as<nbt::ListTag>() : nullptr) {
+            std::size_t i = 0;
+            const std::string& seg = segs.back();
+            const auto r =
+                std::from_chars(seg.data(), seg.data() + seg.size(), i);
+            if (r.ec != std::errc{} || i >= l->size()) {
+                if (err) *err = "list index out of range";
+                return false;
+            }
+            if (l->elementType() != nbt::Type::End &&
+                value->type() != l->elementType()) {
+                if (err) *err = "list element type mismatch";
+                return false;
+            }
+            l->items()[i] = std::move(value);
+            return true;
+        }
+        if (err) *err = "parent is not Compound/List";
+        return false;
+    }
+
+    // Add a tag under the Compound/List at `parentSegs` from a spec
+    // "key:Type=value" (Compound/List take no "=value"; in a List the
+    // key is ignored, ":Int=3"). Types: Byte Short Int Long Float
+    // Double String Compound List.
+    inline bool addFromSpec(nbt::Tag* root,
+                            const std::vector<std::string>& parentSegs,
+                            const std::string& spec, std::string* err) {
+        const std::size_t colon = spec.find(':');
+        if (colon == std::string::npos) {
+            if (err) *err = "use key:Type=value (e.g. foo:Int=3)";
+            return false;
+        }
+        const std::string key = spec.substr(0, colon);
+        std::string rest = spec.substr(colon + 1);
+        std::string valueText;
+        bool hasValue = false;
+        if (const std::size_t eq = rest.find('=');
+            eq != std::string::npos) {
+            valueText = rest.substr(eq + 1);
+            rest = rest.substr(0, eq);
+            hasValue = true;
+        }
+        nbt::TagPtr value;
+        if (rest == "Compound") {
+            value = std::make_unique<nbt::CompoundTag>();
+        } else if (rest == "List") {
+            value = std::make_unique<nbt::ListTag>();
+        } else {
+            value = parseScalar(rest, hasValue ? valueText : "0");
+            if (!value) {
+                if (err) *err = "bad type/value: " + spec;
+                return false;
+            }
+        }
+        nbt::Tag* parent = findTag(root, parentSegs);
+        if (auto* c = parent ? parent->as<nbt::CompoundTag>() : nullptr) {
+            if (key.empty()) {
+                if (err) *err = "key is empty";
+                return false;
+            }
+            c->put(key, std::move(value));
+            return true;
+        }
+        if (auto* l = parent ? parent->as<nbt::ListTag>() : nullptr) {
+            if (!l->add(std::move(value))) {
+                if (err) *err = "list element type mismatch";
+                return false;
+            }
+            return true;
+        }
+        if (err) *err = "parent is not Compound/List";
+        return false;
+    }
+
+    // Value-field and "+" geometry for click handling; mirrors
+    // drawRow's layout.
+    struct RowGeom {
+        draw::Rect value;
+        draw::Rect plus;
+        bool       hasValue{false};
+    };
+    [[nodiscard]] inline RowGeom rowGeom(const Row& row,
+                                         const draw::Rect& rect,
+                                         float textSize) {
+        RowGeom g;
+        const float indentX =
+            rect.x + 4.0f + static_cast<float>(row.depth) * kIndent;
+        const float badgeX = indentX + kToggleW + 2.0f;
+        const float keyX = badgeX + kBadgeW + 5.0f;
+        const float avail = rect.right() - 6.0f - keyX;
+        g.plus = draw::Rect{rect.right() - 20.0f, rect.y, 16.0f, rect.h};
+        if (avail < 40.0f) return g;
+        const float keyW = std::clamp(
+            draw::measureText(row.key, textSize) + 8.0f, 34.0f,
+            std::max(34.0f, avail * 0.55f));
+        const float valueX = keyX + keyW + 8.0f;
+        const float valueW = rect.right() - 26.0f - valueX;
+        if (valueW > 12.0f) {
+            g.value = draw::Rect{valueX, rect.y, valueW, rect.h};
+            g.hasValue = true;
+        }
+        return g;
     }
 
     // One Toolbox-style row inside `rect` (the full list width).
@@ -260,7 +484,8 @@ namespace mc::modules::nbttree {
     // key text (cached measure), clamped so the value field keeps
     // at least ~40% of the row.
     inline void drawRow(const Row& row, const draw::Rect& rect, bool hover,
-                        float textSize) {
+                        float textSize,
+                        const std::string* editText = nullptr) {
         using namespace draw;
         constexpr Color kText   = Color::rgba(0xE8ECF4FF);
         constexpr Color kDim    = Color::rgba(0x98A2B4FF);
@@ -310,7 +535,7 @@ namespace mc::modules::nbttree {
         const float keyW = std::clamp(measureText(row.key, textSize) + 8.0f,
                                       34.0f, std::max(34.0f, avail * 0.55f));
         const float valueX = keyX + keyW + 8.0f;
-        const float valueW = rect.right() - 6.0f - valueX;
+        const float valueW = rect.right() - 26.0f - valueX;
         const float lineY = rect.bottom() - 2.5f;
         const Color line = hover ? kAccent : kLine;
         fillRect(Rect{keyX, lineY, keyW, 1.0f}, line);
@@ -319,10 +544,22 @@ namespace mc::modules::nbttree {
         text(keyRect, row.key, row.type == "Root" ? kAccent : kText,
              textSize, Align::Left, false);
         if (valueW > 12.0f) {
+            const bool editing = editText != nullptr;
+            if (editing)
+                fillRect(Rect{valueX, rect.y + 1.0f, valueW, rect.h - 3.0f},
+                         Color::rgba(0x2B4A3AFF));
             text(Rect{valueX + 2.0f, rect.y - 1.0f, valueW - 2.0f, rect.h},
-                 row.value, row.expandable ? kDim : kText, textSize,
-                 Align::Left, false);
+                 editing ? *editText + "_" : row.value,
+                 editing ? kAccent
+                         : (row.expandable ? kDim : kText),
+                 textSize, Align::Left, false);
+        }
+        if (row.canAdd) {
+            text(Rect{rect.right() - 20.0f, rect.y, 16.0f, rect.h}, "+",
+                 hover ? kAccent : kDim, textSize + 2.0f, Align::Center,
+                 false);
         }
     }
 
 } // namespace mc::modules::nbttree
+

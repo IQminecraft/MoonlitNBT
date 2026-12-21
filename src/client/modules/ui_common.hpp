@@ -72,25 +72,25 @@ namespace mc::modules::uikit {
     // Pills/badges: radius = h/2 at the call site (fully round).
 
     // ---- palette (mock hex, verbatim) -------------------------------
-    inline constexpr draw::Color kPanel    = draw::Color::rgba(0x101418F2);
-    inline constexpr draw::Color kSidebar  = draw::Color::rgba(0x0C1014F5);
-    inline constexpr draw::Color kTitle    = draw::Color::rgba(0x1D2B22F5);
+    inline constexpr draw::Color kPanel    = draw::Color::rgba(0x101418FF);
+    inline constexpr draw::Color kSidebar  = draw::Color::rgba(0x0C1014FF);
+    inline constexpr draw::Color kTitle    = draw::Color::rgba(0x1D2B22FF);
     inline constexpr draw::Color kBorder   = draw::Color::rgba(0x3E5C48FF);
     inline constexpr draw::Color kAccent   = draw::Color::rgba(0x6FCF97FF);
-    inline constexpr draw::Color kCatSel   = draw::Color::rgba(0x22392CF0);
-    inline constexpr draw::Color kRow      = draw::Color::rgba(0x1A2028CC);
-    inline constexpr draw::Color kRowHover = draw::Color::rgba(0x26313EF0);
+    inline constexpr draw::Color kCatSel   = draw::Color::rgba(0x22392CFF);
+    inline constexpr draw::Color kRow      = draw::Color::rgba(0x1A2028FF);
+    inline constexpr draw::Color kRowHover = draw::Color::rgba(0x26313EFF);
     inline constexpr draw::Color kText     = draw::Color::rgba(0xE8ECF4FF);
     inline constexpr draw::Color kTextDim  = draw::Color::rgba(0x98A2B4FF);
     inline constexpr draw::Color kEnabled  = draw::Color::rgba(0x8CE99AFF);
-    inline constexpr draw::Color kPillOn   = draw::Color::rgba(0x2E7D4FF2);
-    inline constexpr draw::Color kPillOff  = draw::Color::rgba(0x2A313CE8);
+    inline constexpr draw::Color kPillOn   = draw::Color::rgba(0x2E7D4FFF);
+    inline constexpr draw::Color kPillOff  = draw::Color::rgba(0x2A313CFF);
     inline constexpr draw::Color kField    = draw::Color::rgba(0x0D1117FF);
     inline constexpr draw::Color kFocus    = draw::Color::rgba(0x2B4A3AFF);
     inline constexpr draw::Color kWarn     = draw::Color::rgba(0xFFB74DFF);
     // World-required module while not in a world: grey, toggle refused.
     inline constexpr draw::Color kUnavailable    = draw::Color::rgba(0x5A6270FF);
-    inline constexpr draw::Color kRowUnavailable = draw::Color::rgba(0x14161C99);
+    inline constexpr draw::Color kRowUnavailable = draw::Color::rgba(0x14161CFF);
 
     [[nodiscard]] inline float alphaOf(float frames) {
         return std::clamp(frames / 6.0f, 0.0f, 1.0f);
@@ -337,7 +337,7 @@ namespace mc::modules::uikit {
                        kTextSize, draw::Align::Left, false);
             std::string value;
             if (worldOnly) {
-                value = "ワールド内のみ";
+                value = "IN WORLD ONLY";
             } else if (!s.bindName.empty()) {
                 value = (st.listeningKey && st.listeningBind == s.bindName)
                             ? "<press key>"
@@ -405,10 +405,10 @@ namespace mc::modules::uikit {
                        : hover               ? kRowHover
                                              : kPillOff,
                        kBorder, alpha, pill.h * 0.5f);
-            const char* label = unavailable ? "入場後"
+            const char* label = unavailable ? "IN WORLD"
                                 : isSelf    ? "Insert"
-                                : action    ? "実行"
-                                : button    ? "開く"
+                                : action    ? "RUN"
+                                : button    ? "OPEN"
                                 : on        ? "ON"
                                             : "off";
             draw::text(pill, label,
@@ -574,7 +574,7 @@ namespace mc::modules::uikit {
                                        mouseInPane;
                 roundedBox(back, backHover ? kRowHover : kRow, kBorder,
                            alpha, kRadiusControl);
-                draw::text(back, "< 戻る", fade(kText, alpha), kTextSize,
+                draw::text(back, "< BACK", fade(kText, alpha), kTextSize,
                            draw::Align::Center, false);
                 draw::text(draw::Rect{back.right() + 8.0f, cy,
                                       width - 62.0f - kPillW - 16.0f,
@@ -751,8 +751,8 @@ namespace mc::modules::uikit {
                        fade(kAccent, alpha));
         draw::text(draw::Rect{panel.x + kPad + 2.0f, panel.y,
                               panelW - kTitleH, kTitleH},
-                   st.detail ? "Moonlit 設定  /  " + st.detail->name()
-                             : std::string("Moonlit 設定"),
+                   st.detail ? "Moonlit Settings  /  " + st.detail->name()
+                             : std::string("Moonlit Settings"),
                    fade(kText, alpha), 11.0f, draw::Align::Left, false);
         const draw::Rect drawnClose{panel.right() - kTitleH, panel.y,
                                     kTitleH, kTitleH};
@@ -782,8 +782,8 @@ namespace mc::modules::uikit {
             draw::Corners::Bottom);
         draw::text(draw::Rect{footer.x + kPad + 2.0f, footer.y,
                               panelW - kPad * 2, kFooterH},
-                   st.detail ? "Esc: 戻る   右クリック: 値を戻す"
-                             : "モジュール名: 詳細   ON/off: 切替   Esc: 閉じる",
+                   st.detail ? "Esc: BACK   Right-click: Reset"
+                             : "Module: Detail   ON/off: Toggle   Esc: CLOSE",
                    fade(kTextDim, alpha), 8.5f, draw::Align::Left, false);
         if (maxScroll > 0.0f && bodyH > 0.0f) {
             const float thumbH = std::max(16.0f, viewH * viewH / bodyH);
@@ -815,3 +815,4 @@ namespace mc::modules::uikit {
     }
 
 } // namespace mc::modules::uikit
+

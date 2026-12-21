@@ -333,6 +333,18 @@ namespace mc::game {
         std::uintptr_t jsonValueMoveAssign;
         std::uintptr_t jsonValueDtor;
 
+        // BlockState -> CompoundTag (name/states/version):
+        //   unique_ptr<CompoundTag>* fn(Block*, unique_ptr<CompoundTag>* out)
+        // 1.26.70.03 RVA 0x3c7b4a0, 1.26.71.01 RVA 0x3ca0950
+        // (signature-matched, 2026-12-21); 0 elsewhere.
+        std::uintptr_t blockStateToTag{0};
+        // Default DataLoadHelper vtable for BlockActor::load
+        // (slot1: load(this, Level*, CompoundTag*, helper)). The
+        // chunk-load caller builds it on the stack as vtable +
+        // zeroed fields; slot+0x80 returns 0 (not the legacy 3).
+        // 1.26.71.01 RVA 0x103ab8c0; 0 elsewhere (BE edit off).
+        std::uintptr_t dataLoadHelperVtable{0};
+
         // ------------------------------------------------- entity spawn
         //
         // The /summon spawn entry point (static analysis 2026-12-19,
@@ -732,3 +744,4 @@ namespace mc::game {
     [[nodiscard]] bool validateProfile(const Profile& p, std::string* why);
 
 } // namespace mc::game
+

@@ -260,7 +260,7 @@ namespace mc::modules {
                   "生成後にONにしても既存ワールドには効きません。"
                   "1.26.71.01のみ対応。") {
         g_instance = this;
-        setPreWorldBadge("※ワールド生成前にON必須");
+        setPreWorldBadge("*ON BEFORE WORLD GEN");
         // Default: ClassicFlat, so enabling alone is a sane start.
         loadPreset(0);
         auto& biome = addInt("Biome", &biomeId_, 0, 255,
@@ -272,11 +272,11 @@ namespace mc::modules {
         biome.intLabel = [](int id) -> std::string {
             const char* name = nullptr;
             switch (id) {
-                case 1:  name = "平原 plains"; break;
-                case 2:  name = "砂漠 desert"; break;
-                case 3:  name = "山岳 mountains"; break;
-                case 12: name = "雪原 snowy"; break;
-                case 24: name = "海 ocean"; break;
+                case 1:  name = "plains"; break;
+                case 2:  name = "desert"; break;
+                case 3:  name = "mountains"; break;
+                case 12: name = "snowy"; break;
+                case 24: name = "ocean"; break;
                 default: break;
             }
             if (!name) return {};
@@ -505,16 +505,16 @@ namespace mc::modules {
         std::string status;
         draw::Color statusColor = uikit::kAccent;
         if (!supported()) {
-            status = "無効: このビルドは未対応 (1.26.71.01のみ)";
+            status = "Disabled: unsupported build (1.26.71.01 only)";
             statusColor = uikit::kWarn;
         } else if (!err.empty()) {
-            status = "不正: " + err;
+            status = "Invalid: " + err;
             statusColor = uikit::kWarn;
         } else {
             int total = 0;
             for (const auto& l : layers_) total += l.count;
-            status = std::to_string(layers_.size()) + " レイヤー / 合計 " +
-                     std::to_string(total) + " 段 / biome " +
+            status = std::to_string(layers_.size()) + " layers / total " +
+                     std::to_string(total) + " / biome " +
                      (findSetting("Biome") ? findSetting("Biome")->valueText()
                                            : std::to_string(biomeId_)) +
                      (enabled() ? " / ON" : " / OFF");
@@ -543,7 +543,7 @@ namespace mc::modules {
         }
         if (button(draw::Rect{x + kBtnW + 114 + kBtnW + 4, cy, 64.0f,
                               kRowH - 2},
-                   "初期値読込", alpha, handleInput)) {
+                   "Load Default", alpha, handleInput)) {
             loadPreset(presetIndex_);
             commitEdit();
             log::info("FlatLayers: プリセット {} を初期値として読み込み",
@@ -654,7 +654,7 @@ namespace mc::modules {
         }
 
         // ---- add layer
-        if (button(draw::Rect{x, cy, 110.0f, kRowH - 2}, "+ レイヤー追加",
+        if (button(draw::Rect{x, cy, 110.0f, kRowH - 2}, "+ Add Layer",
                    alpha, handleInput, layers_.size() < kMaxLayers)) {
             commitTextEdit();
             layers_.push_back({"minecraft:stone", 1});

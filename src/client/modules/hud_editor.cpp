@@ -197,7 +197,7 @@ namespace mc::modules {
         }
         const char* hint =
             "HUD Editor: ドラッグで移動 / 要素の上でホイールで大きさ / "
-            "Escで閉じる";
+            "Esc: CLOSE";
         const float hintW = measureText(hint, 9.0f) + 12.0f;
         const Rect hintRect{(screenSize.w - hintW) / 2.0f, 6.0f, hintW, 16.0f};
         uikit::roundedBox(hintRect, kPlate, uikit::kBorder, 1.0f,

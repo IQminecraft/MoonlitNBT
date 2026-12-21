@@ -35,7 +35,7 @@ namespace mc::modules {
         setPersistEnabled(false);
         addBool("Show Tooltips", &showTooltips_,
                 "モジュール行にホバーしたとき説明を表示します");
-        addEnum("Insert UI", &uiStyle_, {"設定UI", "ClickGui"},
+        addEnum("Insert UI", &uiStyle_, {"Settings UI", "ClickGui"},
                 "Insertで開くUI。設定UI=左カテゴリ+詳細、"
                 "ClickGui=カテゴリ列の旧形式");
         g_instance = this;
@@ -170,7 +170,7 @@ namespace mc::modules {
         float y = hoveredRow.bottom() + 2.0f;
         if (y + h > vs.h) y = hoveredRow.y - h - 2.0f;
         uikit::roundedBox(draw::Rect{x, y, w, h},
-                   draw::Color::rgba(0x0A0C10F2), uikit::kBorder, a, uikit::kRadiusRow);
+                   draw::Color::rgba(0x0A0C10FF), uikit::kBorder, a, uikit::kRadiusRow);
         draw::text(draw::Rect{x + pad, y + pad, w - pad * 2, h - pad * 2},
                    desc, uikit::fade(uikit::kText, a), uikit::kTextSize, draw::Align::Left, false);
     }
@@ -258,10 +258,10 @@ namespace mc::modules {
                                      : uikit::kText,
                          alpha),
                     uikit::kTextSize, draw::Align::Left, false);
-                const char* state = unavailable ? "入場後"
+                const char* state = unavailable ? "IN WORLD"
                                     : m == this ? "Insert"
-                                    : m->actionButton() ? "実行"
-                                    : m->pressToOpen()  ? "開く"
+                                    : m->actionButton() ? "RUN"
+                                    : m->pressToOpen()  ? "OPEN"
                                     : on                ? "ON"
                                                         : "off";
                 draw::text(

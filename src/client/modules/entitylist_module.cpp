@@ -42,13 +42,13 @@ namespace mc::modules {
         constexpr float kCloseW    = 18.0f;
         constexpr float kIconBox   = 16.0f;
 
-        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418F2);
-        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22F5);
+        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418FF);
+        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22FF);
         constexpr draw::Color kBorder = draw::Color::rgba(0x3E5C48FF);
         constexpr draw::Color kField  = draw::Color::rgba(0x0D1117FF);
-        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028CC);
-        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EF0);
-        constexpr draw::Color kSel    = draw::Color::rgba(0x2E7D4FF2);
+        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028FF);
+        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EFF);
+        constexpr draw::Color kSel    = draw::Color::rgba(0x2E7D4FFF);
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
         constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
         constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);
@@ -594,7 +594,7 @@ namespace mc::modules {
         // Direct spawn-core call on the worker thread (commands::drain);
         // no chat line, so no ChatScreen capture is needed any more.
         commands::enqueueSummon(entry->id);
-        flash_ = "✔ 生成要求: " + entry->id;
+        flash_ = "✔ Spawn: " + entry->id;
         flashUntil_ = GetTickCount64() + 1500;
         log::info("EntityList: 生成を要求 {} (直接生成)", entry->id);
     }
@@ -675,7 +675,7 @@ namespace mc::modules {
                 if (e.alias && !e.aliasTarget.empty()) {
                     label += "  -> " + e.aliasTarget;
                 }
-                if (!e.summonable) label += "  (生成不可)";
+                if (!e.summonable) label += "  (cannot spawn)";
                 const Color color = !e.summonable ? kDim
                                     : e.alias     ? kAccent
                                                   : kText;
@@ -705,17 +705,17 @@ namespace mc::modules {
         const Entry* sel = selectedEntry();
         const std::string first =
             flashOn ? flash_
-                    : (sel ? ("選択: " + sel->id +
-                              (sel->summonable ? "  (クリックで生成)"
-                                               : "  (生成不可)"))
-                           : std::string("選択: なし"));
+                    : (sel ? ("Selected: " + sel->id +
+                              (sel->summonable ? "  (click to spawn)"
+                                               : "  (cannot spawn)"))
+                           : std::string("Selected: none"));
         text(Rect{L.footer.x + 4.0f, L.footer.y, L.footer.w - 8.0f,
                   L.footer.h / 2.0f},
              first, flashOn ? kAccent : (sel ? kText : kDim), kTextSize,
              Align::Left, false);
         text(Rect{L.footer.x + 4.0f, L.footer.y + L.footer.h / 2.0f,
                   L.footer.w - 8.0f, L.footer.h / 2.0f},
-             "白=生成可 / 灰=生成不可 / 青=エイリアス", kDim,
+             "White=spawnable / Grey=cannot / Blue=alias", kDim,
              kTextSize - 1.0f, Align::Left, false);
         (void)kBad;
     }

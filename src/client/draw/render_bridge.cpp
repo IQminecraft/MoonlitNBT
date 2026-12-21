@@ -841,7 +841,7 @@ namespace mc::renderbridge {
                 dark);
             draw::text(
                 draw::Rect{button.x, button.y + 0.5f, button.w, button.h},
-                "Moonlit 設定", draw::Color::rgba(0xFFFFFFFF), 8.5f,
+                "Moonlit Settings", draw::Color::rgba(0xFFFFFFFF), 8.5f,
                 draw::Align::Center, true);
         }
 

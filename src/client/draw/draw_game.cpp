@@ -1173,12 +1173,19 @@ namespace mc::draw::backend {
                 // convert instead of passing pixels -- passing 10/22 made the
                 // glyphs enormous and pushed them off screen.
                 const float scale = cmd.size / 9.0f;
+                // Game TextAlignment is Left=0 / Right=1 / Center=2,
+                // while draw::Align is Left/Center/Right (0/1/2).
+                // Passing ours through made centred text right-aligned
+                // (pill/badge labels shifted off their buttons).
+                const int gameAlign =
+                    cmd.align == draw::Align::Center ? 2
+                    : cmd.align == draw::Align::Right ? 1 : 0;
                 if (p.textApi == 4 || flags.textApi == 4 || !text5Fn) {
                     (void)appendText(uiContext, area, cmd.text, color, scale,
-                                     static_cast<int>(cmd.align), cmd.shadow, textFn);
+                                     gameAlign, cmd.shadow, textFn);
                 } else {
                     (void)appendTextSlot5(uiContext, area, cmd.text, color, scale,
-                                          static_cast<int>(cmd.align), cmd.shadow, text5Fn);
+                                          gameAlign, cmd.shadow, text5Fn);
                 }
                 if (flags.probe && g_textProbes <= kProbeLimit && g_textProbes > 0 &&
                     g_textProbes == g_textDone + 1) {
@@ -1266,6 +1273,7 @@ namespace mc::draw::backend {
     void refresh() { refreshMetrics(); }
 
 } // namespace mc::draw::backend
+
 
 
 

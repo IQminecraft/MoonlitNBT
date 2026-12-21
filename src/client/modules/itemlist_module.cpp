@@ -44,15 +44,15 @@ namespace mc::modules {
         constexpr float kSbW        = 6.0f;    // scrollbar lane
         constexpr float kFooterH    = 26.0f;
         constexpr float kCloseW     = 18.0f;
-        constexpr float kToggleW    = 104.0f;  // "全バリアント" checkbox
+        constexpr float kToggleW    = 104.0f;  // "All variants" checkbox
 
-        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418F2);
-        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22F5);
+        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418FF);
+        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22FF);
         constexpr draw::Color kBorder = draw::Color::rgba(0x3E5C48FF);
         constexpr draw::Color kField  = draw::Color::rgba(0x0D1117FF);
-        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028CC);
-        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EF0);
-        constexpr draw::Color kSel    = draw::Color::rgba(0x2E7D4FF2);
+        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028FF);
+        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EFF);
+        constexpr draw::Color kSel    = draw::Color::rgba(0x2E7D4FFF);
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
         constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
         constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);
@@ -92,7 +92,7 @@ namespace mc::modules {
             draw::Rect title;
             draw::Rect close;
             draw::Rect search;
-            draw::Rect toggle;   // "全バリアント" checkbox
+            draw::Rect toggle;   // "All variants" checkbox
             draw::Rect grid;
             draw::Rect footer;
             int        cols{1};
@@ -133,7 +133,7 @@ namespace mc::modules {
             L.title  = draw::Rect{x, y, w, kTitleH};
             L.close  = draw::Rect{x + w - kCloseW, y, kCloseW, kTitleH};
             // The search box gives up kToggleW on the right for the source
-            // checkbox ("全バリアント": creative list vs plain registry).
+            // checkbox ("All variants": creative list vs plain registry).
             L.search = draw::Rect{x + kPad, y + kTitleH + 2.0f,
                                   w - 2.0f * kPad - kToggleW - 4.0f, kSearchH};
             L.toggle = draw::Rect{L.search.right() + 4.0f, L.search.y, kToggleW,
@@ -527,8 +527,8 @@ namespace mc::modules {
         reloadTimer_ = 0.0f;
         draw::itemCacheClear(false);
         log::info("ItemList: 表示を切り替えます -> {}",
-                  showVariants_ ? "全バリアント (クリエイティブ一覧)"
-                                : "通常一覧 (ItemRegistry)");
+                  showVariants_ ? "All variants (creative list)"
+                                : "Normal list (ItemRegistry)");
     }
 
     const ItemList::Entry* ItemList::selectedEntry() const {
@@ -829,7 +829,7 @@ namespace mc::modules {
 
         fillRoundedRectOverlay(Rect{x, y, w, h}, kBorder, uikit::kRadiusRow);
         fillRoundedRectOverlay(Rect{x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f},
-                               Color::rgba(0x101418F2), uikit::kRadiusRow - 1.0f);
+                               Color::rgba(0x101418FF), uikit::kRadiusRow - 1.0f);
         text(Rect{x + pad, y + pad, w - pad * 2.0f, h - pad * 2.0f}, entry.label, kText,
              kTextSize, Align::Left, false);
     }
@@ -889,7 +889,7 @@ namespace mc::modules {
             fillRect(Rect{check.x + 2.0f, check.y + 2.0f, 6.0f, 6.0f}, kAccent);
         }
         text(Rect{check.right() + 4.0f, L.toggle.y, L.toggle.w - 20.0f, L.toggle.h},
-             "全バリアント", showVariants_ ? kText : kDim, kTextSize, Align::Left, false);
+             "All variants", showVariants_ ? kText : kDim, kTextSize, Align::Left, false);
 
         // ---- grid (backgrounds/selection), then icons on top of them
         drawGrid();
@@ -922,18 +922,18 @@ namespace mc::modules {
             !giveFlash_.empty() && GetTickCount64() < giveFlashUntil_;
         const std::string first =
             flashOn ? giveFlash_
-                    : (selected_.empty() ? std::string("選択: なし")
-                                         : ("選択: " + selected_ + "  (クリックで give)"));
+                    : (selected_.empty() ? std::string("Selected: none")
+                                         : ("Selected: " + selected_ + "  (click to give)"));
         text(Rect{L.footer.x + 4.0f, L.footer.y, L.footer.w - 8.0f, L.footer.h / 2.0f},
              first, flashOn ? kAccent : (selected_.empty() ? kDim : kText), kTextSize,
              Align::Left, false);
-        std::string limits = "give: 空きスロットへ (満杯なら手持ち)";
+        std::string limits = "give: to empty slot (held if full)";
         if (sourceIsCreative_) {
-            limits += " / aux・tag 対応";
+            limits += " / aux/tag supported";
         } else {
             limits += " / Damage=0";
         }
-        if (variantsFallback_) limits += "  ※クリエイティブ一覧が無いため通常一覧";
+        if (variantsFallback_) limits += "  *no creative list, normal list";
         text(Rect{L.footer.x + 4.0f, L.footer.y + L.footer.h / 2.0f,
                   L.footer.w - 8.0f, L.footer.h / 2.0f},
              limits, variantsFallback_ ? kAccent : kDim, kTextSize - 1.0f,

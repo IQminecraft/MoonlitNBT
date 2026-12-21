@@ -73,7 +73,14 @@ namespace mc::modules {
         void rebuildRows();
         void handleRowClick(int idx, float mx);
         void drawPanel();
-        void copyRow(const Row& row);
+        void startEdit(const Row& row, bool add);
+        // Enchant editor mode (same window, ENCHANT button).
+        void enterEnchantMode();
+        void drawEnchantPanel(const draw::Rect& list, float mx, float my);
+        bool enchantClick(float mx, float my);
+        [[nodiscard]] std::string conflictWarning() const;
+        void commitEdit();
+        bool applyTree(std::string* err);
 
         [[nodiscard]] int visibleRows() const;
         [[nodiscard]] int maxScroll() const;
@@ -91,6 +98,15 @@ namespace mc::modules {
         int              heldCount_{0};
         int              heldAux_{0};
         bool             open_{false};
+        // In-place value edit / add-tag (Toolbox style).
+        bool             editing_{false};
+        bool             editAdd_{false};
+        bool             editFresh_{false};
+        std::string      editPath_;
+        std::string      editType_;
+        std::string      editText_;
+        bool             enchantMode_{false};
+        int              enchantLevels_[42]{};  // by enchant id, 0 = none
         bool             draggingScrollbar_{false};
         int              scroll_{0};
 
@@ -109,3 +125,4 @@ namespace mc::modules {
     };
 
 } // namespace mc::modules
+

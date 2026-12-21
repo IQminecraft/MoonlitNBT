@@ -4,7 +4,6 @@
 #include "blocknbtkeys_module.hpp"
 
 #include "../../core/log.hpp"
-#include "../clipboard.hpp"
 #include "../draw/draw.hpp"
 #include "../draw/input.hpp"
 #include "../draw/render_bridge.hpp"
@@ -12,6 +11,9 @@
 #include "../game.hpp"
 #include "../gamenbt.hpp"
 #include "../instance.hpp"
+#include "../chatinput.hpp"
+#include "../player.hpp"
+#include "../tagbuild.hpp"
 #include "../transfer.hpp"
 #include "clickgui.hpp"
 #include "ui_common.hpp"
@@ -41,11 +43,11 @@ namespace mc::modules {
         constexpr float kFooterH   = 15.0f;
         constexpr float kCloseW    = 18.0f;
 
-        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418F2);
-        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22F5);
+        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418FF);
+        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22FF);
         constexpr draw::Color kBorder = draw::Color::rgba(0x3E5C48FF);
-        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028CC);
-        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EF0);
+        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028FF);
+        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EFF);
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
         constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
         constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);
@@ -108,7 +110,7 @@ namespace mc::modules {
         : IModule("BlockNbtKeys", Category::Visual,
                   "視点先ブロックのid・座標・面と、ブロックエンティティの"
                   "現在値だけを表示します（辞書・雛形なし）。"
-                  "Root/型バッジ付きツリー表示。矢印で展開、行クリックでSNBTコピー（値の編集は未対応）。"
+                  "Root/型バッジ付きツリー表示。BlockState（facing等）も表示。値クリックで書き換え、+でタグ追加。"
                   "Educationは現在値未対応（save未確定）。") {
         setDispatchWhenDisabled(true);
         setRequiresWorld(true);
@@ -261,12 +263,12 @@ namespace mc::modules {
 
         [[nodiscard]] const char* faceName(int face) {
             switch (face) {
-                case 0: return "下(-Y)";
-                case 1: return "上(+Y)";
-                case 2: return "北(-Z)";
-                case 3: return "南(+Z)";
-                case 4: return "西(-X)";
-                case 5: return "東(+X)";
+                case 0: return "Down(-Y)";
+                case 1: return "Up(+Y)";
+                case 2: return "North(-Z)";
+                case 3: return "South(+Z)";
+                case 4: return "West(-X)";
+                case 5: return "East(+X)";
                 default: return "?";
             }
         }
@@ -285,6 +287,7 @@ namespace mc::modules {
             bool        hasBe{false};
             int         beTypeId{-1};
             nbt::TagPtr tree;  // save result, nullptr = unavailable
+            nbt::TagPtr blockState;  // {name,states,version}
             std::string note;
         };
 
@@ -451,6 +454,21 @@ namespace mc::modules {
                 log::warn("BlockNbtKeys: getBlockがnull ({},{},{})",
                           pos[0], pos[1], pos[2]);
             }
+            // BlockState (facing_direction etc.) via the game's own
+            // Block -> CompoundTag conversion; the BE save result
+            // does not contain it.
+            if (block && game::P().blockStateToTag != 0) {
+                using ToTagFn = void**(__fastcall*)(void*, void**);
+                void* out = nullptr;
+                auto fn = reinterpret_cast<ToTagFn>(
+                    game::va(game::P().blockStateToTag));
+                if (fn && mem::inMainModule(reinterpret_cast<void*>(fn))) {
+                    fn(block, &out);
+                    if (out) info.blockState = gamenbt::readCompound(out);
+                    log::info("BlockNbtKeys: BlockState out={:p} read={}",
+                              out, info.blockState != nullptr);
+                }
+            }
             void* be =
                 reinterpret_cast<GetAtFn>(getBeFn)(blockSource, blockPos);
             info.beKnown = true;
@@ -516,9 +534,39 @@ namespace mc::modules {
                        info.tree->as<nbt::CompoundTag>()->empty()) {
                 info.note = saved ? "現在値なし（save結果が空）"
                                   : "saveが失敗を返しました（要実機確認）";
-                info.tree.reset();
+                // Keep the empty root so "+" can add a tag.
             }
             return info;
+        }
+
+        // Re-fetch the BE at `pos` for a write (render thread).
+        // Returns nullptr when any validation fails.
+        [[nodiscard]] void* fetchBe(void* player,
+                                    const std::int32_t pos[3]) {
+            const auto& e = game::P().entity;
+            void* dimension = readPtrAt(player, e.actorDimension);
+            void* getBlockSource =
+                dimension ? virtualFn(dimension, e.dimensionBlockSourceSlot)
+                          : nullptr;
+            if (!getBlockSource) return nullptr;
+            using GetFn = void*(__fastcall*)(void*);
+            void* blockSource =
+                reinterpret_cast<GetFn>(getBlockSource)(dimension);
+            void* getBeFn =
+                blockSource ? virtualFn(blockSource, 0x18) : nullptr;
+            if (!getBeFn) return nullptr;
+            std::int32_t blockPos[3] = {pos[0], pos[1], pos[2]};
+            using GetAtFn = void*(__fastcall*)(void*, const std::int32_t*);
+            void* be =
+                reinterpret_cast<GetAtFn>(getBeFn)(blockSource, blockPos);
+            std::int32_t bePos[3]{};
+            if (!be || !readAt(static_cast<const std::uint8_t*>(be), 0x08,
+                               bePos) ||
+                bePos[0] != pos[0] || bePos[1] != pos[1] ||
+                bePos[2] != pos[2]) {
+                return nullptr;
+            }
+            return be;
         }
 
     } // namespace
@@ -617,7 +665,28 @@ namespace mc::modules {
         const int face = useB ? hit.bFace : hit.face;
         // Block id / BE / current values: game calls, so only here
         // (open / R on the render thread), never per frame.
-        TargetInfo info = lookupTarget(player, level, pos);
+        pos_[0] = pos[0];
+        pos_[1] = pos[1];
+        pos_[2] = pos[2];
+        // Prefer the authoritative (integrated-server) side: the
+        // client-copy BE does not carry container contents, so a
+        // chest's Items never showed up from the client Dimension.
+        void* auth = player::authoritativePlayer();
+        authoritative_ = auth != nullptr;
+        TargetInfo info =
+            lookupTarget(auth ? auth : player, level, pos);
+        if (info.blockState) {
+            if (!info.tree)
+                info.tree = std::make_unique<nbt::CompoundTag>();
+            if (auto* root = info.tree->as<nbt::CompoundTag>()) {
+                // BlockState first: it is what facing etc. live in.
+                auto merged = std::make_unique<nbt::CompoundTag>();
+                merged->put("BlockState", std::move(info.blockState));
+                for (const auto& [k, v] : root->entries())
+                    merged->put(k, v->clone());
+                info.tree = std::move(merged);
+            }
+        }
         blockId_ = info.blockId;
         beKnown_ = info.beKnown;
         hasBe_ = info.hasBe;
@@ -627,28 +696,116 @@ namespace mc::modules {
         std::string beText;
         if (hasBe_) {
             const char* name = beTypeName(beTypeId_);
-            beText = name[0] ? std::format("BE: {} (型id {})", name,
+            beText = name[0] ? std::format("BE: {} (type id {})", name,
                                            beTypeId_)
-                             : std::format("BE: 型id {}", beTypeId_);
+                             : std::format("BE: type id {}", beTypeId_);
         } else {
-            beText = beKnown_ ? "BEなし" : "BE不明";
+            beText = beKnown_ ? "No BE" : "BE unknown";
         }
         head_ = std::format("{} ({}, {}, {}) 面={}({}) type={} {}",
-                            blockId_.empty() ? "id不明" : blockId_,
+                            blockId_.empty() ? "id unknown" : blockId_,
                             pos[0], pos[1], pos[2], face, faceName(face),
                             hit.type, beText);
         rebuildRows(true);
     }
 
     // ---------------------------------------------------------------- input
-    bool BlockNbtKeys::handleChar(std::uint32_t /*codepoint*/) {
-        // No text field; swallow typed characters while open so they do
-        // not leak into the game behind the panel.
-        return enabled() && open_;
+    bool BlockNbtKeys::handleChar(std::uint32_t codepoint) {
+        if (!enabled() || !open_) return false;
+        if (!editing_) return true;  // swallow, do not leak to game
+        if (codepoint < 0x20 || codepoint == 0x7f) return true;
+        if (editFresh_) { editText_.clear(); editFresh_ = false; }
+        // Append as UTF-8.
+        char buf[4];
+        int n = 0;
+        if (codepoint < 0x80) {
+            buf[n++] = static_cast<char>(codepoint);
+        } else if (codepoint < 0x800) {
+            buf[n++] = static_cast<char>(0xc0 | (codepoint >> 6));
+            buf[n++] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        } else if (codepoint < 0x10000) {
+            buf[n++] = static_cast<char>(0xe0 | (codepoint >> 12));
+            buf[n++] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f));
+            buf[n++] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        } else {
+            buf[n++] = static_cast<char>(0xf0 | (codepoint >> 18));
+            buf[n++] = static_cast<char>(0x80 | ((codepoint >> 12) & 0x3f));
+            buf[n++] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f));
+            buf[n++] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        }
+        if (editText_.size() < 512) editText_.append(buf, n);
+        return true;
+    }
+
+    void BlockNbtKeys::startEdit(const Row& row, bool add) {
+        editing_ = true;
+        editAdd_ = add;
+        editFresh_ = !add;
+        editPath_ = row.path;
+        editType_ = row.type;
+        editText_ = add ? std::string{} : row.value;
+        flash_ = add ? "Add: key:Type=value  (foo:Int=3 / bar:String=hi / "
+                       "baz:Compound)  Enter=OK Esc=cancel"
+                     : "Edit " + row.key + " (" + row.type +
+                           ")  Enter=OK Esc=cancel";
+        flashUntil_ = GetTickCount64() + 6000;
+    }
+
+    void BlockNbtKeys::commitEdit() {
+        if (!editing_) return;
+        editing_ = false;
+        if (!tree_) return;
+        // Find the row again for its segments (rows may have rebuilt).
+        const Row* target = nullptr;
+        for (const Row& r : rows_) {
+            if (r.path == editPath_) { target = &r; break; }
+        }
+        if (!target) return;
+        const auto segs = nbttree::segments(*target);
+        std::string err;
+        const bool ok = editAdd_
+            ? nbttree::addFromSpec(tree_.get(), segs, editText_, &err)
+            : nbttree::setScalar(tree_.get(), segs, editType_, editText_,
+                                 &err);
+        if (!ok) {
+            flash_ = "x " + err;
+            flashUntil_ = GetTickCount64() + 4000;
+            log::warn("BlockNbtKeys: edit failed: {}", err);
+            return;
+        }
+        if (editAdd_) expanded_.insert(editPath_);
+        if (!applyTree(&err)) {
+            flash_ = "x write failed: " + err;
+            flashUntil_ = GetTickCount64() + 4000;
+            log::warn("BlockNbtKeys: write failed: {}", err);
+        } else {
+            flash_ = "OK written";
+            flashUntil_ = GetTickCount64() + 3000;
+        }
+        rebuildRows(hasTarget_);
     }
 
     bool BlockNbtKeys::handleKey(int vk) {
         if (!enabled() || !open_) return false;
+        if (editing_) {
+            if (vk == VK_RETURN) { commitEdit(); return true; }
+            if (vk == VK_ESCAPE) { editing_ = false; return true; }
+            if (vk == VK_BACK) {
+                editFresh_ = false;
+                while (!editText_.empty() &&
+                       (static_cast<unsigned char>(editText_.back()) &
+                        0xc0) == 0x80)
+                    editText_.pop_back();
+                if (!editText_.empty()) editText_.pop_back();
+                return true;
+            }
+            if (vk == VK_DELETE) {
+                editFresh_ = false;
+                editText_.clear();
+                return true;
+            }
+            return true;  // swallow while typing
+        }
         if (vk == VK_INSERT) return false;  // ClickGui toggle closes us
         if (vk == VK_ESCAPE) {
             closeNow();
@@ -670,9 +827,28 @@ namespace mc::modules {
     }
 
     void BlockNbtKeys::handleRowClick(int idx, float mx) {
+        if (editing_) commitEdit();
         const Row& row = rows_[static_cast<std::size_t>(idx)];
         const auto L = computeLayout(draw::virtualScreen());
         const float toggleRight = nbttree::toggleRight(L.list.x, row);
+        const draw::Rect rect{L.list.x, 0.0f, L.list.w, kRowH};
+        const auto geom = nbttree::rowGeom(row, rect, kTextSize);
+        const bool inStates =
+            row.path.starts_with("BlockState\x1f" "states");
+        const bool readOnly =
+            (row.path.starts_with("BlockState") && !inStates) ||
+            (row.depth == 1 &&
+             (row.key == "id" || row.key == "x" || row.key == "y" ||
+              row.key == "z"));
+        if (readOnly && mx >= geom.value.x) {
+            flash_ = "read-only (BlockState name/version, id/x/y/z)";
+            flashUntil_ = GetTickCount64() + 3000;
+            return;
+        }
+        if (row.canAdd && mx >= geom.plus.x) {
+            startEdit(row, true);
+            return;
+        }
         if (row.expandable && mx < toggleRight) {
             // Expand/collapse only; scroll_ is kept (clamped in
             // rebuildRows) so the view does not jump.
@@ -680,19 +856,113 @@ namespace mc::modules {
             rebuildRows(hasTarget_);
             return;
         }
-        copyRow(row);
+        if (row.editable && geom.hasValue && mx >= geom.value.x) {
+            startEdit(row, false);
+        }
     }
 
-    void BlockNbtKeys::copyRow(const Row& row) {
-        if (row.snbt.empty()) return;
-        if (clipboard::setText(row.snbt)) {
-            flash_ = "✔ コピー: " + truncate(row.snbt, 72);
-            log::info("BlockNbtKeys: SNBTをコピー {}", row.snbt);
-        } else {
-            flash_ = "✘ コピー失敗（クリップボード使用中？）";
-            log::warn("BlockNbtKeys: クリップボードへ書けませんでした");
+
+
+    bool BlockNbtKeys::applyTree(std::string* err) {
+        if (!tree_) {
+            if (err) *err = "no tree";
+            return false;
         }
-        flashUntil_ = GetTickCount64() + 2000;
+        auto* root = tree_->as<nbt::CompoundTag>();
+        if (!root) {
+            if (err) *err = "root is not Compound";
+            return false;
+        }
+        // BlockState edit: re-place the block with all states via
+        // /setblock. Refused when a BE is present -- replacing the
+        // block would drop its contents (chest Items etc.).
+        if (editPath_.starts_with("BlockState")) {
+            if (hasBe_) {
+                if (err)
+                    *err = "BlockState edit refused: BE contents would "
+                           "be lost by /setblock";
+                return false;
+            }
+            const auto* bs = root->getCompound("BlockState");
+            const auto* states = bs ? bs->getCompound("states") : nullptr;
+            const auto* name = bs ? bs->getString("name") : nullptr;
+            if (!states || !name || name->value.empty()) {
+                if (err) *err = "BlockState name/states unavailable";
+                return false;
+            }
+            std::string cmd = std::format("/setblock {} {} {} {} [",
+                                          pos_[0], pos_[1], pos_[2],
+                                          name->value);
+            bool first = true;
+            for (const auto& [k, v] : states->entries()) {
+                if (!first) cmd += ",";
+                first = false;
+                cmd += "\"" + k + "\"=";
+                if (const auto* str = v->as<nbt::StringTag>())
+                    cmd += "\"" + str->value + "\"";
+                else if (const auto* b = v->as<nbt::ByteTag>())
+                    cmd += b->value ? "true" : "false";
+                else
+                    cmd += v->toSnbt();
+            }
+            cmd += "]";
+            log::info("BlockNbtKeys: state edit {}", cmd);
+            if (!chatinput::sendLine(cmd)) {
+                if (err) *err = "setblock send failed";
+                return false;
+            }
+            return true;
+        }
+        // BE value edit / add: rebuild the save compound without
+        // our synthetic BlockState entry and hand it to
+        // BlockActor::load (vtable slot1) on the authoritative
+        // side with a default DataLoadHelper (stack object:
+        // vtable + zeroed fields, as the chunk loader builds it).
+        if (!hasBe_) {
+            if (err) *err = "no BE at target";
+            return false;
+        }
+        if (game::P().dataLoadHelperVtable == 0) {
+            if (err) *err = "BE write unsupported on this build";
+            return false;
+        }
+        void* auth = player::authoritativePlayer();
+        if (!auth) {
+            if (err) *err = "authoritative player unavailable";
+            return false;
+        }
+        auto clean = std::make_unique<nbt::CompoundTag>();
+        for (const auto& [k, v] : root->entries()) {
+            if (k != "BlockState") clean->put(k, v->clone());
+        }
+        void* built = nullptr;
+        std::string note;
+        if (!tagbuild::buildAndVerify(*clean, &built, &note)) {
+            if (err) *err = note;
+            return false;
+        }
+        void* be = fetchBe(auth, pos_);
+        void* level = readPtrAt(
+            auth, game::P().entity.actorLevel);
+        void* loadFn = be ? virtualFn(be, 0x08) : nullptr;  // slot1
+        if (!be || !level || !loadFn) {
+            if (err) *err = "BE/Level/load unavailable (see log)";
+            log::warn("BlockNbtKeys: write fetch be={:p} level={:p} "
+                      "load={:p}",
+                      be, level, loadFn);
+            return false;
+        }
+        struct Helper {
+            void*         vtable;
+            std::uint64_t pad[7]{};
+        };
+        Helper helper{game::va(game::P().dataLoadHelperVtable)};
+        using LoadFn = void(__fastcall*)(void*, void*, void*, void*);
+        reinterpret_cast<LoadFn>(loadFn)(be, level, built, &helper);
+        log::info("BlockNbtKeys: BE load applied pos=({},{},{}) "
+                  "entries={}",
+                  pos_[0], pos_[1], pos_[2], clean->size());
+        return true;
     }
 
     // -------------------------------------------------------------- drawing
@@ -714,7 +984,7 @@ namespace mc::modules {
                  kAccent);
         text(Rect{L.title.x + 4.0f, L.title.y, L.title.w - kCloseW - 6.0f,
                   L.title.h},
-             "BlockNbtKeys（視点先ブロックのBE現在値）", kText, kTitleSize,
+             "BlockNbtKeys (looked-at block BE)", kText, kTitleSize,
              Align::Left, false);
         const bool closeHover = L.close.contains(in.mouseX, in.mouseY);
         if (closeHover) fillRoundedRect(L.close, kHover, uikit::kRadiusControl);
@@ -728,7 +998,7 @@ namespace mc::modules {
              Align::Left, false);
         text(Rect{L.header.x + 2.0f, L.header.y + L.header.h / 2.0f,
                   L.header.w - 4.0f, L.header.h / 2.0f},
-             "矢印/バッジで展開   行クリックでSNBTコピー   R=再取得   値編集は未対応",
+             "Click value: EDIT   + : ADD TAG   R=RELOAD   Enter=OK",
              kDim, kTextSize - 1.0f, Align::Left, false);
 
         if (rows_.empty()) {
@@ -752,7 +1022,10 @@ namespace mc::modules {
                                 L.list.y + static_cast<float>(r) * kRowH,
                                 L.list.w, kRowH};
                 const bool hover = rect.contains(in.mouseX, in.mouseY);
-                nbttree::drawRow(row, rect, hover, kTextSize);
+                nbttree::drawRow(row, rect, hover, kTextSize,
+                                 editing_ && row.path == editPath_
+                                     ? &editText_
+                                     : nullptr);
             }
         }
 
@@ -777,7 +1050,7 @@ namespace mc::modules {
         text(Rect{L.footer.x + 4.0f, L.footer.y, L.footer.w - 8.0f,
                   L.footer.h},
              flashOn ? flash_
-                     : std::string("Escで閉じる / ホイール・↑↓でスクロール"),
+                     : std::string("Esc: CLOSE / Wheel, Up/Down: Scroll"),
              flashOn ? kAccent : kDim, kTextSize - 1.0f, Align::Left,
              false);
     }
@@ -854,3 +1127,4 @@ namespace mc::modules {
     }
 
 } // namespace mc::modules
+

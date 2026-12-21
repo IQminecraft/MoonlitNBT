@@ -67,7 +67,9 @@ namespace mc::modules {
         void rebuildRows(bool hasBlock);
         void handleRowClick(int idx, float mx);
         void drawPanel();
-        void copyRow(const Row& row);
+        void startEdit(const Row& row, bool add);
+        void commitEdit();
+        bool applyTree(std::string* err);
 
         [[nodiscard]] int visibleRows() const;
         [[nodiscard]] int maxScroll() const;
@@ -82,11 +84,20 @@ namespace mc::modules {
         int              beTypeId_{-1};  // BE+0x14, -1 = none/unknown
         bool             hasBe_{false};
         bool             beKnown_{false};  // BE lookup itself succeeded
+        std::int32_t     pos_[3]{};        // snapshot target position
+        bool             authoritative_{false};  // server-side BE read
         std::string      head_;    // target summary line
         std::string      status_;  // shown instead of rows when set
         std::string      flash_;
         std::uint64_t    flashUntil_{};
         bool             open_{false};
+        // In-place value edit / add-tag (Toolbox style).
+        bool             editing_{false};
+        bool             editAdd_{false};
+        bool             editFresh_{false};
+        std::string      editPath_;
+        std::string      editType_;
+        std::string      editText_;
         bool             draggingScrollbar_{false};
         int              scroll_{0};
 
@@ -95,3 +106,4 @@ namespace mc::modules {
     };
 
 } // namespace mc::modules
+

@@ -4,13 +4,13 @@
 #include "nbtkeys_module.hpp"
 
 #include "../../core/log.hpp"
-#include "../clipboard.hpp"
 #include "../draw/draw.hpp"
 #include "../draw/input.hpp"
 #include "../draw/render_bridge.hpp"
 #include "../gamenbt.hpp"
 #include "../item_finder.hpp"
 #include "../player.hpp"
+#include "../transfer.hpp"
 #include "clickgui.hpp"
 #include "ui_common.hpp"
 #include "entitylist_module.hpp"
@@ -43,11 +43,11 @@ namespace mc::modules {
         // (the game can refill the same stack object in place).
         constexpr std::uint64_t kIdCheckMs = 500;
 
-        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418F2);
-        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22F5);
+        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418FF);
+        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22FF);
         constexpr draw::Color kBorder = draw::Color::rgba(0x3E5C48FF);
-        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028CC);
-        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EF0);
+        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028FF);
+        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EFF);
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
         constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
         constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);
@@ -115,7 +115,7 @@ namespace mc::modules {
     NbtKeys::NbtKeys()
         : IModule("NbtKeys", Category::Visual,
                   "手持ちアイテムの現在NBTだけを表示します（辞書・雛形なし）。"
-                  "Root/型バッジ付きツリー表示。矢印で展開、行クリックでSNBTコピー（値の編集は未対応）。") {
+                  "Root/型バッジ付きツリー表示。矢印で展開、値クリックで書き換え、+でタグ追加（手持ち＋権威側へ反映）。") {
         // Same dispatcher gate as ItemList / EntityList: the request slot
         // is consumed in onRenderPost, which must run even while the
         // feature is off.
@@ -210,6 +210,8 @@ namespace mc::modules {
     void NbtKeys::closeNow() {
         if (!open_) return;
         open_ = false;
+        enchantMode_ = false;
+        editing_ = false;
         draggingScrollbar_ = false;
         log::info("NbtKeys: UI を閉じました");
     }
@@ -220,7 +222,9 @@ namespace mc::modules {
     }
 
     int NbtKeys::maxScroll() const {
-        return std::max(0, static_cast<int>(rows_.size()) - visibleRows());
+        const int total = enchantMode_ ? 42
+                                       : static_cast<int>(rows_.size());
+        return std::max(0, total - visibleRows());
     }
 
     int NbtKeys::indexAt(float mx, float my) const {
@@ -229,7 +233,9 @@ namespace mc::modules {
         const int r = static_cast<int>((my - L.list.y) / kRowH);
         if (r < 0 || r >= L.rows) return -1;
         const int idx = scroll_ + r;
-        if (idx < 0 || idx >= static_cast<int>(rows_.size())) return -1;
+        const int total = enchantMode_ ? 42
+                                       : static_cast<int>(rows_.size());
+        if (idx < 0 || idx >= total) return -1;
         return idx;
     }
 
@@ -303,15 +309,13 @@ namespace mc::modules {
         tree_.reset();
         note_.clear();
         if (!tag) {
-            note_ = "NBTなし（tag未設定）";
+            // Empty root, so "+" can add the first tag.
+            tree_ = std::make_unique<nbt::CompoundTag>();
+            note_ = "NBTなし（tag未設定）: + で追加できます";
         } else {
             tree_ = gamenbt::readCompound(tag);
             if (!tree_) {
                 note_ = "NBTを読めませんでした";
-            } else if (tree_->as<nbt::CompoundTag>() &&
-                       tree_->as<nbt::CompoundTag>()->empty()) {
-                note_ = "NBTなし（空）";
-                tree_.reset();
             }
         }
         rebuildRows();
@@ -320,14 +324,102 @@ namespace mc::modules {
     }
 
     // ---------------------------------------------------------------- input
-    bool NbtKeys::handleChar(std::uint32_t /*codepoint*/) {
-        // No text field; swallow typed characters while open so they do
-        // not leak into the game behind the panel.
-        return enabled() && open_;
+    bool NbtKeys::handleChar(std::uint32_t codepoint) {
+        if (!enabled() || !open_) return false;
+        if (!editing_) return true;  // swallow, do not leak to game
+        if (codepoint < 0x20 || codepoint == 0x7f) return true;
+        if (editFresh_) { editText_.clear(); editFresh_ = false; }
+        // Append as UTF-8.
+        char buf[4];
+        int n = 0;
+        if (codepoint < 0x80) {
+            buf[n++] = static_cast<char>(codepoint);
+        } else if (codepoint < 0x800) {
+            buf[n++] = static_cast<char>(0xc0 | (codepoint >> 6));
+            buf[n++] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        } else if (codepoint < 0x10000) {
+            buf[n++] = static_cast<char>(0xe0 | (codepoint >> 12));
+            buf[n++] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f));
+            buf[n++] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        } else {
+            buf[n++] = static_cast<char>(0xf0 | (codepoint >> 18));
+            buf[n++] = static_cast<char>(0x80 | ((codepoint >> 12) & 0x3f));
+            buf[n++] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f));
+            buf[n++] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        }
+        if (editText_.size() < 512) editText_.append(buf, n);
+        return true;
+    }
+
+    void NbtKeys::startEdit(const Row& row, bool add) {
+        editing_ = true;
+        editAdd_ = add;
+        editFresh_ = !add;
+        editPath_ = row.path;
+        editType_ = row.type;
+        editText_ = add ? std::string{} : row.value;
+        flash_ = add ? "Add: key:Type=value  (foo:Int=3 / bar:String=hi / "
+                       "baz:Compound)  Enter=OK Esc=cancel"
+                     : "Edit " + row.key + " (" + row.type +
+                           ")  Enter=OK Esc=cancel";
+        flashUntil_ = GetTickCount64() + 6000;
+    }
+
+    void NbtKeys::commitEdit() {
+        if (!editing_) return;
+        editing_ = false;
+        if (!tree_) return;
+        // Find the row again for its segments (rows may have rebuilt).
+        const Row* target = nullptr;
+        for (const Row& r : rows_) {
+            if (r.path == editPath_) { target = &r; break; }
+        }
+        if (!target) return;
+        const auto segs = nbttree::segments(*target);
+        std::string err;
+        const bool ok = editAdd_
+            ? nbttree::addFromSpec(tree_.get(), segs, editText_, &err)
+            : nbttree::setScalar(tree_.get(), segs, editType_, editText_,
+                                 &err);
+        if (!ok) {
+            flash_ = "x " + err;
+            flashUntil_ = GetTickCount64() + 4000;
+            log::warn("NbtKeys: edit failed: {}", err);
+            return;
+        }
+        if (editAdd_) expanded_.insert(editPath_);
+        if (!applyTree(&err)) {
+            flash_ = "x write failed: " + err;
+            flashUntil_ = GetTickCount64() + 4000;
+            log::warn("NbtKeys: write failed: {}", err);
+        } else {
+            flash_ = "OK written";
+            flashUntil_ = GetTickCount64() + 3000;
+        }
+        rebuildRows();
     }
 
     bool NbtKeys::handleKey(int vk) {
         if (!enabled() || !open_) return false;
+        if (editing_) {
+            if (vk == VK_RETURN) { commitEdit(); return true; }
+            if (vk == VK_ESCAPE) { editing_ = false; return true; }
+            if (vk == VK_BACK) {
+                editFresh_ = false;
+                while (!editText_.empty() &&
+                       (static_cast<unsigned char>(editText_.back()) &
+                        0xc0) == 0x80)
+                    editText_.pop_back();
+                if (!editText_.empty()) editText_.pop_back();
+                return true;
+            }
+            if (vk == VK_DELETE) {
+                editFresh_ = false;
+                editText_.clear();
+                return true;
+            }
+            return true;  // swallow while typing
+        }
         if (vk == VK_INSERT) return false;  // ClickGui toggle closes us
         if (vk == VK_ESCAPE) {
             closeNow();
@@ -345,9 +437,16 @@ namespace mc::modules {
     }
 
     void NbtKeys::handleRowClick(int idx, float mx) {
+        if (editing_) commitEdit();
         const Row& row = rows_[static_cast<std::size_t>(idx)];
         const auto L = computeLayout(draw::virtualScreen());
         const float toggleRight = nbttree::toggleRight(L.list.x, row);
+        const draw::Rect rect{L.list.x, 0.0f, L.list.w, kRowH};
+        const auto geom = nbttree::rowGeom(row, rect, kTextSize);
+        if (row.canAdd && mx >= geom.plus.x) {
+            startEdit(row, true);
+            return;
+        }
         if (row.expandable && mx < toggleRight) {
             // Expand/collapse only; scroll_ is kept (clamped in
             // rebuildRows) so the view does not jump.
@@ -355,19 +454,211 @@ namespace mc::modules {
             rebuildRows();
             return;
         }
-        copyRow(row);
+        if (row.editable && geom.hasValue && mx >= geom.value.x) {
+            startEdit(row, false);
+        }
     }
 
-    void NbtKeys::copyRow(const Row& row) {
-        if (row.snbt.empty()) return;
-        if (clipboard::setText(row.snbt)) {
-            flash_ = "✔ コピー: " + truncate(row.snbt, 72);
-            log::info("NbtKeys: SNBTをコピー {}", row.snbt);
-        } else {
-            flash_ = "✘ コピー失敗（クリップボード使用中？）";
-            log::warn("NbtKeys: クリップボードへ書けませんでした");
+
+    bool NbtKeys::applyTree(std::string* err) {
+        if (!tree_) {
+            if (err) *err = "no tree";
+            return false;
         }
-        flashUntil_ = GetTickCount64() + 2000;
+        // Partial-tag merge path (.nbt load): {tag:{...}} overrides
+        // the held user data key by key, keeping id/count/damage.
+        // Applied to the display stack AND the authoritative
+        // (ServerPlayer) stack, same as commands.cpp.
+        const std::string snbt = "{tag:" + tree_->toSnbt() + "}";
+        std::string note;
+        bool ok = false;
+        if (void* item = player::selectedItem()) {
+            ok = transfer::loadFromSnbt(item, snbt, &note);
+        }
+        bool authOk = false;
+        std::string authNote;
+        if (void* auth = player::authoritativeSelectedItem()) {
+            authOk = transfer::loadFromSnbt(auth, snbt, &authNote);
+        }
+        log::info("NbtKeys: write display={} ({}) authoritative={} ({})",
+                  ok, note, authOk, authNote);
+        if (!ok && !authOk) {
+            if (err) *err = note.empty() ? authNote : note;
+            return false;
+        }
+        // Force a re-read on the next frame.
+        cacheValid_ = false;
+        return true;
+    }
+
+
+    namespace {
+        struct EnchantDef {
+            const char* name;
+            int         maxLevel;
+            int         conflictGroup;  // 0 = none
+        };
+        // Bedrock numeric enchant ids (ench list {id,lvl}); lvl is
+        // clamped 0..255 on read, so over-max levels are allowed.
+        constexpr EnchantDef kEnchants[42] = {
+            {"protection", 4, 1},       {"fire_protection", 4, 1},
+            {"feather_falling", 4, 0},  {"blast_protection", 4, 1},
+            {"projectile_protection", 4, 1}, {"thorns", 3, 0},
+            {"respiration", 3, 0},      {"depth_strider", 3, 2},
+            {"aqua_affinity", 1, 0},    {"sharpness", 5, 3},
+            {"smite", 5, 3},            {"bane_of_arthropods", 5, 3},
+            {"knockback", 2, 0},        {"fire_aspect", 2, 0},
+            {"looting", 3, 0},          {"efficiency", 5, 0},
+            {"silk_touch", 1, 4},       {"unbreaking", 3, 0},
+            {"fortune", 3, 4},          {"power", 5, 0},
+            {"punch", 2, 0},            {"flame", 1, 0},
+            {"infinity", 1, 5},         {"luck_of_the_sea", 3, 0},
+            {"lure", 3, 0},             {"frost_walker", 2, 2},
+            {"mending", 1, 5},          {"binding_curse", 1, 0},
+            {"vanishing_curse", 1, 0},  {"impaling", 5, 3},
+            {"riptide", 3, 6},          {"loyalty", 3, 6},
+            {"channeling", 1, 6},       {"multishot", 1, 7},
+            {"piercing", 4, 7},         {"quick_charge", 3, 0},
+            {"soul_speed", 3, 0},       {"swift_sneak", 3, 0},
+            {"wind_burst", 3, 0},       {"density", 5, 3},
+            {"breach", 4, 3},           {"lunge", 3, 0},
+        };
+        constexpr int kEnchantCount = 42;
+    } // namespace
+
+    void NbtKeys::enterEnchantMode() {
+        for (int& lvl : enchantLevels_) lvl = 0;
+        if (tree_) {
+            if (const auto* root = tree_->as<nbt::CompoundTag>()) {
+                if (const auto* ench = root->getList("ench")) {
+                    for (std::size_t i = 0; i < ench->size(); ++i) {
+                        const auto* e =
+                            ench->at(i)->as<nbt::CompoundTag>();
+                        if (!e) continue;
+                        const int id = e->getIntOr("id", -1);
+                        // id/lvl are Short in the wild; getIntOr only
+                        // matches Int, so read Short too.
+                        int idv = id;
+                        if (const auto* t = e->getShort("id")) idv = t->value;
+                        int lvl = e->getIntOr("lvl", 0);
+                        if (const auto* t = e->getShort("lvl")) lvl = t->value;
+                        if (idv >= 0 && idv < kEnchantCount)
+                            enchantLevels_[idv] = std::clamp(lvl, 0, 255);
+                    }
+                }
+            }
+        }
+        enchantMode_ = true;
+        scroll_ = 0;
+    }
+
+    std::string NbtKeys::conflictWarning() const {
+        std::string warn;
+        for (int g = 1; g <= 7; ++g) {
+            std::string names;
+            int count = 0;
+            for (int i = 0; i < kEnchantCount; ++i) {
+                if (kEnchants[i].conflictGroup == g &&
+                    enchantLevels_[i] > 0) {
+                    if (count) names += "+";
+                    names += kEnchants[i].name;
+                    ++count;
+                }
+            }
+            if (count > 1) {
+                if (!warn.empty()) warn += "  ";
+                warn += "CONFLICT: " + names;
+            }
+        }
+        return warn;
+    }
+
+    void NbtKeys::drawEnchantPanel(const draw::Rect& list, float mx,
+                                   float my) {
+        using namespace draw;
+        const auto L = computeLayout(virtualScreen());
+        const int count = kEnchantCount;
+        const int used = std::min(L.rows, count - scroll_);
+        if (used > 0)
+            fillRect(Rect{list.x, list.y, list.w,
+                          static_cast<float>(used) * kRowH},
+                     kRow);
+        for (int r = 0; r < L.rows; ++r) {
+            const int idx = scroll_ + r;
+            if (idx >= count) break;
+            const Rect rect{list.x,
+                            list.y + static_cast<float>(r) * kRowH,
+                            list.w, kRowH};
+            const bool hover = rect.contains(mx, my);
+            if (hover) fillRoundedRect(rect, kHover, 5.0f);
+            const auto& def = kEnchants[idx];
+            const int lvl = enchantLevels_[idx];
+            text(Rect{rect.x + 6.0f, rect.y, 190.0f, rect.h},
+                 std::format("{} ({})", def.name, idx),
+                 lvl > 0 ? kAccent : kText, kTextSize, Align::Left,
+                 false);
+            text(Rect{rect.right() - 190.0f, rect.y, 70.0f, rect.h},
+                 std::format("Lv {} / max {}", lvl, def.maxLevel),
+                 lvl > def.maxLevel ? kWarn : kDim, kTextSize,
+                 Align::Left, false);
+            const float bx = rect.right() - 112.0f;
+            const char* labels[4] = {"-10", "-", "+", "+10"};
+            for (int b = 0; b < 4; ++b) {
+                const Rect btn{bx + static_cast<float>(b) * 27.0f,
+                               rect.y + 2.0f, 25.0f, rect.h - 4.0f};
+                fillRoundedRect(btn, btn.contains(mx, my) ? kHover : kTitle,
+                                4.0f);
+                text(btn, labels[b], kText, kTextSize - 1.0f,
+                     Align::Center, false);
+            }
+        }
+    }
+
+    bool NbtKeys::enchantClick(float mx, float my) {
+        const auto L = computeLayout(draw::virtualScreen());
+        // APPLY button in the footer right side.
+        const draw::Rect apply{L.footer.right() - 92.0f, L.footer.y,
+                               88.0f, L.footer.h};
+        if (apply.contains(mx, my)) {
+            if (!tree_) tree_ = std::make_unique<nbt::CompoundTag>();
+            auto* root = tree_->as<nbt::CompoundTag>();
+            if (!root) return true;
+            auto list = std::make_unique<nbt::ListTag>(nbt::Type::Compound);
+            for (int i = 0; i < kEnchantCount; ++i) {
+                if (enchantLevels_[i] <= 0) continue;
+                auto e = std::make_unique<nbt::CompoundTag>();
+                e->put("id", std::make_unique<nbt::ShortTag>(
+                                 static_cast<std::int16_t>(i)));
+                e->put("lvl", std::make_unique<nbt::ShortTag>(
+                                  static_cast<std::int16_t>(
+                                      enchantLevels_[i])));
+                list->add(std::move(e));
+            }
+            root->put("ench", std::move(list));
+            std::string err;
+            if (applyTree(&err)) {
+                const std::string warn = conflictWarning();
+                flash_ = warn.empty() ? "OK enchants applied"
+                                      : "OK applied  " + warn;
+            } else {
+                flash_ = "x write failed: " + err;
+            }
+            flashUntil_ = GetTickCount64() + 5000;
+            return true;
+        }
+        const int idx = indexAt(mx, my);
+        if (idx < 0 || idx >= kEnchantCount) return false;
+        const auto& def = kEnchants[idx];
+        int& lvl = enchantLevels_[idx];
+        const float bx = L.list.right() - 112.0f;
+        if (mx >= bx) {
+            const int b = static_cast<int>((mx - bx) / 27.0f);
+            const int delta = b == 0 ? -10 : b == 1 ? -1 : b == 2 ? 1 : 10;
+            lvl = std::clamp(lvl + delta, 0, 255);
+        } else {
+            lvl = lvl > 0 ? 0 : def.maxLevel;
+        }
+        return true;
     }
 
     // -------------------------------------------------------------- drawing
@@ -389,7 +680,7 @@ namespace mc::modules {
                  kAccent);
         text(Rect{L.title.x + 4.0f, L.title.y, L.title.w - kCloseW - 6.0f,
                   L.title.h},
-             "NbtKeys（手持ちアイテムの現在NBT）", kText, kTitleSize,
+             "NbtKeys (held item NBT)", kText, kTitleSize,
              Align::Left, false);
         const bool closeHover = L.close.contains(in.mouseX, in.mouseY);
         if (closeHover) fillRoundedRect(L.close, kHover, uikit::kRadiusControl);
@@ -407,11 +698,26 @@ namespace mc::modules {
              head, heldId_.empty() ? kWarn : kAccent, kTextSize + 1.0f,
              Align::Left, false);
         text(Rect{L.header.x + 2.0f, L.header.y + L.header.h / 2.0f,
-                  L.header.w - 4.0f, L.header.h / 2.0f},
-             "矢印/バッジで展開   行クリックでSNBTコピー   値の編集は未対応",
+                  L.header.w - 110.0f, L.header.h / 2.0f},
+             enchantMode_
+                 ? "Click name: ON/OFF   -/+ level (over-max OK)"
+                 : "Click value: EDIT   + : ADD TAG   Enter=OK Esc=cancel",
              kDim, kTextSize - 1.0f, Align::Left, false);
+        {
+            const Rect btn{L.header.right() - 104.0f,
+                           L.header.y + L.header.h / 2.0f - 1.0f, 100.0f,
+                           L.header.h / 2.0f};
+            fillRoundedRect(btn, btn.contains(in.mouseX, in.mouseY)
+                                     ? kHover
+                                     : kTitle,
+                            4.0f);
+            text(btn, enchantMode_ ? "< NBT" : "ENCHANT >", kAccent,
+                 kTextSize, Align::Center, false);
+        }
 
-        if (rows_.empty()) {
+        if (enchantMode_) {
+            drawEnchantPanel(L.list, in.mouseX, in.mouseY);
+        } else if (rows_.empty()) {
             text(Rect{L.list.x + 4.0f, L.list.y, L.list.w - 8.0f,
                       kRowH * 2.0f},
                  status_.empty() ? "表示できる現在値がありません" : status_,
@@ -432,7 +738,10 @@ namespace mc::modules {
                                 L.list.y + static_cast<float>(r) * kRowH,
                                 L.list.w, kRowH};
                 const bool hover = rect.contains(in.mouseX, in.mouseY);
-                nbttree::drawRow(row, rect, hover, kTextSize);
+                nbttree::drawRow(row, rect, hover, kTextSize,
+                                 editing_ && row.path == editPath_
+                                     ? &editText_
+                                     : nullptr);
             }
         }
 
@@ -454,12 +763,26 @@ namespace mc::modules {
         // Footer: flash message or the copy hint.
         fillRoundedRect(L.footer, kTitle, uikit::kRadiusControl);
         const bool flashOn = !flash_.empty() && GetTickCount64() < flashUntil_;
-        text(Rect{L.footer.x + 4.0f, L.footer.y, L.footer.w - 8.0f,
-                  L.footer.h},
+        const std::string warn =
+            enchantMode_ ? conflictWarning() : std::string{};
+        text(Rect{L.footer.x + 4.0f, L.footer.y,
+                  L.footer.w - (enchantMode_ ? 100.0f : 8.0f), L.footer.h},
              flashOn ? flash_
-                     : std::string("Escで閉じる / ホイール・↑↓でスクロール"),
-             flashOn ? kAccent : kDim, kTextSize - 1.0f, Align::Left,
-             false);
+                     : (!warn.empty()
+                            ? warn
+                            : std::string(
+                                  "Esc: CLOSE / Wheel, Up/Down: Scroll")),
+             flashOn ? kAccent : (!warn.empty() ? kWarn : kDim),
+             kTextSize - 1.0f, Align::Left, false);
+        if (enchantMode_) {
+            const Rect apply{L.footer.right() - 92.0f, L.footer.y, 88.0f,
+                             L.footer.h};
+            fillRoundedRect(apply,
+                            apply.contains(in.mouseX, in.mouseY) ? kHover
+                                                                 : kTitle,
+                            4.0f);
+            text(apply, "APPLY", kAccent, kTextSize, Align::Center, false);
+        }
     }
 
     void NbtKeys::onRenderPost() {
@@ -491,6 +814,20 @@ namespace mc::modules {
             }
             if (insidePanel) {
                 gameinput::consumeLeftClick();
+                const draw::Rect modeBtn{
+                    L.header.right() - 104.0f,
+                    L.header.y + L.header.h / 2.0f - 1.0f, 100.0f,
+                    L.header.h / 2.0f};
+                if (modeBtn.contains(mx, my)) {
+                    if (enchantMode_) {
+                        enchantMode_ = false;
+                        scroll_ = 0;
+                    } else {
+                        enterEnchantMode();
+                    }
+                    return;
+                }
+                if (enchantMode_ && enchantClick(mx, my)) return;
                 const int idx = indexAt(mx, my);
                 if (idx >= 0) {
                     handleRowClick(idx, mx);
@@ -534,3 +871,4 @@ namespace mc::modules {
     }
 
 } // namespace mc::modules
+

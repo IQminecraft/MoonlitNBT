@@ -102,6 +102,8 @@ namespace mc::modules::config {
                 }
                 case SettingType::Enum: {
                     // Stored by name; a bare index is accepted too.
+                    // Legacy label from before the UI English rename.
+                    if (value == "設定UI") { s.setEnumIndex(0); return; }
                     for (std::size_t i = 0; i < s.enumNames.size(); ++i) {
                         if (s.enumNames[i] == value) {
                             s.setEnumIndex(static_cast<int>(i));
