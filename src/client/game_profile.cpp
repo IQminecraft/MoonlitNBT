@@ -534,6 +534,7 @@ namespace mc::game {
             .jsonValueDtor      = 0x1400010E0,   // RVA 0x10e0
             .setSimTimePause    = 0x141E576F0,   // RVA 0x1e576f0
             .isSimTimePaused    = 0x141E57B70,   // RVA 0x1e57b70
+            .minecraftUpdate    = 0x141E54BD0,   // RVA 0x1e54bd0
             .compoundTagClone   = 0x143CA0950,   // RVA 0x3ca0950
             .dataLoadHelperVtable = 0x1503AB8C0, // RVA 0x103ab8c0
             .entitySpawn        = 0x142702810,   // RVA 0x2702810 (70: 0x26dd7f0)

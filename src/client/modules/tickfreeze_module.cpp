@@ -12,10 +12,12 @@
 #endif
 #include <windows.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 
+#include "../../core/funchook.hpp"
 #include "../../core/heap.hpp"
 #include "../../core/log.hpp"
 #include "../../core/memory.hpp"
@@ -27,21 +29,38 @@ namespace mc::modules {
 
         // void Minecraft::setSimTimePause(Minecraft* rcx, bool edx)
         // bool Minecraft::isSimTimePaused(Minecraft* rcx)
+        // bool Minecraft::update(Minecraft* rcx)  (al stored by CI)
         using SetSimTimePauseFn = void (*)(void* minecraft, bool pause);
         using IsSimTimePausedFn = bool (*)(void* minecraft);
+        using MinecraftUpdateFn = bool (*)(void* minecraft);
 
         SetSimTimePauseFn g_setSimTimePause = nullptr;
         IsSimTimePausedFn g_isSimTimePaused = nullptr;
+        hook::FuncHook g_updateHook;
 
-        // Object-chain offsets (1.26.71.01, findings §4-5).
+        // Shared with the Minecraft::update detour, which runs on
+        // the client thread (client instance) and the MC_SERVER
+        // thread (server instance). All freeze/step/resume writes
+        // happen in the detour on the server thread; the module
+        // only flips these request flags.
+        std::atomic<void*> g_clientMinecraft{nullptr};
+        std::atomic<void*> g_serverMinecraft{nullptr};
+        std::atomic<void*> g_frozenServer{nullptr};
+        std::atomic<bool> g_freezeWanted{false};
+        std::atomic<bool> g_serverFrozen{false};
+        std::atomic<int> g_pendingSteps{0};
+        std::atomic<int> g_stepCount{0};
+        std::atomic<bool> g_stepAwaiting{false};
+
+        // Object-chain offsets (1.26.71.01, findings).
         constexpr std::ptrdiff_t kCiMinecraft   = 0x1e0;  // CI -> Minecraft*
         constexpr std::ptrdiff_t kMcSimTimer    = 0xf8;   // Minecraft -> Timer*
         constexpr std::ptrdiff_t kMcRealTimer   = 0x100;  // Minecraft -> Timer*
         constexpr std::ptrdiff_t kTimerTps      = 0x00;   // float mTicksPerSecond
         constexpr std::ptrdiff_t kTimerStepping = 0x28;   // float mSteppingTick
 
-        // Findings §7 signatures (71版). The pinned RVA is only ever
-        // called when the live bytes match these exactly.
+        // Findings signatures (71版). Pinned RVAs are only ever
+        // called/hooked when the live bytes match these exactly.
         constexpr const char* kSetSimTimePauseSig =
             "56 57 53 48 83 EC 30 0F 29 74 24 20 89 D3 48 89 CE 89 D0 "
             "34 01 F6 D8 0F BE C0 F3 0F 2A C0 48 8B B9 F8 00 00 00 "
@@ -49,6 +68,10 @@ namespace mc::modules {
         constexpr const char* kIsSimTimePausedSig =
             "48 8B 81 F8 00 00 00 F3 0F 10 40 28 0F 57 C9 0F 2E C1 "
             "0F 93 C0 C3";
+        constexpr const char* kMinecraftUpdateSig =
+            "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 48 01 00 00 "
+            "48 8D AC 24 80 00 00 00 0F 29 BD B0 00 00 00 "
+            "66 0F 29 B5 A0 00 00 00";
 
         [[nodiscard]] const std::uint8_t* at(const void* base,
                                              std::ptrdiff_t offset) {
@@ -61,8 +84,8 @@ namespace mc::modules {
             return mem::safeRead(at(base, offset), &out, sizeof(out));
         }
 
-        // Minecraft* from the published ClientInstance, or nullptr.
-        [[nodiscard]] void* resolveMinecraft() {
+        // Client Minecraft* from the published ClientInstance.
+        [[nodiscard]] void* resolveClientMinecraft() {
             const instance::Snapshot s = instance::snapshot();
             if (s.trust != instance::Trust::full || !s.ci) return nullptr;
             void* minecraft = nullptr;
@@ -82,10 +105,10 @@ namespace mc::modules {
         };
 
         // Reads + sanity-checks the timer chain. This is the guard
-        // that keeps a wrong CI+0x1e0 (or a half-torn-down world)
+        // that keeps a wrong instance (or a half-torn-down world)
         // from turning into a call through a garbage `this`: both
-        // timers must look like 20 TPS Timers and mSteppingTick must
-        // be the running value (-1) or a pause/step value (>= 0).
+        // timers must look like 20 TPS Timers and mSteppingTick
+        // must be the running value (-1) or a pause/step value.
         [[nodiscard]] bool readTimers(void* minecraft, Timers& out) {
             if (!minecraft || !mem::isReadable(minecraft, 0x108))
                 return false;
@@ -126,22 +149,167 @@ namespace mc::modules {
                 !pattern->matchesAt(
                     static_cast<const std::uint8_t*>(target))) {
                 log::error("TickFreeze: {} ({:p}) のバイト列がシグネチャと"
-                           "一致しないため呼びません",
+                           "一致しないため使いません",
                            name, target);
                 return false;
             }
             return true;
         }
 
+        // Minecraft::update detour. Client instance: pass through
+        // (the player must keep moving). Any other instance with a
+        // sane timer chain is the integrated server's Minecraft:
+        // capture it and apply freeze/step/resume here, on the
+        // server thread, before the original update runs.
+        bool detourMinecraftUpdate(void* minecraft) {
+            void* client =
+                g_clientMinecraft.load(std::memory_order_relaxed);
+            if (minecraft && client && minecraft != client &&
+                g_setSimTimePause) {
+                if (minecraft != g_serverMinecraft.load(
+                                     std::memory_order_relaxed)) {
+                    Timers timers;
+                    if (readTimers(minecraft, timers)) {
+                        g_serverMinecraft.store(
+                            minecraft, std::memory_order_relaxed);
+                        log::info("TickFreeze: サーバ側Minecraftを捕捉 "
+                                  "Minecraft={:p} simTimer={:p} "
+                                  "(tps={:.1f} mSteppingTick={:.3f})",
+                                  minecraft, timers.sim, timers.simTps,
+                                  timers.stepping);
+                    }
+                }
+                if (minecraft == g_serverMinecraft.load(
+                                     std::memory_order_relaxed)) {
+                    const bool wanted =
+                        g_freezeWanted.load(std::memory_order_relaxed);
+                    const bool frozen =
+                        g_serverFrozen.load(std::memory_order_relaxed);
+                    void* frozenServer =
+                        g_frozenServer.load(std::memory_order_relaxed);
+                    if (wanted && (!frozen || frozenServer != minecraft)) {
+                        // Fresh freeze, or the world (server
+                        // instance) changed under a live freeze:
+                        // freeze the instance that exists now.
+                        Timers timers;
+                        if (readTimers(minecraft, timers)) {
+                            g_setSimTimePause(minecraft, true);
+                            Timers after;
+                            const bool ok = readTimers(minecraft, after);
+                            g_frozenServer.store(
+                                minecraft, std::memory_order_relaxed);
+                            g_serverFrozen.store(
+                                true, std::memory_order_relaxed);
+                            g_stepCount.store(0,
+                                              std::memory_order_relaxed);
+                            log::info("TickFreeze: サーバfreeze適用 "
+                                      "Minecraft={:p} simTimer={:p} "
+                                      "mSteppingTick={:.3f} "
+                                      "isSimTimePaused={}",
+                                      minecraft, timers.sim,
+                                      ok ? after.stepping : -999.0f,
+                                      g_isSimTimePaused
+                                          ? g_isSimTimePaused(minecraft)
+                                          : false);
+                        }
+                    } else if (!wanted && frozen) {
+                        if (frozenServer == minecraft) {
+                            g_setSimTimePause(minecraft, false);
+                            Timers after;
+                            const bool ok = readTimers(minecraft, after);
+                            log::info("TickFreeze: サーバresume "
+                                      "Minecraft={:p} "
+                                      "mSteppingTick={:.3f} (step {}回)",
+                                      minecraft,
+                                      ok ? after.stepping : -999.0f,
+                                      g_stepCount.load(
+                                          std::memory_order_relaxed));
+                        } else {
+                            // The frozen instance is gone (world
+                            // exited while frozen); nothing to
+                            // resume, just drop the stale state.
+                            log::warn("TickFreeze: freeze中のサーバ"
+                                      "Minecraft={:p} は既に無いため"
+                                      "状態のみ解除します",
+                                      frozenServer);
+                        }
+                        g_serverFrozen.store(false,
+                                             std::memory_order_relaxed);
+                        g_frozenServer.store(nullptr,
+                                             std::memory_order_relaxed);
+                        g_pendingSteps.store(0,
+                                             std::memory_order_relaxed);
+                        g_stepAwaiting.store(false,
+                                             std::memory_order_relaxed);
+                    } else if (wanted && frozen &&
+                               frozenServer == minecraft) {
+                        Timers timers;
+                        if (readTimers(minecraft, timers)) {
+                            if (g_stepAwaiting.load(
+                                    std::memory_order_relaxed) &&
+                                timers.stepping == 0.0f) {
+                                g_stepAwaiting.store(
+                                    false, std::memory_order_relaxed);
+                                log::info("TickFreeze: step完了 ({}回目) "
+                                          "mSteppingTick=0.000 に"
+                                          "戻りました",
+                                          g_stepCount.load(
+                                              std::memory_order_relaxed));
+                            }
+                            // One queued Step per server update.
+                            // advanceTime already ran for this
+                            // frame, so the 1.0f lands on the
+                            // next frame's single tick.
+                            if (g_pendingSteps.load(
+                                    std::memory_order_relaxed) > 0 &&
+                                timers.stepping == 0.0f) {
+                                const float one = 1.0f;
+                                void* dst = const_cast<std::uint8_t*>(
+                                    at(timers.sim, kTimerStepping));
+                                if (mem::safeWrite(dst, &one,
+                                                   sizeof(one))) {
+                                    g_pendingSteps.fetch_sub(
+                                        1, std::memory_order_relaxed);
+                                    const int n =
+                                        g_stepCount.fetch_add(
+                                            1,
+                                            std::memory_order_relaxed) +
+                                        1;
+                                    g_stepAwaiting.store(
+                                        true,
+                                        std::memory_order_relaxed);
+                                    log::info("TickFreeze: step書き込み "
+                                              "({}回目) simTimer={:p} "
+                                              "mSteppingTick 0.000 -> "
+                                              "1.000",
+                                              n, timers.sim);
+                                } else {
+                                    log::error("TickFreeze: "
+                                               "mSteppingTickへの"
+                                               "書き込みに失敗しました "
+                                               "(simTimer={:p})",
+                                               timers.sim);
+                                    g_pendingSteps.store(
+                                        0, std::memory_order_relaxed);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return g_updateHook.callOriginal<bool>(minecraft);
+        }
+
     } // namespace
 
     TickFreeze::TickFreeze()
         : IModule("TickFreeze", Category::World,
-                  "シミュレーションtickを停止します (公式ポーズ経路 "
-                  "setSimTimePause)。ONでfreeze、OFFで再開。設定の"
-                  "Stepでfreeze中に1tickだけ進めます。ポーズメニューを"
-                  "閉じると解除されるため監視して再適用します。"
-                  "1.26.71.01のみ対応 (プロトタイプ)。") {
+                  "統合サーバのシミュレーションtickを停止します "
+                  "(クライアントは止めないのでプレイヤーは動けます)。"
+                  "ONでfreeze、OFFで再開。設定のStepでfreeze中に"
+                  "1tickだけ進めます。ブロック更新・モブ・レッド"
+                  "ストーンが止まります。リモートマルチでは使え"
+                  "ません。1.26.71.01のみ対応 (プロトタイプ)。") {
         setRequiresWorld(true);
         // Never restore ON from MoonlitConfig.txt: a freeze armed
         // before a world exists (or left over from a previous
@@ -154,24 +322,53 @@ namespace mc::modules {
                                     "ため無視しました");
                           return;
                       }
-                      pendingSteps_.fetch_add(1,
-                                              std::memory_order_relaxed);
+                      g_pendingSteps.fetch_add(
+                          1, std::memory_order_relaxed);
                   },
-                  "freeze中に1tickだけ進めます (freeze中のみ有効)")
+                  "freeze中にサーバを1tickだけ進めます (freeze中のみ有効)")
             .requiresWorld = true;
     }
 
     TickFreeze::~TickFreeze() {
-        // Eject / shutdown destroys modules without an OFF toggle
-        // (ModuleMgr::clear), so the destructor is the last resume
-        // path. Log is still up here (modules shut down first).
-        resume("eject/モジュール破棄");
+        // Eject / shutdown destroys modules before hooks are
+        // removed, so the detour is still live here: request
+        // resume and wait briefly for the server thread to apply
+        // it, so eject never leaves a frozen world behind.
+        resumeAndWait("eject/モジュール破棄", 500);
     }
 
-    bool TickFreeze::verifyFunctions() {
+    void TickFreeze::resumeAndWait(const char* reason, int waitMs) {
+        g_pendingSteps.store(0, std::memory_order_relaxed);
+        const bool wasWanted =
+            g_freezeWanted.exchange(false, std::memory_order_relaxed);
+        freezeRequested_ = false;
+        if (!g_serverFrozen.load(std::memory_order_relaxed)) {
+            if (wasWanted)
+                log::info("TickFreeze: resume要求 ({}) "
+                          "(サーバ未freeze)",
+                          reason);
+            return;
+        }
+        log::info("TickFreeze: resume要求 ({}) サーバスレッドの"
+                  "適用を待ちます",
+                  reason);
+        const std::uint64_t deadline = GetTickCount64() + waitMs;
+        while (g_serverFrozen.load(std::memory_order_relaxed) &&
+               GetTickCount64() < deadline) {
+            Sleep(5);
+        }
+        if (g_serverFrozen.load(std::memory_order_relaxed)) {
+            log::warn("TickFreeze: resume ({}) が{}ms以内に適用"
+                      "されませんでした (サーバ停止中?)",
+                      reason, waitMs);
+        }
+    }
+
+    bool TickFreeze::verifyAndInstall() {
         if (verified_) return true;
         const auto& profile = game::profile();
-        if (!profile.setSimTimePause || !profile.isSimTimePaused) {
+        if (!profile.setSimTimePause || !profile.isSimTimePaused ||
+            !profile.minecraftUpdate) {
             log::warn("TickFreeze: このビルド ({}) では未対応です "
                       "(1.26.71.01 のみ)",
                       profile.id);
@@ -180,167 +377,107 @@ namespace mc::modules {
         if (!verifyOne("setSimTimePause", profile.setSimTimePause,
                        kSetSimTimePauseSig) ||
             !verifyOne("isSimTimePaused", profile.isSimTimePaused,
-                       kIsSimTimePausedSig)) {
+                       kIsSimTimePausedSig) ||
+            !verifyOne("Minecraft::update", profile.minecraftUpdate,
+                       kMinecraftUpdateSig)) {
             return false;
         }
         g_setSimTimePause = reinterpret_cast<SetSimTimePauseFn>(
             game::va(profile.setSimTimePause));
         g_isSimTimePaused = reinterpret_cast<IsSimTimePausedFn>(
             game::va(profile.isSimTimePaused));
+        if (!g_updateHook.installed()) {
+            void* target = game::va(profile.minecraftUpdate);
+            if (!hook::initialize() ||
+                !g_updateHook.install("Minecraft::update", target,
+                                      reinterpret_cast<void*>(
+                                          &detourMinecraftUpdate)) ||
+                !g_updateHook.enable()) {
+                log::error("TickFreeze: Minecraft::updateフックを"
+                           "設置できません ({})",
+                           g_updateHook.lastError());
+                return false;
+            }
+        }
         verified_ = true;
         log::info("TickFreeze: setSimTimePause={:p} "
-                  "isSimTimePaused={:p} バイト検証OK",
+                  "isSimTimePaused={:p} Minecraft::updateフック設置OK",
                   reinterpret_cast<void*>(g_setSimTimePause),
                   reinterpret_cast<void*>(g_isSimTimePaused));
         return true;
     }
 
     void TickFreeze::onEnable() {
-        pendingSteps_.store(0, std::memory_order_relaxed);
+        g_pendingSteps.store(0, std::memory_order_relaxed);
         permanentFailure_ = false;
+        freezeRequested_ = false;
         waitingLogged_ = false;
-        if (!verifyFunctions()) {
+        frozenPlayer_ = nullptr;
+        playerMismatchTicks_ = 0;
+        if (!verifyAndInstall()) {
             permanentFailure_ = true;
             log::warn("TickFreeze: 使えないため自動でOFFにします");
             setEnabled(false);
             return;
         }
-        // The freeze itself is applied from onTick (scene thread,
-        // world loaded), so enabling from the menu settings window
-        // arms it for world entry instead of pausing the menu.
-        log::info("TickFreeze: ON (ワールド内でfreezeを適用します)");
+        // The freeze itself is requested from onTick (world
+        // loaded, client instance published) and applied by the
+        // detour on the server thread.
+        log::info("TickFreeze: ON (ワールド内でサーバfreezeを"
+                  "適用します。クライアントは止めません)");
     }
 
     void TickFreeze::onDisable() {
-        pendingSteps_.store(0, std::memory_order_relaxed);
-        resume("モジュールOFF");
-    }
-
-    bool TickFreeze::applyFreeze() {
-        void* minecraft = resolveMinecraft();
-        Timers timers;
-        if (!readTimers(minecraft, timers)) {
-            // Distinguish "no world yet" (retry) from a chain that
-            // resolves but fails sanity (wrong offset / torn-down
-            // object: do not keep poking it every frame).
-            if (minecraft) {
-                log::error("TickFreeze: Minecraft={:p} のタイマ検証に"
-                           "失敗しました (CI+0x1e0 / +0xf8 / +0x100 の"
-                           "想定が違う可能性)。freezeせず自動OFFします",
-                           minecraft);
-                permanentFailure_ = true;
-            } else if (!waitingLogged_) {
-                waitingLogged_ = true;
-                log::info("TickFreeze: ClientInstance未捕捉のため"
-                          "ワールド入場を待っています");
-            }
-            return false;
-        }
-        log::info("TickFreeze: freeze適用 Minecraft={:p} "
-                  "simTimer={:p} (tps={:.1f} mSteppingTick={:.3f}) "
-                  "realTimer={:p} (tps={:.1f}) isSimTimePaused={}",
-                  minecraft, timers.sim, timers.simTps, timers.stepping,
-                  timers.real, timers.realTps,
-                  g_isSimTimePaused(minecraft));
-        g_setSimTimePause(minecraft, true);
-        Timers after;
-        const bool ok = readTimers(minecraft, after);
-        log::info("TickFreeze: freeze後 mSteppingTick={:.3f} "
-                  "isSimTimePaused={}",
-                  ok ? after.stepping : -999.0f,
-                  g_isSimTimePaused(minecraft));
-        frozen_ = true;
-        frozenMinecraft_ = minecraft;
-        frozenSimTimer_ = timers.sim;
-        frozenPlayer_ = instance::localPlayer();
-        playerMismatchTicks_ = 0;
-        stepCount_ = 0;
-        reapplyCount_ = 0;
-        reapplyInWindow_ = 0;
-        stepAwaiting_ = false;
-        return true;
-    }
-
-    void TickFreeze::resume(const char* reason) {
-        if (!frozen_) return;
-        frozen_ = false;
-        stepAwaiting_ = false;
-        void* minecraft = frozenMinecraft_;
-        frozenMinecraft_ = nullptr;
-        frozenSimTimer_ = nullptr;
-        frozenPlayer_ = nullptr;
-        if (!g_setSimTimePause || !minecraft) {
-            log::warn("TickFreeze: resume ({}) できません "
-                      "(関数/Minecraft不明)", reason);
-            return;
-        }
-        // Prefer the live chain: if the published CI still points
-        // at the same Minecraft, it is certainly alive. Otherwise
-        // (menu after exit, eject) fall back to the stored pointer
-        // only while its timers still pass sanity -- a destroyed
-        // world's Minecraft must not be called through.
-        void* current = resolveMinecraft();
-        Timers timers;
-        if (current != minecraft && !readTimers(minecraft, timers)) {
-            log::warn("TickFreeze: resume ({}) を見送りました "
-                      "(Minecraft={:p} は既に破棄された可能性、"
-                      "状態のみ解除)", reason, minecraft);
-            return;
-        }
-        const bool haveTimers = readTimers(minecraft, timers);
-        log::info("TickFreeze: resume ({}) Minecraft={:p} "
-                  "simTimer={:p} mSteppingTick={:.3f} -> "
-                  "setSimTimePause(false) (step {}回, 再適用 {}回)",
-                  reason, minecraft, haveTimers ? timers.sim : nullptr,
-                  haveTimers ? timers.stepping : -999.0f, stepCount_,
-                  reapplyCount_);
-        g_setSimTimePause(minecraft, false);
-        Timers after;
-        if (readTimers(minecraft, after)) {
-            log::info("TickFreeze: resume後 mSteppingTick={:.3f} "
-                      "isSimTimePaused={}",
-                      after.stepping,
-                      g_isSimTimePaused ? g_isSimTimePaused(minecraft)
-                                         : false);
-        }
+        // No wait here: the hook stays installed, so the detour
+        // applies the resume on the next server update.
+        g_pendingSteps.store(0, std::memory_order_relaxed);
+        g_freezeWanted.store(false, std::memory_order_relaxed);
+        freezeRequested_ = false;
+        log::info("TickFreeze: OFF (サーバresumeを要求しました)");
     }
 
     void TickFreeze::onTick() {
-        if (!enabled()) return;
+        if (!enabled() || permanentFailure_) return;
 
-        if (!frozen_) {
-            if (permanentFailure_) return;
-            // Only freeze with a live LocalPlayer: enabling during
-            // world load (or on the menu) waits for entry instead
-            // of pausing a half-built world.
-            if (!instance::localPlayer()) {
+        // Publish the client instance so the detour can tell it
+        // apart from the server's. Never freeze before this is
+        // known: an unidentified instance must not be paused.
+        if (void* client = resolveClientMinecraft()) {
+            g_clientMinecraft.store(client, std::memory_order_relaxed);
+        }
+
+        void* player = instance::localPlayer();
+        if (!freezeRequested_) {
+            if (!player ||
+                !g_clientMinecraft.load(std::memory_order_relaxed)) {
                 if (!waitingLogged_) {
                     waitingLogged_ = true;
-                    log::info("TickFreeze: LocalPlayer未出現のため"
-                              "ワールド入場を待っています");
+                    log::info("TickFreeze: ワールド入場を待っています");
                 }
                 return;
             }
             waitingLogged_ = false;
-            if (!applyFreeze() && permanentFailure_) {
-                log::warn("TickFreeze: 自動でOFFにします");
-                setEnabled(false);
-            }
-            return;  // Step (if queued) runs from the next tick
+            frozenPlayer_ = player;
+            playerMismatchTicks_ = 0;
+            freezeStartMs_ = GetTickCount64();
+            freezeRequested_ = true;
+            g_freezeWanted.store(true, std::memory_order_relaxed);
+            log::info("TickFreeze: サーバfreezeを要求しました "
+                      "(捕捉・適用はサーバスレッド側)");
+            return;
         }
 
-        // ---- frozen: world-switch detection. onTick does not run
-        // on the main menu, so an exit is noticed on re-entry as a
+        // ---- world-switch detection. onTick does not run on the
+        // main menu, so an exit is noticed on re-entry as a
         // different LocalPlayer. Debounced: respawn / dimension
         // change may swap or drop the player briefly.
-        void* player = instance::localPlayer();
         if (player && frozenPlayer_ && player != frozenPlayer_) {
             if (++playerMismatchTicks_ > 90) {
                 log::warn("TickFreeze: LocalPlayerが変わりました "
                           "({:p} -> {:p})。ワールド切替とみなし"
                           "resumeして自動OFFします",
                           frozenPlayer_, player);
-                resume("ワールド切替検知");
+                resumeAndWait("ワールド切替検知", 200);
                 setEnabled(false);
                 return;
             }
@@ -349,86 +486,18 @@ namespace mc::modules {
             if (player && !frozenPlayer_) frozenPlayer_ = player;
         }
 
-        Timers timers;
-        if (!readTimers(frozenMinecraft_, timers) ||
-            timers.sim != frozenSimTimer_) {
-            log::error("TickFreeze: freeze中にタイマ検証に失敗しました "
-                       "(Minecraft={:p})。状態のみ解除して自動OFFします",
-                       frozenMinecraft_);
-            frozen_ = false;
-            frozenMinecraft_ = nullptr;
-            frozenSimTimer_ = nullptr;
-            frozenPlayer_ = nullptr;
+        // ---- capture timeout: no server instance in this
+        // process means a remote multiplayer server, where the
+        // authoritative tick cannot be frozen from here.
+        if (!g_serverFrozen.load(std::memory_order_relaxed) &&
+            !g_serverMinecraft.load(std::memory_order_relaxed) &&
+            GetTickCount64() - freezeStartMs_ > 5000) {
+            log::error("TickFreeze: サーバ側Minecraftを捕捉でき"
+                       "ませんでした (リモートマルチ?)。自動で"
+                       "OFFにします");
+            g_freezeWanted.store(false, std::memory_order_relaxed);
+            freezeRequested_ = false;
             setEnabled(false);
-            return;
-        }
-
-        // Step completion: advanceTime consumed the 1.0 and put
-        // mSteppingTick back to 0.0 (auto-refreeze).
-        if (stepAwaiting_ && timers.stepping == 0.0f) {
-            stepAwaiting_ = false;
-            log::info("TickFreeze: step完了 ({}回目) "
-                      "mSteppingTick=0.000 に戻りました",
-                      stepCount_);
-        }
-
-        // ---- pause-menu conflict monitor: closing the official
-        // pause menu calls setSimTimePause(false) behind our back.
-        if (!g_isSimTimePaused(frozenMinecraft_) ||
-            timers.stepping < 0.0f) {
-            const std::uint64_t now = GetTickCount64();
-            if (now - reapplyWindowStartMs_ > 2000) {
-                reapplyWindowStartMs_ = now;
-                reapplyInWindow_ = 0;
-            }
-            if (++reapplyInWindow_ > 20) {
-                log::error("TickFreeze: 外部から解除され続けています "
-                           "(2秒で{}回)。競合を避けるためresumeして"
-                           "自動OFFします",
-                           reapplyInWindow_);
-                resume("外部解除の競合");
-                setEnabled(false);
-                return;
-            }
-            ++reapplyCount_;
-            log::warn("TickFreeze: 外部で解除されていました "
-                      "(ポーズメニュー閉じ等、mSteppingTick={:.3f})。"
-                      "再適用します ({}回目)",
-                      timers.stepping, reapplyCount_);
-            g_setSimTimePause(frozenMinecraft_, true);
-            Timers after;
-            if (readTimers(frozenMinecraft_, after)) {
-                log::info("TickFreeze: 再適用後 mSteppingTick={:.3f} "
-                          "isSimTimePaused={}",
-                          after.stepping,
-                          g_isSimTimePaused(frozenMinecraft_));
-                timers = after;
-            }
-            return;  // Step runs from the next tick
-        }
-
-        // ---- Step: one queued click per tick. Writing 1.0f makes
-        // the next advanceTime run exactly one sim tick.
-        if (pendingSteps_.load(std::memory_order_relaxed) > 0 &&
-            timers.stepping == 0.0f) {
-            const float one = 1.0f;
-            void* dst = const_cast<std::uint8_t*>(
-                            at(timers.sim, kTimerStepping));
-            if (!mem::safeWrite(dst, &one, sizeof(one))) {
-                log::error("TickFreeze: mSteppingTickへの書き込みに"
-                           "失敗しました (simTimer={:p})",
-                           timers.sim);
-                pendingSteps_.store(0, std::memory_order_relaxed);
-                return;
-            }
-            pendingSteps_.fetch_sub(1, std::memory_order_relaxed);
-            ++stepCount_;
-            stepAwaiting_ = true;
-            float after = 0.0f;
-            (void)readAt(timers.sim, kTimerStepping, after);
-            log::info("TickFreeze: step書き込み ({}回目) "
-                      "simTimer={:p} mSteppingTick {:.3f} -> {:.3f}",
-                      stepCount_, timers.sim, timers.stepping, after);
         }
     }
 

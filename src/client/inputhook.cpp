@@ -75,10 +75,30 @@ namespace mc::inputhook {
             return vk == 'T' || vk == 't' || vk == VK_OEM_2 /* '/' and '?' */;
         }
 
-        // A key becomes a printable character. Shift is honoured for the little
-        // that matters in our commands ('.', '/', letters); anything unmapped
-        // returns 0 and is dropped from the accumulation.
-        char translate(DWORD vk, bool shift) {
+        // A key becomes a printable character. The CURRENT keyboard
+        // layout decides (ToUnicodeEx): the old hardcoded US map
+        // dropped JIS-only characters -- '_' is Shift+VK_OEM_102
+        // (the ro key) on a Japanese keyboard, so it never reached
+        // the NBT value/tag inputs or the chat accumulation
+        // (reported 2026-12-21). The US map below is only the
+        // fallback for when the layout yields nothing printable.
+        char translate(DWORD vk, DWORD scanCode, bool shift) {
+            BYTE state[256] = {};
+            if (shift) state[VK_SHIFT] = 0x80;
+            if (GetKeyState(VK_CAPITAL) & 1) state[VK_CAPITAL] = 1;
+            wchar_t buf[4] = {};
+            const int n = ToUnicodeEx(vk, scanCode, state, buf, 4, 0,
+                                      GetKeyboardLayout(0));
+            if (n == 1 && buf[0] >= 0x20 && buf[0] < 0x7F) {
+                return static_cast<char>(buf[0]);
+            }
+            if (n < 0) {
+                // Dead key: flush the pending dead-key state so the
+                // next key is not composed with it.
+                wchar_t flush[4] = {};
+                (void)ToUnicodeEx(VK_SPACE, 0, state, flush, 4, 0,
+                                  GetKeyboardLayout(0));
+            }
             if (vk >= 'A' && vk <= 'Z') {
                 return static_cast<char>(shift ? vk : (vk - 'A' + 'a'));
             }
@@ -99,6 +119,7 @@ namespace mc::inputhook {
             case VK_OEM_7:      return shift ? '"' : '\'';
             case VK_OEM_MINUS:  return shift ? '_' : '-';
             case VK_OEM_PLUS:   return shift ? '+' : '=';
+            case VK_OEM_102:    return shift ? '_' : '\\';
             case VK_ADD:        return '+';
             case VK_SUBTRACT:   return '-';
             case VK_MULTIPLY:   return '*';
@@ -350,7 +371,7 @@ namespace mc::inputhook {
                     return 1;
                 }
                 gameinput::pushKey(static_cast<int>(vk), isDown);
-                if (const char c = translate(vk, shiftDown()); c) {
+                if (const char c = translate(vk, kb->scanCode, shiftDown()); c) {
                     gameinput::pushChar(
                         static_cast<std::uint32_t>(static_cast<unsigned char>(c)));
                 }
@@ -370,7 +391,7 @@ namespace mc::inputhook {
             //
             // Nothing is swallowed here: the game keeps receiving its own input,
             // exactly as before the item list was opened.
-            if (const char c = translate(vk, shiftDown()); c) {
+            if (const char c = translate(vk, kb->scanCode, shiftDown()); c) {
                 gameinput::pushChar(
                     static_cast<std::uint32_t>(static_cast<unsigned char>(c)));
             }
@@ -519,7 +540,7 @@ namespace mc::inputhook {
             }
 
             // ---- ordinary character
-            const char c = translate(vk, shiftDown());
+            const char c = translate(vk, kb->scanCode, shiftDown());
             if (c) g_pending.push_back(c);
             return CallNextHookEx(g_hook, code, wparam, lparam);
         }

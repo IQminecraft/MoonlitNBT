@@ -341,8 +341,14 @@ namespace mc::game {
         // writing 1.0f steps one tick. Byte-verified against the
         // findings signatures before every first call
         // (findings-tick-freeze-write-side.md).
+        // minecraftUpdate (RVA 0x1e54bd0) is hooked to capture the
+        // INTEGRATED SERVER's Minecraft instance: client and server
+        // have separate Minecraft instances and sim Timers, so
+        // pausing the client alone left block updates running
+        // (findings-tick-freeze-server-instance.md, 2026-12-21).
         std::uintptr_t setSimTimePause{0};
         std::uintptr_t isSimTimePaused{0};
+        std::uintptr_t minecraftUpdate{0};
 
         // CompoundTag clone:
         //   unique_ptr<CompoundTag>* fn(const CompoundTag* src,
