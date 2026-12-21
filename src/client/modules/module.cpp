@@ -240,6 +240,18 @@ namespace mc::modules {
         return settings_.back();
     }
 
+    Setting& IModule::addBindKeybind(std::string name, std::string bindName,
+                                     std::string description) {
+        Setting s;
+        s.name = std::move(name);
+        s.type = SettingType::Int;
+        s.value = nullptr;
+        s.description = std::move(description);
+        s.bindName = std::move(bindName);
+        settings_.push_back(std::move(s));
+        return settings_.back();
+    }
+
     // --------------------------------------------------------------- ModuleMgr
     ModuleMgr& ModuleMgr::get() {
         static ModuleMgr inst;
@@ -339,7 +351,8 @@ namespace mc::modules {
         for (const auto& m : modules_) {
             out += std::format("  [{:<8}] {:<24} {}{} keybind={:#x}\n",
                                categoryName(m->category()), m->name(),
-                               m->pressToOpen() ? "btn"
+                               m->actionButton() ? "run"
+                               : m->pressToOpen() ? "btn"
                                : m->enabled()   ? "ON "
                                                 : "off",
                                m->dispatchWhenDisabled() ? " (gate)" : "",

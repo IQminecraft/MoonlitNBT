@@ -159,6 +159,15 @@ namespace mc::draw {
 
     // ----------------------------------------------------------- primitives
     void fillRect(const Rect& r, Color color);
+    // Which corners a rounded rect rounds (Top/Bottom = only that
+    // pair, for title/footer strips inside a rounded panel).
+    enum class Corners { All, Top, Bottom };
+    // Rounded-corner fill, composed of horizontal fillRect strips
+    // (the game renderer has no rounded primitive). Radius is in
+    // design units and clamped to half the smaller side, so
+    // radius = h/2 gives a pill.
+    void fillRoundedRect(const Rect& r, Color color, float radius,
+                         Corners corners = Corners::All);
     // Same, but painted in the TEXT phase: above the item icons, immediately
     // before the strings. Only for things that must cover an icon (tooltips).
     void fillRectOverlay(const Rect& r, Color color);

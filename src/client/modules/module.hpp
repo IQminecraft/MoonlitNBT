@@ -62,6 +62,15 @@ namespace mc::modules {
         std::vector<std::string> enumNames;
         std::string              description;
         bool                     isKeybind{false};
+        // Action rows that only work inside a loaded world (CodeBuilder
+        // Open / Spawn Agent): the main-menu settings window greys
+        // them out as ワールド内のみ and refuses the click.
+        bool                     requiresWorld{false};
+        // Non-empty: this row edits a `.bind` table entry (e.g.
+        // "codebuilder-open") instead of a value pointer. The UIs
+        // capture a key into binds::set(bindName, vk); persistence
+        // is the [Binds] section, so config save skips the row.
+        std::string              bindName;
         std::function<void()>    action;  // SettingType::Action only
 
         [[nodiscard]] bool  asBool() const noexcept;
@@ -134,6 +143,22 @@ namespace mc::modules {
         // HUD editor it IS the window-open flag. Either way it is not a
         // user-facing state.
         [[nodiscard]] bool pressToOpen() const noexcept { return pressToOpen_; }
+
+        // ---- action button (実行, not ON/off)
+        // True for modules whose row RUNS something once instead of
+        // toggling a state (Eject). The UIs draw a green 実行 pill;
+        // clicking it enables the module, whose onEnable does the
+        // work and switches itself back off.
+        [[nodiscard]] bool actionButton() const noexcept { return actionButton_; }
+
+        // ---- pre-world badge
+        // Non-empty for modules that must be set up BEFORE entering /
+        // creating a world (FlatLayers: ワールド生成前にON必須).
+        // The UIs draw it as a grey pill badge after the module name
+        // in the list and the detail header.
+        [[nodiscard]] const std::string& preWorldBadge() const noexcept {
+            return preWorldBadge_;
+        }
 
         // ---- dispatcher gate
         [[nodiscard]] bool dispatchWhenDisabled() const noexcept { return dispatchWhenDisabled_; }
@@ -212,6 +237,13 @@ namespace mc::modules {
             pressToOpen_ = v;
             if (v) persistEnabled_ = false;
         }
+        void setActionButton(bool v) noexcept {
+            actionButton_ = v;
+            if (v) persistEnabled_ = false;
+        }
+        void setPreWorldBadge(std::string badge) {
+            preWorldBadge_ = std::move(badge);
+        }
 
         // Declarative setting registration. The pointed-to values must outlive
         // the module (they are members of the derived class, which is held by
@@ -228,6 +260,11 @@ namespace mc::modules {
         // by onTick -- it must not touch game state directly.
         Setting& addAction(std::string name, std::function<void()> action,
                            std::string description = {});
+        // Keybind row backed by the `.bind` table (bindName), e.g.
+        // CodeBuilder's codebuilder-open. Not persisted as a setting;
+        // [Binds] owns it.
+        Setting& addBindKeybind(std::string name, std::string bindName,
+                                std::string description = {});
 
     private:
         std::string              name_;
@@ -237,6 +274,8 @@ namespace mc::modules {
         bool                     requiresWorld_{false};
         bool                     persistEnabled_{true};
         bool                     pressToOpen_{false};
+        bool                     actionButton_{false};
+        std::string              preWorldBadge_;
         bool                     dispatchWhenDisabled_{false};
         int                      keybind_{0};
         std::vector<Setting>     settings_;

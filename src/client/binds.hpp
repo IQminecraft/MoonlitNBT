@@ -118,6 +118,16 @@ namespace mc::binds {
         if (notify && cb) cb();
     }
 
+    // Bound VK for `module`, 0 when unbound.
+    inline int get(const std::string& module) {
+        auto& t = table();
+        std::scoped_lock lock(t.mutex);
+        for (const auto& e : t.entries) {
+            if (e.module == module) return e.vk;
+        }
+        return 0;
+    }
+
     inline bool has(const std::string& module) {
         auto& t = table();
         std::scoped_lock lock(t.mutex);

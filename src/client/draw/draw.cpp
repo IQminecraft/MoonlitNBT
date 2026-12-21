@@ -8,6 +8,7 @@
 #include "../flags.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <mutex>
 
 namespace mc::draw {
@@ -192,6 +193,43 @@ namespace mc::draw {
         c.rect = toGame(r, s);
         c.color = color;
         push(std::move(c));
+    }
+
+    void fillRoundedRect(const Rect& r, Color color, float radius,
+                         Corners corners) {
+        if (r.w <= 0.0f || r.h <= 0.0f) return;
+        const float rad =
+            std::clamp(radius, 0.0f, std::min(r.w, r.h) * 0.5f);
+        if (rad < 0.75f) {
+            fillRect(r, color);
+            return;
+        }
+        const bool roundTop = corners != Corners::Bottom;
+        const bool roundBottom = corners != Corners::Top;
+        // Horizontal strips: full width through the middle, inset
+        // by the circle equation inside the corner bands.
+        float y = r.y;
+        while (y < r.bottom() - 0.01f) {
+            const bool inTop = roundTop && y < r.y + rad;
+            const bool inBottom =
+                roundBottom && y + 1.0f > r.bottom() - rad;
+            if (!inTop && !inBottom) {
+                const float midBottom =
+                    roundBottom ? r.bottom() - rad : r.bottom();
+                fillRect(Rect{r.x, y, r.w, midBottom - y}, color);
+                y = midBottom;
+                continue;
+            }
+            const float stripH = std::min(1.0f, r.bottom() - y);
+            const float midY = y + stripH * 0.5f;
+            const float dy = inTop ? (r.y + rad) - midY
+                                   : midY - (r.bottom() - rad);
+            const float inset =
+                rad - std::sqrt(std::max(0.0f, rad * rad - dy * dy));
+            fillRect(Rect{r.x + inset, y, r.w - inset * 2.0f, stripH},
+                     color);
+            y += stripH;
+        }
     }
 
     void fillRectOverlay(const Rect& r, Color color) {

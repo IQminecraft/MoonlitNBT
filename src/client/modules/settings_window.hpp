@@ -86,6 +86,7 @@ namespace mc::modules {
         IModule* detail_{};  // nullptr = module list
         bool     listeningKey_{false};
         IModule* keybindTarget_{};
+        std::string listeningBind_;  // .bind name being captured
         float    openFrames_{0.0f};
     };
 

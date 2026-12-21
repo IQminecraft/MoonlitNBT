@@ -257,8 +257,10 @@ namespace mc::modules {
                     bool handleInput, bool enabledBtn = true) {
             const auto& in = gameinput::state();
             const bool hover = enabledBtn && r.contains(in.mouseX, in.mouseY);
-            draw::fillRect(r, fade(hover ? kRowHov : kRow, alpha));
-            draw::strokeRect(r, fade(kBorder, alpha), 1.0f);
+            draw::fillRoundedRect(r, fade(kBorder, alpha), 5.0f);
+            draw::fillRoundedRect(
+                draw::Rect{r.x + 1.0f, r.y + 1.0f, r.w - 2.0f, r.h - 2.0f},
+                fade(hover ? kRowHov : kRow, alpha), 4.0f);
             draw::text(r, label,
                        fade(enabledBtn ? kText : kDim, alpha), kTextSz,
                        draw::Align::Center, false);
@@ -278,8 +280,10 @@ namespace mc::modules {
                   "フラットワールドのレイヤーを自由に編集します "
                   "(JE式)。ONにしてワールド作成でフラットを選び、"
                   "プリセットをどれか選ぶと差し替わります。"
+                  "生成後にONにしても既存ワールドには効きません。"
                   "1.26.71.01のみ対応。") {
         g_instance = this;
+        setPreWorldBadge("※ワールド生成前にON必須");
         // Default: ClassicFlat, so enabling alone is a sane start.
         loadPreset(0);
         addInt("Biome", &biomeId_, 0, 255,
@@ -572,8 +576,11 @@ namespace mc::modules {
             // block id field
             const draw::Rect field{x + 22.0f, cy, fieldW, kRowH - 2};
             const bool blockFocus = focusIndex_ == i && !focusCount_;
-            draw::fillRect(field, fade(blockFocus ? kFocus : kField, alpha));
-            draw::strokeRect(field, fade(kBorder, alpha), 1.0f);
+            draw::fillRoundedRect(field, fade(kBorder, alpha), 5.0f);
+            draw::fillRoundedRect(
+                draw::Rect{field.x + 1.0f, field.y + 1.0f, field.w - 2.0f,
+                           field.h - 2.0f},
+                fade(blockFocus ? kFocus : kField, alpha), 4.0f);
             draw::text(draw::Rect{field.x + 3, cy, field.w - 6, kRowH},
                        layer.block + (blockFocus ? "_" : ""),
                        fade(validBlockId(layer.block) ? kText : kWarn,
@@ -597,9 +604,11 @@ namespace mc::modules {
             bx += kBtnW + 2.0f;
             const draw::Rect countField{bx, cy, kCountW, kRowH - 2};
             const bool countFocus = focusIndex_ == i && focusCount_;
-            draw::fillRect(countField,
-                           fade(countFocus ? kFocus : kField, alpha));
-            draw::strokeRect(countField, fade(kBorder, alpha), 1.0f);
+            draw::fillRoundedRect(countField, fade(kBorder, alpha), 5.0f);
+            draw::fillRoundedRect(
+                draw::Rect{countField.x + 1.0f, countField.y + 1.0f,
+                           countField.w - 2.0f, countField.h - 2.0f},
+                fade(countFocus ? kFocus : kField, alpha), 4.0f);
             draw::text(countField,
                        countFocus ? countText_ + "_"
                                   : std::to_string(layer.count),

@@ -228,6 +228,7 @@ namespace mc::modules::config {
                 text += std::string("enabled=") + (owned->enabled() ? "1" : "0") + "\n";
             for (const auto& s : owned->settings()) {
                 if (s.type == SettingType::Action) continue;  // button
+                if (!s.bindName.empty()) continue;  // [Binds] owns it
                 text += s.name + "=" + settingText(s) + "\n";
             }
             owned->configExtraSave(text);

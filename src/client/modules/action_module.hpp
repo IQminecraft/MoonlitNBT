@@ -8,7 +8,8 @@
 //
 //   * the worker owns the slow work (a save can walk the heap for seconds),
 //   * the game thread never blocks,
-//   * the row always reads "off" afterwards, which is what a button should do.
+//   * the row shows a green 実行 pill (never ON/off), and the detail
+//     page carries a "<name> 実行 >" action row.
 //
 #include "module.hpp"
 

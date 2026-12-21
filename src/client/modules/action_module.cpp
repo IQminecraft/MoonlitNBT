@@ -4,6 +4,8 @@
 #include "action_module.hpp"
 
 #include "../../core/log.hpp"
+
+#include <algorithm>
 #include "../commands.hpp"
 
 namespace mc::modules {
@@ -12,8 +14,14 @@ namespace mc::modules {
                                std::string command)
         : IModule(std::move(rowName), category, std::move(description), 0),
           command_(std::move(command)) {
-        // A button, not a state: never restore it as ON at inject.
-        setPersistEnabled(false);
+        // A button, not a state: never restore it as ON at inject,
+        // and the UIs draw a 実行 pill instead of ON/off.
+        setActionButton(true);
+        // Detail-page action row ("Eject 実行 >"), first in the list.
+        addAction(name() + " 実行", [this] { setEnabled(true); },
+                  this->description());
+        std::rotate(settings().begin(), settings().end() - 1,
+                    settings().end());
     }
 
     void ActionModule::onEnable() {

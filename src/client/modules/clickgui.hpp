@@ -86,6 +86,7 @@ namespace mc::modules {
         draw::Rect  panel_{};
         bool        listeningKey_{false};
         IModule*    keybindTarget_{};
+        std::string listeningBind_;  // .bind name being captured
         float       openFrames_{0.0f};
         bool        showTooltips_{true};
         IModule*    hovered_{};

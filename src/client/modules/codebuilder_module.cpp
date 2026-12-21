@@ -1483,11 +1483,16 @@ namespace mc::modules {
         addAction("Open Code Builder",
                   [this] { pendingOpenMs_.store(nowMs()); },
                   "Code Builder画面を直接開きます "
-                  "(ワールド内のみ、/codebuilderコマンド不要)");
+                  "(ワールド内のみ、/codebuilderコマンド不要)")
+            .requiresWorld = true;
         addAction("Spawn Agent",
                   [this] { pendingSpawnMs_.store(nowMs()); },
                   "agentを1体生成します (EntityListと同じ生成経路。"
-                  "MultiAgent ON時はMaxAgentsまで)");
+                  "MultiAgent ON時はMaxAgentsまで)")
+            .requiresWorld = true;
+        addBindKeybind("codebuilder-open Keybind", "codebuilder-open",
+                       "Code Builder画面を開くキー "
+                       "(.bind codebuilder-open <key> と同じ。右クリックで解除)");
         addBool("SelfHostedWebView", &selfHostedWebView_,
                 "通常版で自前WebView2ウィンドウにMakeCodeを表示します "
                 "(既定ON。OFFで従来の空白画面)");
