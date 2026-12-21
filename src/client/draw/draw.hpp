@@ -120,6 +120,10 @@ namespace mc::draw {
         // construction, including menu screens, so the font does not depend on the
         // game queueing text in the same frame).
         void  observeContext(void* uiContext);
+        // Game-font width in GAME units, or -1 when no font has been
+        // captured yet (caller falls back to an estimate and must not
+        // cache it). The resolved font function is cached per font:
+        // re-validating it per call was a VirtualQuery pair each time.
         float measure(std::string_view text, float size);
         float lineHeight(float size);
         void  refresh();
@@ -150,6 +154,19 @@ namespace mc::draw {
     // before re-queueing itself at flushText time (see render_bridge).
     void clearQueue();
 
+    // Command snapshot / replay (menu UI, 2026-12-21): the settings
+    // panel is BUILT once per menu frame (input pass) and its recorded
+    // commands are replayed at every flushText of the pass so it paints
+    // above each game screen. Rebuilding it at every flushText (the old
+    // menuDrawOnly) multiplied the build cost -- including ~1 ms game
+    // text-measure calls -- by the number of flushText calls per frame.
+    void snapshotQueue();
+    // Replaces the queue with the snapshot; false when none is stored.
+    bool replaySnapshot();
+    void clearSnapshot();
+    [[nodiscard]] std::size_t queuedCount();
+    [[nodiscard]] std::size_t snapshotCount();
+
     // True once at least one flush succeeded, i.e. the game renderer is known to
     // be usable.
     [[nodiscard]] bool ready();
@@ -171,6 +188,9 @@ namespace mc::draw {
     // Same, but painted in the TEXT phase: above the item icons, immediately
     // before the strings. Only for things that must cover an icon (tooltips).
     void fillRectOverlay(const Rect& r, Color color);
+    // Rounded variant of fillRectOverlay (tooltips above item icons).
+    void fillRoundedRectOverlay(const Rect& r, Color color, float radius,
+                                Corners corners = Corners::All);
     void strokeRect(const Rect& r, Color color, float thickness = 1.0f);
     // Overlay variant of strokeRect (tooltips).
     void strokeRectOverlay(const Rect& r, Color color, float thickness = 1.0f);
@@ -195,7 +215,12 @@ namespace mc::draw {
     // or eject the cache is dropped WITHOUT calling game code.
     void itemCacheClear(bool destroyGameObjects);
 
-    // Measured with the game's font (not a guessed table). Returns VIRTUAL units.
+    // Measured with the game's font (not a guessed table). Returns VIRTUAL
+    // units. Results are CACHED by (text, size): a game measure call
+    // measured ~1 ms on this build, and the UIs measure the same module
+    // names / badges / descriptions every frame -- that was the main
+    // cost of opening the settings window. The cache only stores real
+    // game measurements (never the pre-font estimate) and is bounded.
     [[nodiscard]] float measureText(std::string_view text, float size = 10.0f);
     [[nodiscard]] float lineHeight(float size = 10.0f);
 

@@ -13,6 +13,7 @@
 #include "../flags.hpp"
 #include "../itemreg.hpp"
 #include "clickgui.hpp"
+#include "ui_common.hpp"
 #include "entitylist_module.hpp"
 #include "hud_editor.hpp"
 #include "blocknbtkeys_module.hpp"
@@ -45,16 +46,16 @@ namespace mc::modules {
         constexpr float kCloseW     = 18.0f;
         constexpr float kToggleW    = 104.0f;  // "全バリアント" checkbox
 
-        constexpr draw::Color kPanel  = draw::Color::rgba(0x101218FF);
-        constexpr draw::Color kTitle  = draw::Color::rgba(0x24304AFF);
-        constexpr draw::Color kBorder = draw::Color::rgba(0x4A5568FF);
-        constexpr draw::Color kField  = draw::Color::rgba(0x080A0EFF);
-        constexpr draw::Color kRow    = draw::Color::rgba(0x1A1F2AFF);
-        constexpr draw::Color kHover  = draw::Color::rgba(0x2B3750FF);
-        constexpr draw::Color kSel    = draw::Color::rgba(0x1F5F8AFF);
+        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418F2);
+        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22F5);
+        constexpr draw::Color kBorder = draw::Color::rgba(0x3E5C48FF);
+        constexpr draw::Color kField  = draw::Color::rgba(0x0D1117FF);
+        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028CC);
+        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EF0);
+        constexpr draw::Color kSel    = draw::Color::rgba(0x2E7D4FF2);
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
-        constexpr draw::Color kDim    = draw::Color::rgba(0x96A0B4FF);
-        constexpr draw::Color kAccent = draw::Color::rgba(0x4FC3F7FF);
+        constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
+        constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);
 
         ItemList* g_instance = nullptr;
 
@@ -745,10 +746,9 @@ namespace mc::modules {
                 const Rect body{cell.x + 1.0f, cell.y + 1.0f, kCell - 2.0f, kCell - 2.0f};
                 const bool hover = body.contains(in.mouseX, in.mouseY);
                 if (idx == selectedIndex_) {
-                    fillRect(body, kSel);
-                    strokeRect(cell, kAccent, 1.0f);
+                    fillRoundedRect(body, kSel, uikit::kRadiusControl);
                 } else if (hover) {
-                    fillRect(body, kHover);
+                    fillRoundedRect(body, kHover, uikit::kRadiusControl);
                 }
             }
         }
@@ -827,8 +827,9 @@ namespace mc::modules {
         x = std::clamp(x, 2.0f, std::max(2.0f, vs.w - w - 2.0f));
         y = std::clamp(y, 2.0f, std::max(2.0f, vs.h - h - 2.0f));
 
-        fillRectOverlay(Rect{x, y, w, h}, Color::rgba(0x0A0C10F2));
-        strokeRectOverlay(Rect{x, y, w, h}, kBorder, 1.0f);
+        fillRoundedRectOverlay(Rect{x, y, w, h}, kBorder, uikit::kRadiusRow);
+        fillRoundedRectOverlay(Rect{x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f},
+                               Color::rgba(0x101418F2), uikit::kRadiusRow - 1.0f);
         text(Rect{x + pad, y + pad, w - pad * 2.0f, h - pad * 2.0f}, entry.label, kText,
              kTextSize, Align::Left, false);
     }
@@ -839,11 +840,17 @@ namespace mc::modules {
         const auto L = computeLayout(vs);
         const auto& in = gameinput::state();
 
-        fillRect(L.panel, kPanel);
-        strokeRect(L.panel, kBorder, 1.0f);
+        // Mock chrome (ui_common): rounded panel, title strip with
+        // top corners only, accent rule under the title.
+        uikit::roundedBox(L.panel, kPanel, kBorder, 1.0f, uikit::kRadiusPanel);
 
         // ---- title bar: "Items (n)" + close button
-        fillRect(L.title, kTitle);
+        fillRoundedRect(Rect{L.title.x + 1.0f, L.title.y + 1.0f,
+                             L.title.w - 2.0f, L.title.h - 1.0f},
+                        kTitle, uikit::kRadiusPanel - 1.0f, Corners::Top);
+        fillRect(Rect{L.title.x + 1.0f, L.title.bottom() - 1.0f,
+                      L.title.w - 2.0f, 1.0f},
+                 kAccent);
         text(Rect{L.title.x + 4.0f, L.title.y, L.title.w - kCloseW - 6.0f, L.title.h},
              std::format("Items ({})", loaded_ ? all_.size() : 0), kText, kTitleSize,
              Align::Left, false);
@@ -854,12 +861,13 @@ namespace mc::modules {
                          iconOffsetY_),
              kDim, kTextSize, Align::Right, false);
         const bool closeHover = L.close.contains(in.mouseX, in.mouseY);
-        if (closeHover) fillRect(L.close, kHover);
+        if (closeHover) fillRoundedRect(L.close, kHover, uikit::kRadiusControl);
         text(L.close, "x", closeHover ? kText : kDim, kTitleSize, Align::Center, false);
 
         // ---- search box
-        fillRect(L.search, kField);
-        strokeRect(L.search, searchFocused_ ? kAccent : kBorder, 1.0f);
+        uikit::roundedBox(L.search, kField,
+                       searchFocused_ ? kAccent : kBorder, 1.0f,
+                       uikit::kRadiusControl);
         // The text is inset from the border: drawing it in the full field made the
         // glyphs touch the frame ("ボックスと文字がちょっとずれてる").
         const Rect searchText{L.search.x + 4.0f, L.search.y, L.search.w - 8.0f,
@@ -872,8 +880,8 @@ namespace mc::modules {
         }
 
         // ---- source toggle: creative list (every variant) vs plain registry
-        fillRect(L.toggle, kField);
-        strokeRect(L.toggle, showVariants_ ? kAccent : kBorder, 1.0f);
+        uikit::roundedBox(L.toggle, kField, showVariants_ ? kAccent : kBorder,
+                       1.0f, uikit::kRadiusControl);
         const Rect check{L.toggle.x + 4.0f, L.toggle.y + (kSearchH - 10.0f) * 0.5f,
                          10.0f, 10.0f};
         strokeRect(check, showVariants_ ? kAccent : kBorder, 1.0f);
@@ -901,12 +909,12 @@ namespace mc::modules {
             const float thumbY =
                 trackTop + (trackH - thumbH) * (static_cast<float>(scroll_) /
                                                 static_cast<float>(maxS));
-            fillRect(Rect{trackX, thumbY, 4.0f, thumbH}, kAccent);
+            fillRoundedRect(Rect{trackX, thumbY, 4.0f, thumbH}, kAccent, 2.0f);
         }
 
         // ---- footer: the selected variant, the give limits, and WHERE the list
         //      came from (a silent fallback would look like "variants are gone").
-        fillRect(L.footer, Color::rgba(0x0A0C10FF));
+        fillRoundedRect(L.footer, kTitle, uikit::kRadiusControl);
         // Give feedback: clicking used to be silent, so there was no way to tell
         // whether the item had been handed to the inventory. The flash names what
         // was given for 1.5 s and sits where the player is looking.

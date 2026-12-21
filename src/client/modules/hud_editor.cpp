@@ -13,6 +13,7 @@
 #include "itemlist_module.hpp"
 #include "blocknbtkeys_module.hpp"
 #include "nbtkeys_module.hpp"
+#include "ui_common.hpp"
 
 #include <windows.h>
 
@@ -20,10 +21,11 @@
 
 namespace mc::modules {
     namespace {
-        constexpr draw::Color kOutline  = draw::Color::rgba(0x4FC3F7FF);
-        constexpr draw::Color kOutlineHot = draw::Color::rgba(0x8CE99AFF);
-        constexpr draw::Color kPlate    = draw::Color::rgba(0x14161CD0);
-        constexpr draw::Color kText     = draw::Color::rgba(0xE8ECF4FF);
+        // Mock palette (ui_common): green accent, charcoal plate.
+        constexpr draw::Color kOutline  = uikit::kAccent;
+        constexpr draw::Color kOutlineHot = uikit::kEnabled;
+        constexpr draw::Color kPlate    = draw::Color::rgba(0x101418E6);
+        constexpr draw::Color kText     = uikit::kText;
 
         HudEditor* g_instance = nullptr;
     } // namespace
@@ -188,7 +190,8 @@ namespace mc::modules {
                 std::to_string(static_cast<int>(scale * 10.0f) / 10) + "." +
                 std::to_string(static_cast<int>(scale * 10.0f) % 10);
             const float labelW = measureText(label, 8.0f) + 8.0f;
-            fillRect(Rect{rects[i].x, labelY, labelW, 12.0f}, kPlate);
+            uikit::roundedBox(Rect{rects[i].x, labelY, labelW, 12.0f}, kPlate,
+                           uikit::kBorder, 1.0f, uikit::kRadiusControl);
             text(Rect{rects[i].x + 3.0f, labelY, labelW - 4.0f, 12.0f},
                  label, kText, 8.0f, Align::Left, true);
         }
@@ -197,7 +200,8 @@ namespace mc::modules {
             "Escで閉じる";
         const float hintW = measureText(hint, 9.0f) + 12.0f;
         const Rect hintRect{(screenSize.w - hintW) / 2.0f, 6.0f, hintW, 16.0f};
-        fillRect(hintRect, kPlate);
+        uikit::roundedBox(hintRect, kPlate, uikit::kBorder, 1.0f,
+                       uikit::kRadiusRow);
         text(hintRect, hint, kText, 9.0f, Align::Center, true);
     }
 

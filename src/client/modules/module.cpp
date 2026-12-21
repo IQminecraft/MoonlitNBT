@@ -116,7 +116,13 @@ namespace mc::modules {
         switch (type) {
             case SettingType::Action: return "実行 >";
             case SettingType::Bool: return asBool() ? "true" : "false";
-            case SettingType::Int: return std::format("{}", asInt());
+            case SettingType::Int: {
+                if (intLabel) {
+                    std::string label = intLabel(asInt());
+                    if (!label.empty()) return label;
+                }
+                return std::format("{}", asInt());
+            }
             case SettingType::Float: return std::format("{:.2f}", asFloat());
             case SettingType::Enum: {
                 const int i = enumIndex();
@@ -265,12 +271,18 @@ namespace mc::modules {
         return nullptr;
     }
 
-    std::vector<IModule*> ModuleMgr::inCategory(Category c) const {
-        std::vector<IModule*> out;
-        for (const auto& m : modules_) {
-            if (m->category() == c) out.push_back(m.get());
+    const std::vector<IModule*>& ModuleMgr::inCategory(Category c) const {
+        if (categoryCacheDirty_) {
+            for (auto& list : categoryCache_) list.clear();
+            for (const auto& m : modules_) {
+                categoryCache_[static_cast<std::size_t>(m->category())]
+                    .push_back(m.get());
+            }
+            categoryCacheDirty_ = false;
         }
-        return out;
+        const auto i = static_cast<std::size_t>(c);
+        static const std::vector<IModule*> kEmpty;
+        return i < std::size(categoryCache_) ? categoryCache_[i] : kEmpty;
     }
 
     void ModuleMgr::tick() {
@@ -344,6 +356,7 @@ namespace mc::modules {
     void ModuleMgr::clear() {
         // Reverse order, so a module that depends on another is torn down first.
         while (!modules_.empty()) modules_.pop_back();
+        categoryCacheDirty_ = true;
     }
 
     std::string ModuleMgr::report() const {

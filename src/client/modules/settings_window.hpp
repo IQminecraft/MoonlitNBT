@@ -9,23 +9,18 @@
 // closes the ClickGui when the menu frame runs, and closes this window
 // when a world scene renders.
 //
-// Layout (2026-12-21 refresh, shared with the ClickGui): a category
-// sidebar on the left (Visual / World / Misc -- empty categories are
-// omitted), the selected category's module list on the right, and a
-// detail page per module (click a module name; "< 戻る" or Esc goes
-// back). The ON/off pill on each row toggles without leaving the list;
-// press-to-open rows show "開く" instead of ON/off, and a
-// world-required module is greyed out here (its detail page still
-// opens so its settings can be prepared before entering a world).
+// The panel itself (sidebar + module list + detail page, mock:
+// Space she-ding-uimotuku) is the shared implementation in
+// ui_common.hpp, identical to the ClickGui's; this class only owns
+// the open/close state and the menu-mode host rules (press-to-open
+// and ClickGui rows open their detail page here, world-required
+// modules are greyed 入場後, Insert closes).
 //
 // Not an IModule: it must not appear as a row in either UI, and its
 // open/close state is owned by the menu frame, not by a keybind toggle
 // through ModuleMgr (Insert on the menu is routed here by the bridge).
 //
-#include "module.hpp"
-
-#include "../draw/draw.hpp"
-#include "../draw/input.hpp"
+#include "ui_common.hpp"
 
 namespace mc::modules {
 
@@ -37,11 +32,14 @@ namespace mc::modules {
         void setOpen(bool open);
         void toggle() { setOpen(!open_); }
 
-        // Draw + inline input, called from the menu frame while open.
+        // Draw + inline input, called once per menu frame while open.
+        // The recorded commands are snapshotted by the bridge and
+        // replayed at every flushText of the pass (draw-only, above
+        // each game screen) instead of rebuilding the panel there --
+        // rebuilding cost several ~1 ms game text-measure calls per
+        // flushText and made the settings feel heavy.
         // With handleInput=false this only re-queues the panel's draw
-        // commands (no clicks, drag, wheel or fade advance): the bridge
-        // does that at every flushText of the menu pass so the panel is
-        // re-drawn above each game screen that renders after it.
+        // commands (fallback path; no clicks, drag, wheel or fade).
         void render(bool handleInput = true);
 
         // Key events while open (bridge drains them before module
@@ -53,41 +51,8 @@ namespace mc::modules {
     private:
         SettingsWindow() = default;
 
-        // Right-pane content height (list or detail), for panel sizing
-        // and scrolling.
-        [[nodiscard]] float contentHeight() const;
-        void drawSidebar(const draw::Rect& body, const gameinput::State& in,
-                         bool handleInput, float alpha);
-        void drawModuleList(const draw::Rect& pane, const gameinput::State& in,
-                            bool handleInput, float alpha);
-        void drawDetail(const draw::Rect& pane, const gameinput::State& in,
-                        bool handleInput, float alpha);
-        // ON/off (or 開く / unavailable) pill; returns true when a click
-        // on it was consumed. `menu` = main-menu rules (ClickGui row
-        // cannot toggle here).
-        bool drawPill(IModule& module, const draw::Rect& pill,
-                      const gameinput::State& in, bool handleInput,
-                      float alpha);
-        void drawSettings(IModule& module, float x, float y, float width,
-                          const gameinput::State& in, float* outHeight,
-                          bool handleInput, float alpha);
-        void openDetail(IModule* module);
-        void closeDetail();
-
-        bool     open_{false};
-        bool     initialised_{false};
-        float    x_{0.0f};
-        float    y_{0.0f};
-        float    scroll_{0.0f};
-        bool     dragging_{false};
-        float    dragOffsetX_{0.0f};
-        float    dragOffsetY_{0.0f};
-        Category category_{Category::Visual};
-        IModule* detail_{};  // nullptr = module list
-        bool     listeningKey_{false};
-        IModule* keybindTarget_{};
-        std::string listeningBind_;  // .bind name being captured
-        float    openFrames_{0.0f};
+        bool open_{false};
+        uikit::PanelState state_;
     };
 
 } // namespace mc::modules

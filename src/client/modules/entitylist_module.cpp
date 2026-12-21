@@ -16,6 +16,7 @@
 #include "../itemreg.hpp"
 #include "../player.hpp"
 #include "clickgui.hpp"
+#include "ui_common.hpp"
 #include "hud_editor.hpp"
 #include "itemlist_module.hpp"
 #include "blocknbtkeys_module.hpp"
@@ -41,16 +42,16 @@ namespace mc::modules {
         constexpr float kCloseW    = 18.0f;
         constexpr float kIconBox   = 16.0f;
 
-        constexpr draw::Color kPanel  = draw::Color::rgba(0x101218FF);
-        constexpr draw::Color kTitle  = draw::Color::rgba(0x24304AFF);
-        constexpr draw::Color kBorder = draw::Color::rgba(0x4A5568FF);
-        constexpr draw::Color kField  = draw::Color::rgba(0x080A0EFF);
-        constexpr draw::Color kRow    = draw::Color::rgba(0x1A1F2AFF);
-        constexpr draw::Color kHover  = draw::Color::rgba(0x2B3750FF);
-        constexpr draw::Color kSel    = draw::Color::rgba(0x1F5F8AFF);
+        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418F2);
+        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22F5);
+        constexpr draw::Color kBorder = draw::Color::rgba(0x3E5C48FF);
+        constexpr draw::Color kField  = draw::Color::rgba(0x0D1117FF);
+        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028CC);
+        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EF0);
+        constexpr draw::Color kSel    = draw::Color::rgba(0x2E7D4FF2);
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
-        constexpr draw::Color kDim    = draw::Color::rgba(0x6E778CFF);
-        constexpr draw::Color kAccent = draw::Color::rgba(0x4FC3F7FF);
+        constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
+        constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);
         constexpr draw::Color kBad    = draw::Color::rgba(0xE57373FF);
 
         EntityList* g_instance = nullptr;
@@ -605,20 +606,27 @@ namespace mc::modules {
         const auto L = computeLayout(vs);
         const auto& in = gameinput::state();
 
-        fillRect(L.panel, kPanel);
-        strokeRect(L.panel, kBorder, 1.0f);
+        // Mock chrome (ui_common): rounded panel, title strip with
+        // top corners only, accent rule under the title.
+        uikit::roundedBox(L.panel, kPanel, kBorder, 1.0f, uikit::kRadiusPanel);
 
-        fillRect(L.title, kTitle);
+        fillRoundedRect(Rect{L.title.x + 1.0f, L.title.y + 1.0f,
+                             L.title.w - 2.0f, L.title.h - 1.0f},
+                        kTitle, uikit::kRadiusPanel - 1.0f, Corners::Top);
+        fillRect(Rect{L.title.x + 1.0f, L.title.bottom() - 1.0f,
+                      L.title.w - 2.0f, 1.0f},
+                 kAccent);
         text(Rect{L.title.x + 4.0f, L.title.y, L.title.w - kCloseW - 6.0f, L.title.h},
              std::format("Entities ({})", loaded_ ? all_.size() : 0), kText,
              kTitleSize, Align::Left, false);
         const bool closeHover = L.close.contains(in.mouseX, in.mouseY);
-        if (closeHover) fillRect(L.close, kHover);
+        if (closeHover) fillRoundedRect(L.close, kHover, uikit::kRadiusControl);
         text(L.close, "x", closeHover ? kText : kDim, kTitleSize, Align::Center,
              false);
 
-        fillRect(L.search, kField);
-        strokeRect(L.search, searchFocused_ ? kAccent : kBorder, 1.0f);
+        uikit::roundedBox(L.search, kField,
+                       searchFocused_ ? kAccent : kBorder, 1.0f,
+                       uikit::kRadiusControl);
         const Rect searchText{L.search.x + 4.0f, L.search.y, L.search.w - 8.0f,
                               L.search.h};
         if (filter_.empty() && !searchFocused_) {
@@ -648,10 +656,9 @@ namespace mc::modules {
                                L.list.w, kRowH};
                 const bool hover = row.contains(in.mouseX, in.mouseY);
                 if (idx == selectedIndex_) {
-                    fillRect(row, kSel);
-                    strokeRect(row, kAccent, 1.0f);
+                    fillRoundedRect(row, kSel, uikit::kRadiusControl);
                 } else if (hover) {
-                    fillRect(row, kHover);
+                    fillRoundedRect(row, kHover, uikit::kRadiusControl);
                 }
 
                 // Spawn-egg icon for spawnable types (aux = numeric id).
@@ -689,11 +696,11 @@ namespace mc::modules {
             const float thumbY = L.list.y + (L.list.h - thumbH) *
                                                 (static_cast<float>(scroll_) /
                                                  static_cast<float>(maxS));
-            fillRect(Rect{trackX, thumbY, 4.0f, thumbH}, kAccent);
+            fillRoundedRect(Rect{trackX, thumbY, 4.0f, thumbH}, kAccent, 2.0f);
         }
 
         // Footer: selection / flash + legend.
-        fillRect(L.footer, Color::rgba(0x0A0C10FF));
+        fillRoundedRect(L.footer, kTitle, uikit::kRadiusControl);
         const bool flashOn = !flash_.empty() && GetTickCount64() < flashUntil_;
         const Entry* sel = selectedEntry();
         const std::string first =

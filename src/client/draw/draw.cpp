@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <unordered_map>
 
 namespace mc::draw {
     namespace {
@@ -31,6 +32,9 @@ namespace mc::draw {
         bool                  g_ready{false};
         bool                  g_overflowLogged{false};
         std::size_t           g_lastFlushed{0};
+        std::vector<Command>  g_snapshot;
+        bool                  g_snapshotValid{false};
+        std::unordered_map<std::string, float> g_measureCache;
 
         // The ONE conversion between design units and game units.
         [[nodiscard]] float uiScaleFor(const Size& screen) noexcept {
@@ -54,7 +58,10 @@ namespace mc::draw {
                     log::warn("draw: コマンドキューが上限に達しました (古いフレームを破棄)");
                     g_overflowLogged = true;
                 }
-                g_commands.erase(g_commands.begin());
+                // Drop a chunk, not one element: erase(begin) is O(n)
+                // and doing it per command made a full queue quadratic.
+                g_commands.erase(g_commands.begin(),
+                                 g_commands.begin() + 512);
             }
             g_commands.push_back(std::move(c));
         }
@@ -162,12 +169,44 @@ namespace mc::draw {
         g_commands.clear();
     }
 
+    void snapshotQueue() {
+        std::scoped_lock lock(g_mutex);
+        g_snapshot = g_commands;
+        g_snapshotValid = true;
+    }
+
+    bool replaySnapshot() {
+        std::scoped_lock lock(g_mutex);
+        if (!g_snapshotValid) return false;
+        g_commands = g_snapshot;
+        return true;
+    }
+
+    void clearSnapshot() {
+        std::scoped_lock lock(g_mutex);
+        g_snapshot.clear();
+        g_snapshotValid = false;
+    }
+
+    std::size_t queuedCount() {
+        std::scoped_lock lock(g_mutex);
+        return g_commands.size();
+    }
+
+    std::size_t snapshotCount() {
+        std::scoped_lock lock(g_mutex);
+        return g_snapshotValid ? g_snapshot.size() : 0;
+    }
+
     void shutdown() {
         // The process is unloading the client: drop the cached ItemStacks WITHOUT
         // calling game code (the items may already be gone).
         backend::releaseItems(false);
         std::scoped_lock lock(g_mutex);
         g_commands.clear();
+        g_snapshot.clear();
+        g_snapshotValid = false;
+        g_measureCache.clear();
         g_ready = false;
         g_screen = {};
         g_scale = 1.0f;
@@ -195,41 +234,67 @@ namespace mc::draw {
         push(std::move(c));
     }
 
+    namespace {
+        // One rounded-rect implementation for the normal and overlay
+        // (above-icons) phases. Horizontal strips: full width through
+        // the middle, inset by the circle equation inside the corner
+        // bands. The strip step is ADAPTIVE (at most ~5 strips per
+        // corner band): the old fixed 1px step turned every pill
+        // (radius = h/2) into h fill commands and every rounded box
+        // into twice that, which multiplied the per-flush fill count
+        // of the settings panel several-fold when rounded corners
+        // landed. At uiScale <= 1 a <=2 design-unit step is at most
+        // ~1 game pixel of stepping on the corner curve.
+        void fillRoundedImpl(const Rect& r, Color color, float radius,
+                             Corners corners, bool overlay) {
+            if (r.w <= 0.0f || r.h <= 0.0f) return;
+            const auto emit = [overlay](const Rect& strip, Color c) {
+                if (overlay) fillRectOverlay(strip, c);
+                else fillRect(strip, c);
+            };
+            const float rad =
+                std::clamp(radius, 0.0f, std::min(r.w, r.h) * 0.5f);
+            if (rad < 0.75f) {
+                emit(r, color);
+                return;
+            }
+            const bool roundTop = corners != Corners::Bottom;
+            const bool roundBottom = corners != Corners::Top;
+            const float step = std::max(1.0f, rad / 5.0f);
+            float y = r.y;
+            while (y < r.bottom() - 0.01f) {
+                const bool inTop = roundTop && y < r.y + rad - 0.01f;
+                const bool inBottom =
+                    roundBottom && y >= r.bottom() - rad - 0.01f;
+                if (!inTop && !inBottom) {
+                    const float midBottom =
+                        roundBottom ? r.bottom() - rad : r.bottom();
+                    emit(Rect{r.x, y, r.w, midBottom - y}, color);
+                    y = midBottom;
+                    continue;
+                }
+                float stripH = std::min(step, r.bottom() - y);
+                if (inTop) stripH = std::min(stripH, r.y + rad - y);
+                const float midY = y + stripH * 0.5f;
+                const float dy = inTop ? (r.y + rad) - midY
+                                       : midY - (r.bottom() - rad);
+                const float inset =
+                    rad - std::sqrt(std::max(0.0f, rad * rad - dy * dy));
+                emit(Rect{r.x + inset, y, r.w - inset * 2.0f, stripH},
+                     color);
+                y += stripH;
+            }
+        }
+    } // namespace
+
     void fillRoundedRect(const Rect& r, Color color, float radius,
                          Corners corners) {
-        if (r.w <= 0.0f || r.h <= 0.0f) return;
-        const float rad =
-            std::clamp(radius, 0.0f, std::min(r.w, r.h) * 0.5f);
-        if (rad < 0.75f) {
-            fillRect(r, color);
-            return;
-        }
-        const bool roundTop = corners != Corners::Bottom;
-        const bool roundBottom = corners != Corners::Top;
-        // Horizontal strips: full width through the middle, inset
-        // by the circle equation inside the corner bands.
-        float y = r.y;
-        while (y < r.bottom() - 0.01f) {
-            const bool inTop = roundTop && y < r.y + rad;
-            const bool inBottom =
-                roundBottom && y + 1.0f > r.bottom() - rad;
-            if (!inTop && !inBottom) {
-                const float midBottom =
-                    roundBottom ? r.bottom() - rad : r.bottom();
-                fillRect(Rect{r.x, y, r.w, midBottom - y}, color);
-                y = midBottom;
-                continue;
-            }
-            const float stripH = std::min(1.0f, r.bottom() - y);
-            const float midY = y + stripH * 0.5f;
-            const float dy = inTop ? (r.y + rad) - midY
-                                   : midY - (r.bottom() - rad);
-            const float inset =
-                rad - std::sqrt(std::max(0.0f, rad * rad - dy * dy));
-            fillRect(Rect{r.x + inset, y, r.w - inset * 2.0f, stripH},
-                     color);
-            y += stripH;
-        }
+        fillRoundedImpl(r, color, radius, corners, false);
+    }
+
+    void fillRoundedRectOverlay(const Rect& r, Color color, float radius,
+                                Corners corners) {
+        fillRoundedImpl(r, color, radius, corners, true);
     }
 
     void fillRectOverlay(const Rect& r, Color color) {
@@ -308,11 +373,37 @@ namespace mc::draw {
 
     float measureText(std::string_view str, float size) {
         if (str.empty()) return 0.0f;
+        // Cache first (see draw.hpp): the same names/badges/descriptions
+        // are measured every frame and a game measure is ~1 ms. The
+        // result is in DESIGN units, so a uiScale change does not
+        // invalidate it. Key includes the size (HUD editor resize).
+        std::string key(str);
+        key += '@';
+        key += std::to_string(static_cast<int>(size * 10.0f));
+        {
+            std::scoped_lock lock(g_mutex);
+            if (const auto it = g_measureCache.find(key);
+                it != g_measureCache.end()) {
+                return it->second;
+            }
+        }
         const float s = uiScale();
         // The game's measure runs on the GAME font size; the answer is then
         // returned in DESIGN units so it can be compared with a Rect from the
         // same module.
-        return backend::measure(str, size * s) / s;
+        const float measured = backend::measure(str, size * s);
+        if (measured < 0.0f) {
+            // No font captured yet: estimate, and do NOT cache it --
+            // the first real measurement must replace it.
+            return static_cast<float>(str.size()) * size * 0.55f;
+        }
+        const float width = measured / s;
+        {
+            std::scoped_lock lock(g_mutex);
+            if (g_measureCache.size() >= 1024) g_measureCache.clear();
+            g_measureCache.emplace(std::move(key), width);
+        }
+        return width;
     }
 
     float lineHeight(float size) {

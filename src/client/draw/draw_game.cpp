@@ -1194,28 +1194,42 @@ namespace mc::draw::backend {
 
     float measure(std::string_view text, float size) {
         if (text.empty()) return 0.0f;
-        if (g_haveTemplate) {
-            void* font = nullptr;
-            std::memcpy(&font, g_textTemplate, sizeof(font));
-            if (font) {
-                void** vt = vtableOf(font);
-                void* fn = nullptr;
-                if (vt && mem::safeRead(vt + 6, &fn, sizeof(fn)) && executableInModule(fn)) {
-                    const GameStringView view{text.data(), text.size()};
-                    // showColorSymbol=true: the string may contain § codes, whose
-                    // width must not be counted (same flag the draw path uses).
-                    const float len = reinterpret_cast<GetLineLengthFn>(fn)(font, &view, size / 9.0f,
-                                                                           true);
-                    if (g_measureLogs < 10) {
-                        ++g_measureLogs;
-                        log::info("draw: measure '{}' -> {:.2f}", text,
-                                  static_cast<double>(len));
-                    }
-                    if (len > 0.0f && len < 100000.0f) return len;
-                }
+        if (!g_haveTemplate) return -1.0f;  // caller estimates, uncached
+        void* font = nullptr;
+        std::memcpy(&font, g_textTemplate, sizeof(font));
+        if (!font) return -1.0f;
+        // Resolve GetLineLength ONCE per font pointer. The old code ran
+        // vtableOf + safeRead(vt+6) + executableInModule on EVERY call --
+        // each a VirtualQuery(+ReadProcessMemory) pair -- on top of the
+        // game measure call itself (~1 ms measured). The UIs measure the
+        // same strings every frame (draw::measureText now caches the
+        // results too), so this validation must not repeat for an answer
+        // that cannot change while the font pointer is the same. Same
+        // caching rule as plausibleFont()/contextUsable() above.
+        static void* s_font = nullptr;
+        static GetLineLengthFn s_fn = nullptr;
+        if (font != s_font) {
+            s_font = font;
+            s_fn = nullptr;
+            void** vt = vtableOf(font);
+            void* fn = nullptr;
+            if (vt && mem::safeRead(vt + 6, &fn, sizeof(fn)) &&
+                executableInModule(fn)) {
+                s_fn = reinterpret_cast<GetLineLengthFn>(fn);
             }
         }
-        return static_cast<float>(text.size()) * size * 0.55f;
+        if (!s_fn) return -1.0f;
+        const GameStringView view{text.data(), text.size()};
+        // showColorSymbol=true: the string may contain § codes, whose
+        // width must not be counted (same flag the draw path uses).
+        const float len = s_fn(font, &view, size / 9.0f, true);
+        if (g_measureLogs < 10) {
+            ++g_measureLogs;
+            log::info("draw: measure '{}' -> {:.2f}", text,
+                      static_cast<double>(len));
+        }
+        if (len > 0.0f && len < 100000.0f) return len;
+        return -1.0f;
     }
 
     float lineHeight(float size) { return size + 3.0f; }

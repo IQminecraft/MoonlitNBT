@@ -72,6 +72,9 @@ namespace mc::modules {
         // is the [Binds] section, so config save skips the row.
         std::string              bindName;
         std::function<void()>    action;  // SettingType::Action only
+        // Optional Int value label (FlatLayers Biome: "1 (平原 plains)").
+        // Empty return = plain number. Display only; config keeps the int.
+        std::function<std::string(int)> intLabel;
 
         [[nodiscard]] bool  asBool() const noexcept;
         [[nodiscard]] int   asInt() const noexcept;
@@ -293,11 +296,16 @@ namespace mc::modules {
             auto owned = std::make_unique<T>(std::forward<Args>(args)...);
             T* raw = owned.get();
             modules_.push_back(std::move(owned));
+            categoryCacheDirty_ = true;
             return raw;
         }
 
         [[nodiscard]] IModule* find(std::string_view name) noexcept;
-        [[nodiscard]] std::vector<IModule*> inCategory(Category c) const;
+        // Cached per-category lists (rebuilt only when a module is
+        // added/cleared). The settings UIs ask this several times per
+        // frame (sidebar + list + sizing); allocating a fresh vector
+        // each time was part of the settings-window frame cost.
+        [[nodiscard]] const std::vector<IModule*>& inCategory(Category c) const;
         [[nodiscard]] const std::vector<std::unique_ptr<IModule>>& all() const noexcept {
             return modules_;
         }
@@ -322,6 +330,9 @@ namespace mc::modules {
     private:
         ModuleMgr() = default;
         std::vector<std::unique_ptr<IModule>> modules_;
+        mutable std::vector<IModule*> categoryCache_[
+            static_cast<std::size_t>(Category::Count)];
+        mutable bool categoryCacheDirty_{true};
     };
 
 } // namespace mc::modules

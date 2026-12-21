@@ -12,6 +12,7 @@
 #include "../item_finder.hpp"
 #include "../player.hpp"
 #include "clickgui.hpp"
+#include "ui_common.hpp"
 #include "entitylist_module.hpp"
 #include "hud_editor.hpp"
 #include "blocknbtkeys_module.hpp"
@@ -44,15 +45,15 @@ namespace mc::modules {
         constexpr std::size_t   kMaxCurrentEntries = 64;
         constexpr std::size_t   kMaxValueChars     = 160;
 
-        constexpr draw::Color kPanel  = draw::Color::rgba(0x101218FF);
-        constexpr draw::Color kTitle  = draw::Color::rgba(0x24304AFF);
-        constexpr draw::Color kBorder = draw::Color::rgba(0x4A5568FF);
-        constexpr draw::Color kRow    = draw::Color::rgba(0x1A1F2AFF);
-        constexpr draw::Color kHover  = draw::Color::rgba(0x2B3750FF);
-        constexpr draw::Color kSection = draw::Color::rgba(0x141B2AFF);
+        constexpr draw::Color kPanel  = draw::Color::rgba(0x101418F2);
+        constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22F5);
+        constexpr draw::Color kBorder = draw::Color::rgba(0x3E5C48FF);
+        constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028CC);
+        constexpr draw::Color kHover  = draw::Color::rgba(0x26313EF0);
+        constexpr draw::Color kSection = draw::Color::rgba(0x22392CF0);
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
-        constexpr draw::Color kDim    = draw::Color::rgba(0x6E778CFF);
-        constexpr draw::Color kAccent = draw::Color::rgba(0x4FC3F7FF);
+        constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
+        constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);
         constexpr draw::Color kGood   = draw::Color::rgba(0x8CE99AFF);
         constexpr draw::Color kWarn   = draw::Color::rgba(0xFFB74DFF);
 
@@ -677,16 +678,22 @@ namespace mc::modules {
         const auto L = computeLayout(vs);
         const auto& in = gameinput::state();
 
-        fillRect(L.panel, kPanel);
-        strokeRect(L.panel, kBorder, 1.0f);
+        // Mock chrome (ui_common): rounded panel, title strip with
+        // top corners only, accent rule under the title.
+        uikit::roundedBox(L.panel, kPanel, kBorder, 1.0f, uikit::kRadiusPanel);
 
-        fillRect(L.title, kTitle);
+        fillRoundedRect(Rect{L.title.x + 1.0f, L.title.y + 1.0f,
+                             L.title.w - 2.0f, L.title.h - 1.0f},
+                        kTitle, uikit::kRadiusPanel - 1.0f, Corners::Top);
+        fillRect(Rect{L.title.x + 1.0f, L.title.bottom() - 1.0f,
+                      L.title.w - 2.0f, 1.0f},
+                 kAccent);
         text(Rect{L.title.x + 4.0f, L.title.y, L.title.w - kCloseW - 6.0f,
                   L.title.h},
              "NbtKeys（手持ちアイテムのNBTキー）", kText, kTitleSize,
              Align::Left, false);
         const bool closeHover = L.close.contains(in.mouseX, in.mouseY);
-        if (closeHover) fillRect(L.close, kHover);
+        if (closeHover) fillRoundedRect(L.close, kHover, uikit::kRadiusControl);
         text(L.close, "x", closeHover ? kText : kDim, kTitleSize,
              Align::Center, false);
 
@@ -731,13 +738,13 @@ namespace mc::modules {
                                 L.list.y + static_cast<float>(r) * kRowH,
                                 L.list.w, kRowH};
                 if (row.header) {
-                    fillRect(rect, kSection);
+                    fillRoundedRect(rect, kSection, uikit::kRadiusControl);
                     text(Rect{rect.x + 4.0f, rect.y, rect.w - 8.0f, rect.h},
                          row.key, kAccent, kTextSize, Align::Left, false);
                     continue;
                 }
                 const bool hover = rect.contains(in.mouseX, in.mouseY);
-                if (hover && !row.snbt.empty()) fillRect(rect, kHover);
+                if (hover && !row.snbt.empty()) fillRoundedRect(rect, kHover, uikit::kRadiusControl);
                 if (row.type.empty() && row.snbt.empty()) {
                     // Note row (aux-only item, undetermined keys, ...):
                     // the text spans the whole row.
@@ -794,11 +801,11 @@ namespace mc::modules {
             const float thumbY = L.list.y + (L.list.h - thumbH) *
                                                 (static_cast<float>(scroll_) /
                                                  static_cast<float>(maxS));
-            fillRect(Rect{trackX, thumbY, 4.0f, thumbH}, kAccent);
+            fillRoundedRect(Rect{trackX, thumbY, 4.0f, thumbH}, kAccent, 2.0f);
         }
 
         // Footer: flash message or the copy hint.
-        fillRect(L.footer, Color::rgba(0x0A0C10FF));
+        fillRoundedRect(L.footer, kTitle, uikit::kRadiusControl);
         const bool flashOn = !flash_.empty() && GetTickCount64() < flashUntil_;
         text(Rect{L.footer.x + 4.0f, L.footer.y, L.footer.w - 8.0f,
                   L.footer.h},

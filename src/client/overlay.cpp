@@ -36,8 +36,11 @@ namespace mc::ui {
 
         // Near-black band behind the text. Opaque, so no glyph pixel ever
         // blends with the colour key.
-        constexpr COLORREF kBand       = RGB(24, 24, 28);  // OP_Inventory_plus toast
-        constexpr COLORREF kOkColor    = RGB(90, 255, 120);
+        // Mock toast: rgba(16,20,24) band, #6fcf97 left bar, 10px
+        // corner radius (RoundRect ellipse 20x20).
+        constexpr COLORREF kBand       = RGB(16, 20, 24);
+        constexpr COLORREF kBarColor   = RGB(111, 207, 151);  // #6fcf97
+        constexpr COLORREF kOkColor    = RGB(140, 233, 154);  // #8ce99a
         constexpr COLORREF kFailColor  = RGB(255, 90, 90);
         constexpr COLORREF kInfoColor  = RGB(235, 235, 245);
 
@@ -166,13 +169,22 @@ namespace mc::ui {
 
                 const auto lines = compose(live);
                 const int bandH = static_cast<int>(lines.size()) * lineH + padY * 2;
-                RECT band{0, 0, w, std::min(h, bandH)};
+                const int bandBottom = std::min(h, bandH);
+                // Rounded band (mock toast radius 10px); the colour
+                // key shows through the corners.
                 HBRUSH bandBrush = CreateSolidBrush(kBand);
-                FillRect(mem, &band, bandBrush);
+                HPEN bandPen = CreatePen(PS_SOLID, 1, kBand);
+                HGDIOBJ oldBrush = SelectObject(mem, bandBrush);
+                HGDIOBJ oldPen = SelectObject(mem, bandPen);
+                RoundRect(mem, 0, 0, w, bandBottom, 20, 20);
+                SelectObject(mem, oldBrush);
+                SelectObject(mem, oldPen);
                 DeleteObject(bandBrush);
-                // OP-style green accent bar on the left edge.
-                RECT bar{0, 0, 6, std::min(h, bandH)};
-                HBRUSH barBrush = CreateSolidBrush(RGB(80, 200, 120));
+                DeleteObject(bandPen);
+                // Green accent bar on the left edge, inset so it does
+                // not poke through the rounded corners.
+                RECT bar{0, 10, 4, std::max(10, bandBottom - 10)};
+                HBRUSH barBrush = CreateSolidBrush(kBarColor);
                 FillRect(mem, &bar, barBrush);
                 DeleteObject(barBrush);
 

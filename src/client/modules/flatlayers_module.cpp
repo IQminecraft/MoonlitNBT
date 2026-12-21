@@ -28,6 +28,7 @@
 #include "../draw/input.hpp"
 #include "../game_profile.hpp"
 #include "config.hpp"
+#include "ui_common.hpp"
 
 namespace mc::modules {
     namespace {
@@ -238,37 +239,13 @@ namespace mc::modules {
         constexpr float kBtnW    = 16.0f;
         constexpr float kCountW  = 34.0f;
         constexpr float kTextSz  = 9.0f;
-        constexpr draw::Color kRow     = draw::Color::rgba(0x1A2028CC);
-        constexpr draw::Color kRowHov  = draw::Color::rgba(0x26313EF0);
-        constexpr draw::Color kField   = draw::Color::rgba(0x0D1117FF);
-        constexpr draw::Color kFocus   = draw::Color::rgba(0x2B4A3AFF);
-        constexpr draw::Color kText    = draw::Color::rgba(0xE8ECF4FF);
-        constexpr draw::Color kDim     = draw::Color::rgba(0x98A2B4FF);
-        constexpr draw::Color kAccent  = draw::Color::rgba(0x6FCF97FF);
-        constexpr draw::Color kWarn    = draw::Color::rgba(0xFFB74DFF);
-        constexpr draw::Color kBorder  = draw::Color::rgba(0x3E5C48FF);
-
-        draw::Color fade(draw::Color c, float a) {
-            return c.withAlpha(c.a * a);
-        }
-
-        // One small button; returns true on a consumed left click.
+        // Palette / button / fade are the shared ui_common ones
+        // (mock colours and radii); only the editor metrics are local.
+        using uikit::fade;
         bool button(const draw::Rect& r, const char* label, float alpha,
                     bool handleInput, bool enabledBtn = true) {
-            const auto& in = gameinput::state();
-            const bool hover = enabledBtn && r.contains(in.mouseX, in.mouseY);
-            draw::fillRoundedRect(r, fade(kBorder, alpha), 5.0f);
-            draw::fillRoundedRect(
-                draw::Rect{r.x + 1.0f, r.y + 1.0f, r.w - 2.0f, r.h - 2.0f},
-                fade(hover ? kRowHov : kRow, alpha), 4.0f);
-            draw::text(r, label,
-                       fade(enabledBtn ? kText : kDim, alpha), kTextSz,
-                       draw::Align::Center, false);
-            if (handleInput && hover && gameinput::leftClickAvailable()) {
-                gameinput::consumeLeftClick();
-                return true;
-            }
-            return false;
+            return uikit::button(r, label, alpha, handleInput, enabledBtn,
+                              kTextSz);
         }
 
     } // namespace
@@ -286,8 +263,25 @@ namespace mc::modules {
         setPreWorldBadge("※ワールド生成前にON必須");
         // Default: ClassicFlat, so enabling alone is a sane start.
         loadPreset(0);
-        addInt("Biome", &biomeId_, 0, 255,
-               "biome_id (1=平原, 2=砂漠, 3=山岳, 12=雪原, 24=海)");
+        auto& biome = addInt("Biome", &biomeId_, 0, 255,
+                             "biome_id (1=平原, 2=砂漠, 3=山岳, 12=雪原, "
+                             "24=海)");
+        // Name display next to the id (mock: "1 (平原 plains)").
+        // Only the ids documented above are named; anything else
+        // stays a plain number rather than guessing a biome table.
+        biome.intLabel = [](int id) -> std::string {
+            const char* name = nullptr;
+            switch (id) {
+                case 1:  name = "平原 plains"; break;
+                case 2:  name = "砂漠 desert"; break;
+                case 3:  name = "山岳 mountains"; break;
+                case 12: name = "雪原 snowy"; break;
+                case 24: name = "海 ocean"; break;
+                default: break;
+            }
+            if (!name) return {};
+            return std::to_string(id) + " (" + name + ")";
+        };
         publishJson();
     }
 
@@ -509,19 +503,20 @@ namespace mc::modules {
         // ---- status line
         const std::string err = validationError();
         std::string status;
-        draw::Color statusColor = kAccent;
+        draw::Color statusColor = uikit::kAccent;
         if (!supported()) {
             status = "無効: このビルドは未対応 (1.26.71.01のみ)";
-            statusColor = kWarn;
+            statusColor = uikit::kWarn;
         } else if (!err.empty()) {
             status = "不正: " + err;
-            statusColor = kWarn;
+            statusColor = uikit::kWarn;
         } else {
             int total = 0;
             for (const auto& l : layers_) total += l.count;
             status = std::to_string(layers_.size()) + " レイヤー / 合計 " +
                      std::to_string(total) + " 段 / biome " +
-                     std::to_string(biomeId_) +
+                     (findSetting("Biome") ? findSetting("Biome")->valueText()
+                                           : std::to_string(biomeId_)) +
                      (enabled() ? " / ON" : " / OFF");
         }
         draw::text(draw::Rect{x, cy, width, kRowH}, status,
@@ -539,7 +534,7 @@ namespace mc::modules {
         }
         draw::text(draw::Rect{x + kBtnW + 2, cy, 110.0f, kRowH},
                    all[static_cast<std::size_t>(presetIndex_)].name,
-                   fade(kText, alpha), kTextSz, draw::Align::Left, false);
+                   fade(uikit::kText, alpha), kTextSz, draw::Align::Left, false);
         if (button(draw::Rect{x + kBtnW + 114, cy, kBtnW, kRowH - 2}, ">",
                    alpha, handleInput)) {
             commitTextEdit();
@@ -559,7 +554,7 @@ namespace mc::modules {
         // ---- header
         draw::text(draw::Rect{x, cy, width, kRowH},
                    "レイヤー (下→上)   ブロックid        count",
-                   fade(kDim, alpha), kTextSz, draw::Align::Left, false);
+                   fade(uikit::kTextDim, alpha), kTextSz, draw::Align::Left, false);
         cy += kRowH;
 
         // ---- layer rows
@@ -570,20 +565,17 @@ namespace mc::modules {
             Layer& layer = layers_[static_cast<std::size_t>(i)];
             const draw::Rect row{x, cy, width, kRowH - 2};
             draw::text(draw::Rect{x, cy, 20.0f, kRowH},
-                       std::to_string(i + 1), fade(kDim, alpha), kTextSz,
+                       std::to_string(i + 1), fade(uikit::kTextDim, alpha), kTextSz,
                        draw::Align::Right, false);
 
             // block id field
             const draw::Rect field{x + 22.0f, cy, fieldW, kRowH - 2};
             const bool blockFocus = focusIndex_ == i && !focusCount_;
-            draw::fillRoundedRect(field, fade(kBorder, alpha), 5.0f);
-            draw::fillRoundedRect(
-                draw::Rect{field.x + 1.0f, field.y + 1.0f, field.w - 2.0f,
-                           field.h - 2.0f},
-                fade(blockFocus ? kFocus : kField, alpha), 4.0f);
+            uikit::roundedBox(field, blockFocus ? uikit::kFocus : uikit::kField,
+                           uikit::kBorder, alpha, uikit::kRadiusControl);
             draw::text(draw::Rect{field.x + 3, cy, field.w - 6, kRowH},
                        layer.block + (blockFocus ? "_" : ""),
-                       fade(validBlockId(layer.block) ? kText : kWarn,
+                       fade(validBlockId(layer.block) ? uikit::kText : uikit::kWarn,
                             alpha),
                        kTextSz, draw::Align::Left, false);
             if (handleInput && field.contains(in.mouseX, in.mouseY) &&
@@ -604,15 +596,13 @@ namespace mc::modules {
             bx += kBtnW + 2.0f;
             const draw::Rect countField{bx, cy, kCountW, kRowH - 2};
             const bool countFocus = focusIndex_ == i && focusCount_;
-            draw::fillRoundedRect(countField, fade(kBorder, alpha), 5.0f);
-            draw::fillRoundedRect(
-                draw::Rect{countField.x + 1.0f, countField.y + 1.0f,
-                           countField.w - 2.0f, countField.h - 2.0f},
-                fade(countFocus ? kFocus : kField, alpha), 4.0f);
+            uikit::roundedBox(countField,
+                           countFocus ? uikit::kFocus : uikit::kField, uikit::kBorder,
+                           alpha, uikit::kRadiusControl);
             draw::text(countField,
                        countFocus ? countText_ + "_"
                                   : std::to_string(layer.count),
-                       fade(kText, alpha), kTextSz, draw::Align::Center,
+                       fade(uikit::kText, alpha), kTextSz, draw::Align::Center,
                        false);
             if (handleInput && countField.contains(in.mouseX, in.mouseY) &&
                 gameinput::leftClickAvailable()) {
@@ -680,12 +670,12 @@ namespace mc::modules {
         };
         for (const char* note : notes) {
             draw::text(draw::Rect{x, cy, width, 13.0f}, note,
-                       fade(kDim, alpha), 8.5f, draw::Align::Left, false);
+                       fade(uikit::kTextDim, alpha), 8.5f, draw::Align::Left, false);
             cy += 13.0f;
         }
         draw::text(draw::Rect{x, cy, width, 13.0f},
                    "そのワールドも書き換わります。未知idは代替ブロック化。",
-                   fade(kDim, alpha), 8.5f, draw::Align::Left, false);
+                   fade(uikit::kTextDim, alpha), 8.5f, draw::Align::Left, false);
     }
 
 } // namespace mc::modules

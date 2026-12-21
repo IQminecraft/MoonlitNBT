@@ -17,8 +17,8 @@ namespace mc::modules {
         constexpr float kTextSize = 9.0f;
 
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
-        constexpr draw::Color kDim    = draw::Color::rgba(0x96A0B4FF);
-        constexpr draw::Color kAccent = draw::Color::rgba(0x4FC3F7FF);
+        constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
+        constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);  // mock green
         constexpr draw::Color kBar    = draw::Color::rgba(0x14161CD0);
         constexpr draw::Color kShadow = draw::Color::rgba(0x000000A0);
 
@@ -100,8 +100,9 @@ namespace mc::modules {
                          padX * 2.0f + nameW + 6.0f * scale + verW,
                          lineH + 2.0f * scale};
         watermarkRect_ = plate;
-        fillRect(plate, kBar);
-        fillRect(Rect{x, y, 1.5f * scale, plate.h}, kAccent);
+        fillRoundedRect(plate, kBar, 6.0f * scale);
+        fillRoundedRect(Rect{x, y, 1.5f * scale, plate.h}, kAccent,
+                        0.75f * scale);
 
         text(Rect{x + padX, y + scale, nameW, lineH}, name, kText,
              (kTextSize + 1.0f) * scale, Align::Left, true);
@@ -145,8 +146,9 @@ namespace mc::modules {
             maxW = std::max(maxW, w);
             const float x = arrayListX_ > 0.0f ? arrayListX_
                                                : screenSize.w - w - 3.0f;
-            fillRect(Rect{x, y, w, lineH}, kBar);
-            fillRect(Rect{x, y, 1.5f * scale, lineH}, kAccent);
+            fillRoundedRect(Rect{x, y, w, lineH}, kBar, 6.0f * scale);
+            fillRoundedRect(Rect{x, y, 1.5f * scale, lineH}, kAccent,
+                            0.75f * scale);
             text(Rect{x + 5.0f * scale, y, w - 6.0f * scale, lineH}, e.name,
                  kText, kTextSize * scale, Align::Left, true);
             y += lineH;

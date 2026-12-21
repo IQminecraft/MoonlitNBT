@@ -849,12 +849,69 @@ namespace mc::renderbridge {
         // immediately before draw::flush (see g_uiSceneDepth above). The
         // settings window replaces the button while open, so the button
         // is never drawn over the panel either.
+        //
+        // The panel/button are BUILT once per menu frame in menuFrame
+        // and snapshotted (draw::snapshotQueue); here the recorded
+        // commands are only replayed. Rebuilding at every flushText
+        // (the old behaviour) multiplied the build cost by the number
+        // of flushText calls in the pass (~3/frame on the title
+        // screen), and each build measured module names/descriptions
+        // through ~1 ms game calls -- that was the "settings is heavy"
+        // report of 2026-12-21. The fallback rebuild stays for the
+        // first pass before any menuFrame ran.
+        std::uint64_t g_menuBuilds = 0;
+        std::uint64_t g_menuReplays = 0;
+        std::uint64_t g_menuBuildUs = 0;
+        std::uint64_t g_menuPerfLastMs = 0;
+        bool g_menuLogNextBuild = false;
+        std::uint64_t g_menuLastBuildUs = 0;
+
         void menuDrawOnly() {
+            if (draw::replaySnapshot()) {
+                ++g_menuReplays;
+                return;
+            }
             auto& settings = modules::SettingsWindow::instance();
             if (settings.isOpen()) {
                 settings.render(false);
             } else {
                 drawMenuButton(g_menuButtonHover.load(std::memory_order_relaxed));
+            }
+        }
+
+        // Snapshot whatever menuFrame just queued (panel or button),
+        // then clear the live queue: flushText replays the snapshot.
+        // Also the settings-build measurement: one always-on log line
+        // on open, and a 5 s summary behind the perf flag.
+        void snapshotMenuUi(bool settingsOpen) {
+            const std::size_t commands = draw::queuedCount();
+            draw::snapshotQueue();
+            draw::clearQueue();
+            if (settingsOpen && g_menuLogNextBuild) {
+                g_menuLogNextBuild = false;
+                log::info("settings: パネル構築 {:.3f}ms commands={} "
+                          "(flushTextでは再利用、再構築しない)",
+                          static_cast<double>(g_menuLastBuildUs) / 1000.0,
+                          commands);
+            }
+            if (mc::perf::enabled()) {
+                const std::uint64_t nowMs = GetTickCount64();
+                if (g_menuPerfLastMs == 0) g_menuPerfLastMs = nowMs;
+                if (nowMs - g_menuPerfLastMs >= 5000) {
+                    log::info("perf/menu: builds={} replays={} "
+                              "buildAvg={:.3f}ms commands={}",
+                              g_menuBuilds, g_menuReplays,
+                              g_menuBuilds
+                                  ? static_cast<double>(g_menuBuildUs) /
+                                        static_cast<double>(g_menuBuilds) /
+                                        1000.0
+                                  : 0.0,
+                              draw::snapshotCount());
+                    g_menuBuilds = 0;
+                    g_menuReplays = 0;
+                    g_menuBuildUs = 0;
+                    g_menuPerfLastMs = nowMs;
+                }
             }
         }
 
@@ -875,6 +932,7 @@ namespace mc::renderbridge {
                 g_gameScreen.store(true, std::memory_order_relaxed);
                 gameinput::setGameScreenActive(true);
                 if (settings.isOpen()) settings.setOpen(false);
+                draw::clearSnapshot();
                 g_menuSinceMs.store(0, std::memory_order_relaxed);
                 return;
             }
@@ -1010,6 +1068,7 @@ namespace mc::renderbridge {
                         (GetAsyncKeyState(gui->keybind()) & 0x8000) != 0;
                     if (down && !s_keybindDown) {
                         settings.setOpen(true);
+                        g_menuLogNextBuild = true;
                         settingsOpen = true;
                         log::info("menu: キーバインドで設定ウィンドウを開きました");
                     }
@@ -1021,17 +1080,30 @@ namespace mc::renderbridge {
             const auto& in = gameinput::state();
 
             if (settingsOpen) {
-                // Input only here. The panel is NOT queued now: menuFrame
-                // runs before the game renders its menu screens, so
-                // anything queued here flushes under their buttons.
-                // detourFlushText re-queues it draw-only at every
-                // flushText of the pass (menuDrawOnly), which is what
-                // puts it on top. The button is hidden while open.
+                // Build (input + draw) once here, then snapshot: the
+                // panel is NOT flushed from this queue (menuFrame runs
+                // before the game renders its menu screens, so anything
+                // flushed now lands under their buttons). detourFlushText
+                // replays the snapshot draw-only at every flushText of
+                // the pass (menuDrawOnly), which puts it on top without
+                // rebuilding it. The button is hidden while open.
+                const std::uint64_t buildStart = mc::perf::nowUs();
                 settings.render(true);
+                ++g_menuBuilds;
+                g_menuLastBuildUs = mc::perf::nowUs() - buildStart;
+                g_menuBuildUs += g_menuLastBuildUs;
+                if (!settings.isOpen()) {
+                    // Closed by this frame's click/Esc: snapshot the
+                    // button instead of the half-drawn panel.
+                    draw::clearQueue();
+                    drawMenuButton(false);
+                    snapshotMenuUi(false);
+                } else {
+                    snapshotMenuUi(true);
+                }
                 reconcilePanelRaw(foreground && in.valid &&
                                   gameinput::pointInBlockedRect(in.mouseX,
                                                                 in.mouseY));
-                draw::clearQueue();
                 return;
             }
             reconcilePanelRaw(false);
@@ -1047,13 +1119,21 @@ namespace mc::renderbridge {
             if (hover && gameinput::leftClickAvailable()) {
                 gameinput::consumeLeftClick();
                 settings.setOpen(true);
+                g_menuLogNextBuild = true;
                 log::info("menu: 設定ボタンで設定ウィンドウを開きました");
+                const std::uint64_t buildStart = mc::perf::nowUs();
                 settings.render(true);
-                draw::clearQueue();
+                ++g_menuBuilds;
+                g_menuLastBuildUs = mc::perf::nowUs() - buildStart;
+                g_menuBuildUs += g_menuLastBuildUs;
+                snapshotMenuUi(settings.isOpen());
                 return;
             }
-            // Drawing deferred to detourFlushText (menuDrawOnly), same
-            // z-order reason as the settings window above.
+            // Build the button here and snapshot it; detourFlushText
+            // replays it above the game screens (same z-order reason
+            // as the settings window above).
+            drawMenuButton(hover);
+            snapshotMenuUi(false);
         }
 
         // ---------------------------------------------------- detours
@@ -1117,6 +1197,7 @@ namespace mc::renderbridge {
                 modules::SettingsWindow::instance().setOpen(false);
                 log::info("menu: ワールド入場のため設定ウィンドウを閉じました");
             }
+            draw::clearSnapshot();
             // The panel may have removed the raw mouse device; entering a
             // world must not inherit that (applyCursor only runs on UI
             // transitions, and this is not one).
