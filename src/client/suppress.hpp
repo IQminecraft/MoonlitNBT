@@ -43,4 +43,34 @@ namespace mc::suppress {
     // Removes the hooks (eject). MUST run before the module is unloaded.
     void remove();
 
+    // TickFreeze useItemOn queue (2026-12-21): the useItemOn
+    // hook is always enabled (BlockPlaced source), so a
+    // second MinHook on the same target cannot be created.
+    // Instead TickFreeze registers a gate here: returning
+    // true swallows the call (out=0) because it was queued
+    // for step/resume. Block items and empty-hand interact
+    // are decided by the gate, not here.
+    struct UseItemOnInfo {
+        void* gameMode;
+        void* itemStack;
+        std::int32_t pos[3];
+        std::uint8_t face;
+        float hitPos[3];
+        std::uint8_t hand;
+        const void* block;
+        std::uint8_t isFirst;
+        bool isBlockItem;
+        const char* itemId;  // valid only during the call
+    };
+    using UseItemOnGate = bool (*)(const UseItemOnInfo& info);
+    void setUseItemOnGate(UseItemOnGate gate);
+    [[nodiscard]] bool useItemOnAvailable();
+    // Calls the original GameMode::useItemOn (trampoline,
+    // bypassing the detour/gate) for queued replay.
+    // Returns the out-result success bit.
+    bool replayUseItemOn(void* gameMode, void* itemStack,
+                         const std::int32_t pos[3],
+                         std::uint8_t face, const float hitPos[3],
+                         std::uint8_t hand, const void* block);
+
 } // namespace mc::suppress

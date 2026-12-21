@@ -546,6 +546,13 @@ namespace mc::game {
             .circuitTick           = 0x1420EA110, // RVA 0x20ea110
             .commandBlockSystemExecute  = 0x147740190, // RVA 0x7740190
             .fallingBlockSystemExecute  = 0x1451218D0, // RVA 0x51218d0
+            .actorTickNeededEmplace     = 0x1437BBB90, // RVA 0x37bbb90
+            .actorTickNeededStorageVtable = 0x15029EEC0, // RVA 0x1029eec0
+            .actorTickNeededStorageErase  = 0x140A8D680, // RVA 0xa8d680
+            .itemUseOnActorDispatch     = 0x1432F9040, // RVA 0x32f9040
+            .circuitEvaluate            = 0x1420E9D80, // RVA 0x20e9d80
+            .circuitUpdate              = 0x1420E9BF0, // RVA 0x20e9bf0
+            .circuitFlush               = 0x1420EA5A0, // RVA 0x20ea5a0
             .compoundTagClone   = 0x143CA0950,   // RVA 0x3ca0950
             .dataLoadHelperVtable = 0x1503AB8C0, // RVA 0x103ab8c0
             .entitySpawn        = 0x142702810,   // RVA 0x2702810 (70: 0x26dd7f0)

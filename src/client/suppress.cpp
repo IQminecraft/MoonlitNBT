@@ -40,6 +40,7 @@ namespace mc::suppress {
         hook::FuncHook* g_hotbar{};
         hook::FuncHook* g_slot{};
         bool            g_installed{false};
+        UseItemOnGate   g_useItemOnGate{nullptr};
 
         // The detours deliberately take no parameters: they never call the
         // original (the hook is only enabled while the UI owns the input), so the
@@ -90,9 +91,30 @@ namespace mc::suppress {
                                 game::P().itemBlock,
                             sizeof(itemBlock));
                 isBlockItem = itemBlock != nullptr;
-                if (isBlockItem) {
+                if (item::countOf(itemStack) > 0) {
                     itemId = item::nameOf(itemStack);
                     aux = item::auxOf(itemStack);
+                }
+            }
+            if (g_useItemOnGate && pos && hitPos) {
+                UseItemOnInfo info{};
+                info.gameMode = self;
+                info.itemStack = itemStack;
+                info.pos[0] = pos[0];
+                info.pos[1] = pos[1];
+                info.pos[2] = pos[2];
+                info.face = face;
+                info.hitPos[0] = hitPos[0];
+                info.hitPos[1] = hitPos[1];
+                info.hitPos[2] = hitPos[2];
+                info.hand = hand;
+                info.block = block;
+                info.isFirst = isFirst;
+                info.isBlockItem = isBlockItem;
+                info.itemId = itemId.c_str();
+                if (g_useItemOnGate(info)) {
+                    if (out) *out = 0;
+                    return out;
                 }
             }
             auto* r = g_useItemOn->callOriginal<std::uint8_t*>(
@@ -278,7 +300,31 @@ namespace mc::suppress {
         return g_blocked.exchange(0, std::memory_order_relaxed);
     }
 
+    void setUseItemOnGate(UseItemOnGate gate) {
+        g_useItemOnGate = gate;
+    }
+
+    bool useItemOnAvailable() {
+        return g_useItemOn && g_useItemOn->installed();
+    }
+
+    bool replayUseItemOn(void* gameMode, void* itemStack,
+                         const std::int32_t pos[3],
+                         std::uint8_t face, const float hitPos[3],
+                         std::uint8_t hand, const void* block) {
+        if (!useItemOnAvailable() || !gameMode || !itemStack ||
+            !pos || !hitPos) {
+            return false;
+        }
+        std::uint8_t out = 0;
+        g_useItemOn->callOriginal<std::uint8_t*>(
+            gameMode, &out, itemStack, pos, face, hitPos, hand,
+            block, static_cast<std::uint8_t>(1));
+        return (out & 1) != 0;
+    }
+
     void remove() {
+        g_useItemOnGate = nullptr;
         g_active.store(false, std::memory_order_relaxed);
         for (hook::FuncHook** h :
              {&g_attack, &g_slot14, &g_useItemOn, &g_startDestroy,

@@ -380,6 +380,37 @@ namespace mc::game {
         // FallingBlockNormalTickSystem ECS impl
         // (descriptor vtable slot +0x28).
         std::uintptr_t fallingBlockSystemExecute{0};
+        // Entity tick gate (2026-12-21, findings-tick-freeze-
+        // entity-damage.md): ActorTickNeededComponent emplace
+        // helper (RVA 0x37bbb90), called by chunk tick and
+        // GlobalActorLegacyTickSystem to designate entities
+        // for ticking. Gating it (player exempt) plus
+        // stripping existing designations via the storage
+        // erase (vtable RVA 0x1029eec0 slot +0x10 =
+        // RVA 0xa8d680) stops non-player entity tick.
+        std::uintptr_t actorTickNeededEmplace{0};
+        std::uintptr_t actorTickNeededStorageVtable{0};
+        std::uintptr_t actorTickNeededStorageErase{0};
+        // ItemUseOnActor transaction dispatch lambda
+        // (RVA 0x32f9040): capture {transaction, player,
+        // result*, target}; transaction+0x70 action type
+        // (1 = attack -> GameMode vtable slot +0x78 with
+        // target and click pos at transaction+0xec).
+        // TickFreeze queues attacks while frozen and
+        // replays them on step/resume.
+        std::uintptr_t itemUseOnActorDispatch{0};
+        // Redstone propagation gate (2026-12-21): gating
+        // CircuitSystem tick alone leaked, because circuit
+        // evaluation also runs synchronously from Level
+        // tick / Level circuit flush wrappers. The common
+        // evaluate (RVA 0x20e9d80) and its two flush
+        // wrappers (RVA 0x20e9bf0 / 0x20ea5a0, which also
+        // drain pending component queues at circuit
+        // +0x78 / +0x278) are gated too; pending changes
+        // stay queued and evaluate on step/resume.
+        std::uintptr_t circuitEvaluate{0};
+        std::uintptr_t circuitUpdate{0};
+        std::uintptr_t circuitFlush{0};
 
         // CompoundTag clone:
         //   unique_ptr<CompoundTag>* fn(const CompoundTag* src,

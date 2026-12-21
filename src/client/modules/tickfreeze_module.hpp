@@ -2,11 +2,14 @@
 //
 // Moonlit Client - TickFreeze module (World, prototype)
 // ----------------------------------------------------
-// Freezes BLOCK UPDATES only, not the simulation itself, for
-// redstone / contraption inspection. Default OFF; ON freezes,
-// OFF resumes. The "Step" action in the settings lets the
-// suppressed update processors run for exactly one server
-// Level subtick while frozen.
+// Freezes BLOCK UPDATES and non-player ENTITY TICK, not the
+// simulation itself, for redstone / contraption inspection.
+// Default OFF; ON freezes, OFF resumes. The "Step" action in
+// the settings lets the suppressed processors run for
+// exactly one server Level subtick while frozen. Attacks on
+// entities while frozen are queued and replayed on
+// step/resume, so damage accumulates instead of applying
+// (or being swallowed by hurt-invulnerability) mid-freeze.
 //
 // Why not pause the sim (2026-12-21, second fix): the previous
 // version paused the integrated server's sim Timer via
@@ -38,6 +41,48 @@
 //     impl (descriptor vtable slot +0x28); already-falling
 //     blocks hang in the air while frozen
 //
+// Entity tick (2026-12-21, findings-tick-freeze-entity-
+// damage.md): chunk tick / GlobalActorLegacyTickSystem
+// designate ticking entities by emplacing
+// ActorTickNeededComponent (helper RVA 0x37bbb90); the
+// editor pause system works by stripping that component.
+// TickFreeze gates the emplace for non-player entities and
+// strips existing designations at each Level subtick start
+// (storage erase, vtable RVA 0x1029eec0 slot +0x10), on
+// both client and server registries, player exempt by
+// entity id (LocalPlayer / ServerPlayer Actor+0x18). AI,
+// movement and legacy Actor tick chain off that
+// designation, so mobs/items/projectiles stop while the
+// player keeps moving and operating. Vehicles the player
+// rides are non-player entities and also stop.
+//
+// Redstone: CircuitSystem tick alone leaked (user report
+// 2026-12-21 21:40 JST) because circuit evaluation also
+// runs synchronously from Level tick / flush wrappers.
+// The common evaluate (RVA 0x20e9d80) and flush wrappers
+// (RVA 0x20e9bf0 / 0x20ea5a0) are gated as well, so
+// signal changes stay pending in the circuit queues and
+// propagate on step/resume. Lever/button state itself is
+// a player operation and still changes.
+//
+// Item use queue: right-click item effects that are not
+// block placement (bone meal, bucket, flint and steel,
+// hoe/axe/shovel, ...) would otherwise apply synchronously
+// via setBlock. They are queued at the client
+// GameMode::useItemOn gate (suppress.cpp; block items pass
+// so placement applies/saves, empty-hand interact passes
+// so lever/door/chest work, with RS propagation gated
+// above) and replayed on step/resume with the currently
+// selected item, which must still be the same item id.
+//
+// Damage queue: the ItemUseOnActor dispatch lambda
+// (RVA 0x32f9040) is hooked; while frozen, attack actions
+// (transaction+0x70 == 1) are queued with player/target
+// pointers + entity ids + click pos instead of executing,
+// and replayed through GameMode vtable slot +0x78 on the
+// server thread at the next step/resume subtick, after
+// revalidating both actors. Interact actions pass through.
+//
 // The gate is a plain atomic flag checked in each detour.
 // It only turns on after the integrated server's Minecraft
 // instance has been captured through the Minecraft::update
@@ -48,7 +93,7 @@
 // auto-OFFs. The processors also exist on the client
 // (prediction), and are gated there too while frozen, so
 // the local view matches the authoritative state; player
-// movement and entity ticking are not gated.
+// movement/operation is not gated.
 //
 // Step hooks Level::subtick (RVA 0x2b3f910), discriminates
 // the server Level by its vtable (RVA 0x103a8cd0, slot
@@ -70,7 +115,8 @@
 // function is byte-verified against its findings signature
 // before hooking, and any mismatch leaves the module inert
 // (auto-OFF with a log line). Findings:
-// findings-tick-freeze-block-update.md.
+// findings-tick-freeze-block-update.md,
+// findings-tick-freeze-entity-damage.md.
 //
 #include "module.hpp"
 
@@ -94,7 +140,8 @@ namespace mc::modules {
         [[nodiscard]] bool verifyAndInstall();
         // Turns the update gate off immediately and clears the
         // freeze state. Safe to call when not frozen.
-        void resumeNow(const char* reason);
+        void resumeNow(const char* reason,
+                       bool clearQueuedAttacks = false);
 
         bool permanentFailure_{false};
         bool verified_{false};
