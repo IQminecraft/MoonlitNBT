@@ -12,6 +12,7 @@
 #endif
 #include <windows.h>
 
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -27,30 +28,58 @@
 namespace mc::modules {
     namespace {
 
-        // void Minecraft::setSimTimePause(Minecraft* rcx, bool edx)
-        // bool Minecraft::isSimTimePaused(Minecraft* rcx)
         // bool Minecraft::update(Minecraft* rcx)  (al stored by CI)
-        using SetSimTimePauseFn = void (*)(void* minecraft, bool pause);
-        using IsSimTimePausedFn = bool (*)(void* minecraft);
+        // void Level::subtick(Level* rcx)
+        // bool BlockTickingQueue::process(queue, dimension,
+        //      const int64* tickOrThreshold, int maxCount,
+        //      bool flag) -- false when nothing was processed,
+        //      which is also the empty-queue result, so the
+        //      detour returns false while frozen and the
+        //      entries stay queued.
+        // The remaining gated processors are all void with
+        // pointer/integer args; the detours only need to skip
+        // or forward them unchanged.
         using MinecraftUpdateFn = bool (*)(void* minecraft);
+        using Void1Fn = void (*)(void* a);
+        using Void2Fn = void (*)(void* a, void* b);
+        using Void3Fn = void (*)(void* a, void* b, void* c);
+        using CircuitTickFn = void (*)(void* circuit,
+                                       std::int64_t nowNs);
+        using BlockTickQueueFn = bool (*)(void* queue,
+                                          void* dimension,
+                                          const void* tickPtr,
+                                          int maxCount, bool flag);
 
-        SetSimTimePauseFn g_setSimTimePause = nullptr;
-        IsSimTimePausedFn g_isSimTimePaused = nullptr;
         hook::FuncHook g_updateHook;
+        hook::FuncHook g_subtickHook;
+        hook::FuncHook g_blockTickQueueHook;
+        hook::FuncHook g_neighborQueueHook;
+        hook::FuncHook g_blockEntityTickHook;
+        hook::FuncHook g_namedTickQueueHook;
+        hook::FuncHook g_circuitTickHook;
+        hook::FuncHook g_commandBlockHook;
+        hook::FuncHook g_fallingBlockHook;
 
-        // Shared with the Minecraft::update detour, which runs on
-        // the client thread (client instance) and the MC_SERVER
-        // thread (server instance). All freeze/step/resume writes
-        // happen in the detour on the server thread; the module
-        // only flips these request flags.
+        // Shared with the detours, which run on the client
+        // thread, the MC_SERVER thread and ECS job threads.
+        // The gate is the whole mechanism: while it is on (and
+        // no Step is open) the update processors are skipped;
+        // everything else in the sim keeps running.
         std::atomic<void*> g_clientMinecraft{nullptr};
         std::atomic<void*> g_serverMinecraft{nullptr};
         std::atomic<void*> g_frozenServer{nullptr};
+        std::atomic<void*> g_serverLevelVtable{nullptr};
         std::atomic<bool> g_freezeWanted{false};
         std::atomic<bool> g_serverFrozen{false};
+        std::atomic<bool> g_updatesFrozen{false};
+        std::atomic<bool> g_stepOpen{false};
         std::atomic<int> g_pendingSteps{0};
         std::atomic<int> g_stepCount{0};
-        std::atomic<bool> g_stepAwaiting{false};
+
+        [[nodiscard]] bool suppressUpdates() {
+            return g_updatesFrozen.load(std::memory_order_relaxed) &&
+                   !g_stepOpen.load(std::memory_order_relaxed);
+        }
 
         // Object-chain offsets (1.26.71.01, findings).
         constexpr std::ptrdiff_t kCiMinecraft   = 0x1e0;  // CI -> Minecraft*
@@ -59,19 +88,39 @@ namespace mc::modules {
         constexpr std::ptrdiff_t kTimerTps      = 0x00;   // float mTicksPerSecond
         constexpr std::ptrdiff_t kTimerStepping = 0x28;   // float mSteppingTick
 
-        // Findings signatures (71版). Pinned RVAs are only ever
-        // called/hooked when the live bytes match these exactly.
-        constexpr const char* kSetSimTimePauseSig =
-            "56 57 53 48 83 EC 30 0F 29 74 24 20 89 D3 48 89 CE 89 D0 "
-            "34 01 F6 D8 0F BE C0 F3 0F 2A C0 48 8B B9 F8 00 00 00 "
-            "F3 0F 10 77 0C F3 0F 11 47 28 84 D2 74 19";
-        constexpr const char* kIsSimTimePausedSig =
-            "48 8B 81 F8 00 00 00 F3 0F 10 40 28 0F 57 C9 0F 2E C1 "
-            "0F 93 C0 C3";
+        // Findings signatures (71版, findings-tick-freeze-
+        // block-update.md). Pinned RVAs are only ever hooked
+        // when the live bytes match these exactly.
         constexpr const char* kMinecraftUpdateSig =
             "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 48 01 00 00 "
             "48 8D AC 24 80 00 00 00 0F 29 BD B0 00 00 00 "
             "66 0F 29 B5 A0 00 00 00";
+        constexpr const char* kLevelSubtickSig =
+            "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC D8 02 00 00 "
+            "48 8D AC 24 80 00 00 00 0F 29 BD 40 02 00 00";
+        constexpr const char* kBlockTickQueueSig =
+            "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC D8 00 00 00 "
+            "48 8D AC 24 80 00 00 00 48 C7 45 50 FE FF FF FF 4C 89 C3";
+        constexpr const char* kNeighborQueueSig =
+            "55 41 57 41 56 41 55 41 54 56 57 53 48 83 EC 78 "
+            "48 8D 6C 24 70 48 C7 45 00 FE FF FF FF 48 89 D7 48 89 CB";
+        constexpr const char* kBlockEntityTickSig =
+            "55 41 57 41 56 41 55 41 54 56 57 53 48 83 EC 78 "
+            "48 8D 6C 24 70 48 C7 45 00 FE FF FF FF 49 89 D5 48 89 CE";
+        constexpr const char* kNamedTickQueueSig =
+            "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 98 01 00 00 "
+            "48 8D AC 24 80 00 00 00 0F 29 B5 00 01 00 00";
+        constexpr const char* kCircuitTickSig =
+            "55 41 57 41 56 56 57 53 48 81 EC 88 00 00 00 "
+            "48 8D AC 24 80 00 00 00 48 C7 45 00 FE FF FF FF 4C 8B 71 68";
+        constexpr const char* kCommandBlockSig =
+            "55 41 56 56 57 53 48 81 EC 90 00 00 00 "
+            "48 8D AC 24 80 00 00 00 48 C7 45 08 FE FF FF FF "
+            "48 89 D7 48 89 55 B0";
+        constexpr const char* kFallingBlockSig =
+            "55 56 57 53 48 81 EC 88 00 00 00 "
+            "48 8D AC 24 80 00 00 00 48 C7 45 00 FE FF FF FF "
+            "48 89 CE 80 79 48 00 75 08";
 
         [[nodiscard]] const std::uint8_t* at(const void* base,
                                              std::ptrdiff_t offset) {
@@ -106,7 +155,7 @@ namespace mc::modules {
 
         // Reads + sanity-checks the timer chain. This is the guard
         // that keeps a wrong instance (or a half-torn-down world)
-        // from turning into a call through a garbage `this`: both
+        // from being captured as the integrated server: both
         // timers must look like 20 TPS Timers and mSteppingTick
         // must be the running value (-1) or a pause/step value.
         [[nodiscard]] bool readTimers(void* minecraft, Timers& out) {
@@ -156,16 +205,86 @@ namespace mc::modules {
             return true;
         }
 
-        // Minecraft::update detour. Client instance: pass through
-        // (the player must keep moving). Any other instance with a
-        // sane timer chain is the integrated server's Minecraft:
-        // capture it and apply freeze/step/resume here, on the
-        // server thread, before the original update runs.
+        // ---- gated update processors. Skipping them defers
+        // the work: pending / neighbor / named entries stay in
+        // their chunk queues and process on step/resume.
+        bool detourBlockTickQueue(void* queue, void* dimension,
+                                  const void* tickPtr, int maxCount,
+                                  bool flag) {
+            if (suppressUpdates()) return false;
+            return g_blockTickQueueHook.callOriginal<bool>(
+                queue, dimension, tickPtr, maxCount, flag);
+        }
+
+        void detourNeighborQueue(void* queue, void* dimension) {
+            if (suppressUpdates()) return;
+            g_neighborQueueHook.callOriginal<void>(queue, dimension);
+        }
+
+        void detourBlockEntityTick(void* chunk, void* dimension) {
+            if (suppressUpdates()) return;
+            g_blockEntityTickHook.callOriginal<void>(chunk, dimension);
+        }
+
+        void detourNamedTickQueue(void* queue, void* dimension,
+                                  void* tickPtr) {
+            if (suppressUpdates()) return;
+            g_namedTickQueueHook.callOriginal<void>(queue, dimension,
+                                                    tickPtr);
+        }
+
+        void detourCircuitTick(void* circuit, std::int64_t nowNs) {
+            if (suppressUpdates()) return;
+            g_circuitTickHook.callOriginal<void>(circuit, nowNs);
+        }
+
+        void detourCommandBlock(void* descriptor, void* context) {
+            if (suppressUpdates()) return;
+            g_commandBlockHook.callOriginal<void>(descriptor, context);
+        }
+
+        void detourFallingBlock(void* descriptor, void* context) {
+            if (suppressUpdates()) return;
+            g_fallingBlockHook.callOriginal<void>(descriptor, context);
+        }
+
+        // Level::subtick detour: Step opens the gate for exactly
+        // one SERVER subtick. The client Level has a different
+        // vtable, so client subticks never consume a Step.
+        void detourLevelSubtick(void* level) {
+            void* vtable = nullptr;
+            if (level &&
+                g_updatesFrozen.load(std::memory_order_relaxed) &&
+                g_pendingSteps.load(std::memory_order_relaxed) > 0 &&
+                !g_stepOpen.load(std::memory_order_relaxed) &&
+                readAt(level, 0, vtable) &&
+                vtable == g_serverLevelVtable.load(
+                              std::memory_order_relaxed)) {
+                g_stepOpen.store(true, std::memory_order_relaxed);
+                g_subtickHook.callOriginal<void>(level);
+                g_stepOpen.store(false, std::memory_order_relaxed);
+                g_pendingSteps.fetch_sub(1, std::memory_order_relaxed);
+                const int n =
+                    g_stepCount.fetch_add(1, std::memory_order_relaxed) +
+                    1;
+                log::info("TickFreeze: step完了 ({}回目) サーバsubtick "
+                          "1回分だけブロック更新を通しました",
+                          n);
+                return;
+            }
+            g_subtickHook.callOriginal<void>(level);
+        }
+
+        // Minecraft::update detour. Client instance: pass through.
+        // Any other instance with a sane timer chain is the
+        // integrated server's Minecraft: capture it, and only
+        // then turn the update gate on. The sim itself is never
+        // paused, so player operations keep being applied and
+        // saved while frozen.
         bool detourMinecraftUpdate(void* minecraft) {
             void* client =
                 g_clientMinecraft.load(std::memory_order_relaxed);
-            if (minecraft && client && minecraft != client &&
-                g_setSimTimePause) {
+            if (minecraft && client && minecraft != client) {
                 if (minecraft != g_serverMinecraft.load(
                                      std::memory_order_relaxed)) {
                     Timers timers;
@@ -190,110 +309,35 @@ namespace mc::modules {
                     if (wanted && (!frozen || frozenServer != minecraft)) {
                         // Fresh freeze, or the world (server
                         // instance) changed under a live freeze:
-                        // freeze the instance that exists now.
-                        Timers timers;
-                        if (readTimers(minecraft, timers)) {
-                            g_setSimTimePause(minecraft, true);
-                            Timers after;
-                            const bool ok = readTimers(minecraft, after);
-                            g_frozenServer.store(
-                                minecraft, std::memory_order_relaxed);
-                            g_serverFrozen.store(
-                                true, std::memory_order_relaxed);
-                            g_stepCount.store(0,
-                                              std::memory_order_relaxed);
-                            log::info("TickFreeze: サーバfreeze適用 "
-                                      "Minecraft={:p} simTimer={:p} "
-                                      "mSteppingTick={:.3f} "
-                                      "isSimTimePaused={}",
-                                      minecraft, timers.sim,
-                                      ok ? after.stepping : -999.0f,
-                                      g_isSimTimePaused
-                                          ? g_isSimTimePaused(minecraft)
-                                          : false);
-                        }
+                        // gate the instance that exists now.
+                        g_frozenServer.store(
+                            minecraft, std::memory_order_relaxed);
+                        g_serverFrozen.store(
+                            true, std::memory_order_relaxed);
+                        g_stepCount.store(0,
+                                          std::memory_order_relaxed);
+                        g_updatesFrozen.store(
+                            true, std::memory_order_relaxed);
+                        log::info("TickFreeze: ブロック更新freeze適用 "
+                                  "Minecraft={:p} (simは止めません。"
+                                  "設置/破壊は適用・保存されます)",
+                                  minecraft);
                     } else if (!wanted && frozen) {
-                        if (frozenServer == minecraft) {
-                            g_setSimTimePause(minecraft, false);
-                            Timers after;
-                            const bool ok = readTimers(minecraft, after);
-                            log::info("TickFreeze: サーバresume "
-                                      "Minecraft={:p} "
-                                      "mSteppingTick={:.3f} (step {}回)",
-                                      minecraft,
-                                      ok ? after.stepping : -999.0f,
-                                      g_stepCount.load(
-                                          std::memory_order_relaxed));
-                        } else {
-                            // The frozen instance is gone (world
-                            // exited while frozen); nothing to
-                            // resume, just drop the stale state.
-                            log::warn("TickFreeze: freeze中のサーバ"
-                                      "Minecraft={:p} は既に無いため"
-                                      "状態のみ解除します",
-                                      frozenServer);
-                        }
-                        g_serverFrozen.store(false,
-                                             std::memory_order_relaxed);
-                        g_frozenServer.store(nullptr,
-                                             std::memory_order_relaxed);
-                        g_pendingSteps.store(0,
-                                             std::memory_order_relaxed);
-                        g_stepAwaiting.store(false,
-                                             std::memory_order_relaxed);
-                    } else if (wanted && frozen &&
-                               frozenServer == minecraft) {
-                        Timers timers;
-                        if (readTimers(minecraft, timers)) {
-                            if (g_stepAwaiting.load(
-                                    std::memory_order_relaxed) &&
-                                timers.stepping == 0.0f) {
-                                g_stepAwaiting.store(
-                                    false, std::memory_order_relaxed);
-                                log::info("TickFreeze: step完了 ({}回目) "
-                                          "mSteppingTick=0.000 に"
-                                          "戻りました",
-                                          g_stepCount.load(
-                                              std::memory_order_relaxed));
-                            }
-                            // One queued Step per server update.
-                            // advanceTime already ran for this
-                            // frame, so the 1.0f lands on the
-                            // next frame's single tick.
-                            if (g_pendingSteps.load(
-                                    std::memory_order_relaxed) > 0 &&
-                                timers.stepping == 0.0f) {
-                                const float one = 1.0f;
-                                void* dst = const_cast<std::uint8_t*>(
-                                    at(timers.sim, kTimerStepping));
-                                if (mem::safeWrite(dst, &one,
-                                                   sizeof(one))) {
-                                    g_pendingSteps.fetch_sub(
-                                        1, std::memory_order_relaxed);
-                                    const int n =
-                                        g_stepCount.fetch_add(
-                                            1,
-                                            std::memory_order_relaxed) +
-                                        1;
-                                    g_stepAwaiting.store(
-                                        true,
-                                        std::memory_order_relaxed);
-                                    log::info("TickFreeze: step書き込み "
-                                              "({}回目) simTimer={:p} "
-                                              "mSteppingTick 0.000 -> "
-                                              "1.000",
-                                              n, timers.sim);
-                                } else {
-                                    log::error("TickFreeze: "
-                                               "mSteppingTickへの"
-                                               "書き込みに失敗しました "
-                                               "(simTimer={:p})",
-                                               timers.sim);
-                                    g_pendingSteps.store(
-                                        0, std::memory_order_relaxed);
-                                }
-                            }
-                        }
+                        g_updatesFrozen.store(
+                            false, std::memory_order_relaxed);
+                        g_stepOpen.store(false,
+                                         std::memory_order_relaxed);
+                        g_serverFrozen.store(
+                            false, std::memory_order_relaxed);
+                        g_frozenServer.store(
+                            nullptr, std::memory_order_relaxed);
+                        g_pendingSteps.store(
+                            0, std::memory_order_relaxed);
+                        log::info("TickFreeze: ブロック更新resume "
+                                  "Minecraft={:p} (step {}回)",
+                                  minecraft,
+                                  g_stepCount.load(
+                                      std::memory_order_relaxed));
                     }
                 }
             }
@@ -304,12 +348,14 @@ namespace mc::modules {
 
     TickFreeze::TickFreeze()
         : IModule("TickFreeze", Category::World,
-                  "統合サーバのシミュレーションtickを停止します "
-                  "(クライアントは止めないのでプレイヤーは動けます)。"
-                  "ONでfreeze、OFFで再開。設定のStepでfreeze中に"
-                  "1tickだけ進めます。ブロック更新・モブ・レッド"
-                  "ストーンが止まります。リモートマルチでは使え"
-                  "ません。1.26.71.01のみ対応 (プロトタイプ)。") {
+                  "ブロック更新だけを停止します (シミュレーション"
+                  "自体は止めないので、設置/破壊は適用・保存され、"
+                  "プレイヤーやモブも動きます)。ONでfreeze、OFFで"
+                  "再開。砂の落下・看板の連鎖破壊・水流・レッド"
+                  "ストーン・かまど等が止まります。設定のStepで"
+                  "freeze中に更新を1tick分だけ進めます。リモート"
+                  "マルチでは使えません。1.26.71.01のみ対応 "
+                  "(プロトタイプ)。") {
         setRequiresWorld(true);
         // Never restore ON from MoonlitConfig.txt: a freeze armed
         // before a world exists (or left over from a previous
@@ -317,98 +363,182 @@ namespace mc::modules {
         setPersistEnabled(false);
         addAction("Step",
                   [this] {
-                      if (!enabled()) {
-                          log::info("TickFreeze: StepはモジュールOFFの"
+                      if (!enabled() ||
+                          !g_updatesFrozen.load(
+                              std::memory_order_relaxed)) {
+                          log::info("TickFreeze: Stepはfreeze中でない"
                                     "ため無視しました");
                           return;
                       }
                       g_pendingSteps.fetch_add(
                           1, std::memory_order_relaxed);
                   },
-                  "freeze中にサーバを1tickだけ進めます (freeze中のみ有効)")
+                  "freeze中にブロック更新を1tick分だけ進めます "
+                  "(freeze中のみ有効)")
             .requiresWorld = true;
     }
 
     TickFreeze::~TickFreeze() {
         // Eject / shutdown destroys modules before hooks are
-        // removed, so the detour is still live here: request
-        // resume and wait briefly for the server thread to apply
-        // it, so eject never leaves a frozen world behind.
-        resumeAndWait("eject/モジュール破棄", 500);
+        // removed. The gate is a plain flag, so clearing it here
+        // is enough: eject never leaves updates suppressed.
+        resumeNow("eject/モジュール破棄");
     }
 
-    void TickFreeze::resumeAndWait(const char* reason, int waitMs) {
-        g_pendingSteps.store(0, std::memory_order_relaxed);
+    void TickFreeze::resumeNow(const char* reason) {
         const bool wasWanted =
             g_freezeWanted.exchange(false, std::memory_order_relaxed);
+        const bool wasFrozen =
+            g_updatesFrozen.exchange(false, std::memory_order_relaxed);
+        g_stepOpen.store(false, std::memory_order_relaxed);
+        g_pendingSteps.store(0, std::memory_order_relaxed);
+        g_serverFrozen.store(false, std::memory_order_relaxed);
+        g_frozenServer.store(nullptr, std::memory_order_relaxed);
         freezeRequested_ = false;
-        if (!g_serverFrozen.load(std::memory_order_relaxed)) {
-            if (wasWanted)
-                log::info("TickFreeze: resume要求 ({}) "
-                          "(サーバ未freeze)",
-                          reason);
-            return;
-        }
-        log::info("TickFreeze: resume要求 ({}) サーバスレッドの"
-                  "適用を待ちます",
-                  reason);
-        const std::uint64_t deadline = GetTickCount64() + waitMs;
-        while (g_serverFrozen.load(std::memory_order_relaxed) &&
-               GetTickCount64() < deadline) {
-            Sleep(5);
-        }
-        if (g_serverFrozen.load(std::memory_order_relaxed)) {
-            log::warn("TickFreeze: resume ({}) が{}ms以内に適用"
-                      "されませんでした (サーバ停止中?)",
-                      reason, waitMs);
+        if (wasWanted || wasFrozen) {
+            log::info("TickFreeze: ブロック更新resume ({}) "
+                      "(step {}回、溜まった更新は通常処理に戻ります)",
+                      reason,
+                      g_stepCount.load(std::memory_order_relaxed));
         }
     }
 
     bool TickFreeze::verifyAndInstall() {
         if (verified_) return true;
         const auto& profile = game::profile();
-        if (!profile.setSimTimePause || !profile.isSimTimePaused ||
-            !profile.minecraftUpdate) {
+        if (!profile.minecraftUpdate || !profile.levelSubtick ||
+            !profile.levelTick || !profile.serverLevelTick ||
+            !profile.serverLevelVtable ||
+            !profile.blockTickQueueProcess ||
+            !profile.neighborQueueProcess ||
+            !profile.blockEntityTick ||
+            !profile.namedTickQueueProcess || !profile.circuitTick ||
+            !profile.commandBlockSystemExecute ||
+            !profile.fallingBlockSystemExecute) {
             log::warn("TickFreeze: このビルド ({}) では未対応です "
                       "(1.26.71.01 のみ)",
                       profile.id);
             return false;
         }
-        if (!verifyOne("setSimTimePause", profile.setSimTimePause,
-                       kSetSimTimePauseSig) ||
-            !verifyOne("isSimTimePaused", profile.isSimTimePaused,
-                       kIsSimTimePausedSig) ||
-            !verifyOne("Minecraft::update", profile.minecraftUpdate,
-                       kMinecraftUpdateSig)) {
+        if (!verifyOne("Minecraft::update", profile.minecraftUpdate,
+                       kMinecraftUpdateSig) ||
+            !verifyOne("Level::subtick", profile.levelSubtick,
+                       kLevelSubtickSig) ||
+            !verifyOne("BlockTickingQueue::process",
+                       profile.blockTickQueueProcess,
+                       kBlockTickQueueSig) ||
+            !verifyOne("neighbor queue process",
+                       profile.neighborQueueProcess,
+                       kNeighborQueueSig) ||
+            !verifyOne("LevelChunk::tickBlockEntities",
+                       profile.blockEntityTick, kBlockEntityTickSig) ||
+            !verifyOne("named tick queue process",
+                       profile.namedTickQueueProcess,
+                       kNamedTickQueueSig) ||
+            !verifyOne("CircuitSystem tick", profile.circuitTick,
+                       kCircuitTickSig) ||
+            !verifyOne("CommandBlockSystem execute",
+                       profile.commandBlockSystemExecute,
+                       kCommandBlockSig) ||
+            !verifyOne("FallingBlockNormalTickSystem",
+                       profile.fallingBlockSystemExecute,
+                       kFallingBlockSig)) {
             return false;
         }
-        g_setSimTimePause = reinterpret_cast<SetSimTimePauseFn>(
-            game::va(profile.setSimTimePause));
-        g_isSimTimePaused = reinterpret_cast<IsSimTimePausedFn>(
-            game::va(profile.isSimTimePaused));
-        if (!g_updateHook.installed()) {
-            void* target = game::va(profile.minecraftUpdate);
-            if (!hook::initialize() ||
-                !g_updateHook.install("Minecraft::update", target,
-                                      reinterpret_cast<void*>(
-                                          &detourMinecraftUpdate)) ||
-                !g_updateHook.enable()) {
-                log::error("TickFreeze: Minecraft::updateフックを"
-                           "設置できません ({})",
-                           g_updateHook.lastError());
+        // Server Level identity for Step: the pinned vtable must
+        // really be the ServerLevel vtable (slot +0x3c0 = common
+        // Level tick, slot +0xcd0 = ServerLevel tick), otherwise
+        // Step could open on the wrong Level.
+        void* vtable = game::va(profile.serverLevelVtable);
+        void* slotTick = nullptr;
+        void* slotServerTick = nullptr;
+        if (!vtable || !mem::isReadable(vtable, 0xcd8) ||
+            !readAt(vtable, 0x3c0, slotTick) ||
+            slotTick != game::va(profile.levelTick) ||
+            !readAt(vtable, 0xcd0, slotServerTick) ||
+            slotServerTick != game::va(profile.serverLevelTick)) {
+            log::error("TickFreeze: ServerLevel vtable ({:p}) の"
+                       "スロットが想定と違うため使いません",
+                       vtable);
+            return false;
+        }
+        g_serverLevelVtable.store(vtable, std::memory_order_relaxed);
+
+        struct HookSpec {
+            const char* name;
+            std::uintptr_t fileVa;
+            void* detour;
+            hook::FuncHook* hook;
+        };
+        const std::array<HookSpec, 9> specs{{
+            {"Minecraft::update", profile.minecraftUpdate,
+             reinterpret_cast<void*>(&detourMinecraftUpdate),
+             &g_updateHook},
+            {"Level::subtick", profile.levelSubtick,
+             reinterpret_cast<void*>(&detourLevelSubtick),
+             &g_subtickHook},
+            {"BlockTickingQueue::process",
+             profile.blockTickQueueProcess,
+             reinterpret_cast<void*>(&detourBlockTickQueue),
+             &g_blockTickQueueHook},
+            {"neighbor queue process", profile.neighborQueueProcess,
+             reinterpret_cast<void*>(&detourNeighborQueue),
+             &g_neighborQueueHook},
+            {"LevelChunk::tickBlockEntities", profile.blockEntityTick,
+             reinterpret_cast<void*>(&detourBlockEntityTick),
+             &g_blockEntityTickHook},
+            {"named tick queue process",
+             profile.namedTickQueueProcess,
+             reinterpret_cast<void*>(&detourNamedTickQueue),
+             &g_namedTickQueueHook},
+            {"CircuitSystem tick", profile.circuitTick,
+             reinterpret_cast<void*>(&detourCircuitTick),
+             &g_circuitTickHook},
+            {"CommandBlockSystem execute",
+             profile.commandBlockSystemExecute,
+             reinterpret_cast<void*>(&detourCommandBlock),
+             &g_commandBlockHook},
+            {"FallingBlockNormalTickSystem",
+             profile.fallingBlockSystemExecute,
+             reinterpret_cast<void*>(&detourFallingBlock),
+             &g_fallingBlockHook},
+        }};
+        if (!hook::initialize()) {
+            log::error("TickFreeze: MinHookを初期化できません");
+            return false;
+        }
+        for (const auto& spec : specs) {
+            if (spec.hook->installed()) continue;
+            if (!spec.hook->install(spec.name, game::va(spec.fileVa),
+                                    spec.detour)) {
+                log::error("TickFreeze: {}フックを設置できません ({})",
+                           spec.name, spec.hook->lastError());
                 return false;
             }
         }
+        std::array<hook::FuncHook*, 9> hooks{};
+        for (std::size_t i = 0; i < specs.size(); ++i)
+            hooks[i] = specs[i].hook;
+        if (!hook::FuncHook::setEnabledBatch(hooks, true)) {
+            log::error("TickFreeze: フックを有効化できません");
+            return false;
+        }
         verified_ = true;
-        log::info("TickFreeze: setSimTimePause={:p} "
-                  "isSimTimePaused={:p} Minecraft::updateフック設置OK",
-                  reinterpret_cast<void*>(g_setSimTimePause),
-                  reinterpret_cast<void*>(g_isSimTimePaused));
+        log::info("TickFreeze: ブロック更新フック9本設置OK "
+                  "(pending/random・neighbor・BE・named・circuit・"
+                  "command block・falling block + 捕捉/Step用)");
         return true;
     }
 
     void TickFreeze::onEnable() {
-        g_pendingSteps.store(0, std::memory_order_relaxed);
+        // Start from a clean state: the gate only turns on after
+        // the server instance is (re)captured in this session,
+        // which is also what makes the remote-multiplayer
+        // capture timeout work after a local world.
+        resumeNow("ON前の状態リセット");
+        g_clientMinecraft.store(nullptr, std::memory_order_relaxed);
+        g_serverMinecraft.store(nullptr, std::memory_order_relaxed);
+        g_stepCount.store(0, std::memory_order_relaxed);
         permanentFailure_ = false;
         freezeRequested_ = false;
         waitingLogged_ = false;
@@ -422,18 +552,14 @@ namespace mc::modules {
         }
         // The freeze itself is requested from onTick (world
         // loaded, client instance published) and applied by the
-        // detour on the server thread.
-        log::info("TickFreeze: ON (ワールド内でサーバfreezeを"
-                  "適用します。クライアントは止めません)");
+        // detour once the server instance is captured.
+        log::info("TickFreeze: ON (ワールド内でブロック更新"
+                  "freezeを適用します。simは止めません)");
     }
 
     void TickFreeze::onDisable() {
-        // No wait here: the hook stays installed, so the detour
-        // applies the resume on the next server update.
-        g_pendingSteps.store(0, std::memory_order_relaxed);
-        g_freezeWanted.store(false, std::memory_order_relaxed);
-        freezeRequested_ = false;
-        log::info("TickFreeze: OFF (サーバresumeを要求しました)");
+        resumeNow("モジュールOFF");
+        log::info("TickFreeze: OFF (ブロック更新を再開しました)");
     }
 
     void TickFreeze::onTick() {
@@ -441,7 +567,7 @@ namespace mc::modules {
 
         // Publish the client instance so the detour can tell it
         // apart from the server's. Never freeze before this is
-        // known: an unidentified instance must not be paused.
+        // known: an unidentified instance must not be gated.
         if (void* client = resolveClientMinecraft()) {
             g_clientMinecraft.store(client, std::memory_order_relaxed);
         }
@@ -462,8 +588,8 @@ namespace mc::modules {
             freezeStartMs_ = GetTickCount64();
             freezeRequested_ = true;
             g_freezeWanted.store(true, std::memory_order_relaxed);
-            log::info("TickFreeze: サーバfreezeを要求しました "
-                      "(捕捉・適用はサーバスレッド側)");
+            log::info("TickFreeze: ブロック更新freezeを要求しました "
+                      "(サーバ捕捉後に適用)");
             return;
         }
 
@@ -477,7 +603,7 @@ namespace mc::modules {
                           "({:p} -> {:p})。ワールド切替とみなし"
                           "resumeして自動OFFします",
                           frozenPlayer_, player);
-                resumeAndWait("ワールド切替検知", 200);
+                resumeNow("ワールド切替検知");
                 setEnabled(false);
                 return;
             }
@@ -488,15 +614,15 @@ namespace mc::modules {
 
         // ---- capture timeout: no server instance in this
         // process means a remote multiplayer server, where the
-        // authoritative tick cannot be frozen from here.
+        // authoritative block updates cannot be gated from here.
+        // The gate never turned on in that case.
         if (!g_serverFrozen.load(std::memory_order_relaxed) &&
             !g_serverMinecraft.load(std::memory_order_relaxed) &&
             GetTickCount64() - freezeStartMs_ > 5000) {
             log::error("TickFreeze: サーバ側Minecraftを捕捉でき"
                        "ませんでした (リモートマルチ?)。自動で"
                        "OFFにします");
-            g_freezeWanted.store(false, std::memory_order_relaxed);
-            freezeRequested_ = false;
+            resumeNow("サーバ捕捉タイムアウト");
             setEnabled(false);
         }
     }

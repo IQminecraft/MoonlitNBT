@@ -2,53 +2,75 @@
 //
 // Moonlit Client - TickFreeze module (World, prototype)
 // ----------------------------------------------------
-// Freezes the INTEGRATED SERVER's simulation tick and steps it one
-// tick at a time, for redstone / mob behaviour inspection. Default
-// OFF; ON freezes, OFF resumes. The "Step" action in the settings
-// advances exactly one server tick while frozen.
+// Freezes BLOCK UPDATES only, not the simulation itself, for
+// redstone / contraption inspection. Default OFF; ON freezes,
+// OFF resumes. The "Step" action in the settings lets the
+// suppressed update processors run for exactly one server
+// Level subtick while frozen.
 //
-// Why the server instance (2026-12-21 fix): client and integrated
-// server have SEPARATE Minecraft instances and sim Timers. The
-// first version paused the client (CI+0x1e0) via
-// Minecraft::setSimTimePause, which froze the player while the
-// server kept ticking -- sand fell and signs chain-broke as usual.
-// Minecraft::update (RVA 0x1e54bd0) has exactly two callers: the
-// ClientInstance update (client instance) and the MC_SERVER loop
-// (server instance, Minecraft at [serverObj+0xc0], Timers at
-// +0xe0/+0xe8). This module hooks Minecraft::update, captures the
-// instance that is not the client's, and applies
-// setSimTimePause(true/false) / mSteppingTick=1.0f to THAT
-// instance from inside the detour, i.e. on the server thread.
-// The client is never paused, so the player keeps moving; block
-// updates, scheduled ticks, block entities and mobs stop on the
-// authoritative side. Client-side prediction may still show a
-// break/place locally until the next step/resume settles it.
+// Why not pause the sim (2026-12-21, second fix): the previous
+// version paused the integrated server's sim Timer via
+// Minecraft::setSimTimePause. That stopped block updates, but
+// it also stopped authoritative packet/action processing, so
+// blocks the player placed/broke while frozen were never
+// applied or saved and reverted on resume. The user-specified
+// ideal is: operations are accepted, but no block updates
+// result from them. So the server sim now keeps running
+// (packets, setBlock, inventory, saving, entities) and only
+// the update processors below are gated off:
 //
-// Mechanism (findings-tick-freeze-write-side.md,
-// findings-tick-freeze-server-instance.md): setSimTimePause sets
-// the sim Timer's mSteppingTick (Timer+0x28) to 0.0, so
-// Timer::advanceTime returns mTicks=0 and the sim loop (incl.
-// Level::tick) runs zero times. Writing mSteppingTick = 1.0f
-// while frozen makes the next advanceTime run exactly one tick
-// and drop back to 0.0. advanceTime runs BEFORE Minecraft::update
-// in both loops, so a Step written in the detour lands on the
-// following frame.
+//   BlockTickingQueue::process   RVA 0x3ffa230  pending +
+//     random tick queues (chunk+0x130 / chunk+0x138, max 100
+//     entries per chunk tick; entries stay queued while
+//     frozen, so sand/liquid/scheduled ticks are deferred,
+//     not dropped)
+//   neighbor queue process       RVA 0x19ba540  chunk+0x1a8
+//     neighbor_changed_queue (max 100 entries per chunk tick;
+//     sign/torch chain-breaking etc. is deferred in queue)
+//   LevelChunk::tickBlockEntities RVA 0x3dc0a00  furnace,
+//     hopper and other BlockEntity ticks
+//   named tick queue process     RVA 0x3fe0930  chunk+0x140
+//     script named-tick queue
+//   CircuitSystem tick           RVA 0x20ea110  called only
+//     from the "Level - tick redstone" scope of Level subtick
+//   CommandBlockSystem execute   RVA 0x7740190  ECS system
+//   FallingBlockNormalTickSystem RVA 0x51218d0  ECS system
+//     impl (descriptor vtable slot +0x28); already-falling
+//     blocks hang in the air while frozen
 //
-// Object chain: Minecraft* = *(ClientInstance+0x1e0) for the
-// client; mSimTimer = *(Minecraft+0xf8), mRealTimer =
-// *(Minecraft+0x100) on both instances. Before any call the
-// module byte-verifies the pinned functions and sanity-checks the
-// timers (mTicksPerSecond == 20, mSteppingTick -1 or >= 0). Only
-// 1.26.71.01 pins the profile fields; other builds show the
-// module but it stays inert (auto-OFF with a log line). On a
-// remote multiplayer server there is no server instance in this
-// process: capture times out and the module auto-OFFs.
+// The gate is a plain atomic flag checked in each detour.
+// It only turns on after the integrated server's Minecraft
+// instance has been captured through the Minecraft::update
+// hook (RVA 0x1e54bd0; client and server have separate
+// Minecraft instances -- findings-tick-freeze-server-
+// instance.md), so on a remote multiplayer server capture
+// times out, the gate never turns on, and the module
+// auto-OFFs. The processors also exist on the client
+// (prediction), and are gated there too while frozen, so
+// the local view matches the authoritative state; player
+// movement and entity ticking are not gated.
 //
-// Resume is forced on module OFF, on eject/destruction (the
-// destructor waits briefly for the server detour to apply it),
-// and on world switch (LocalPlayer identity change while frozen
-// -> resume + auto-OFF, so a stale freeze never leaks into the
-// next world).
+// Step hooks Level::subtick (RVA 0x2b3f910), discriminates
+// the server Level by its vtable (RVA 0x103a8cd0, slot
+// +0xcd0 = ServerLevel tick RVA 0x20842a0, byte-checked at
+// install), and opens the gate for exactly one server
+// subtick. All gated processors run inside that subtick
+// (chunk ticking / ECS entity systems / redstone scope).
+//
+// Resume (gate off) is immediate on module OFF and on
+// eject/destruction -- no server-thread round trip is
+// needed any more, so eject can never leave updates
+// suppressed. World switch (LocalPlayer identity change
+// while frozen) also resumes and auto-OFFs. Queued pending
+// / neighbor / named ticks then process normally (up to
+// the per-chunk caps), i.e. deferred updates fire on
+// resume/step instead of being lost.
+//
+// Only 1.26.71.01 pins the profile fields; every pinned
+// function is byte-verified against its findings signature
+// before hooking, and any mismatch leaves the module inert
+// (auto-OFF with a log line). Findings:
+// findings-tick-freeze-block-update.md.
 //
 #include "module.hpp"
 
@@ -67,12 +89,12 @@ namespace mc::modules {
 
     private:
         // Byte-verifies the pinned functions and installs the
-        // Minecraft::update hook (cached). False on unsupported
-        // builds / signature mismatch: never call then.
+        // hooks (cached). False on unsupported builds /
+        // signature mismatch: never hook then.
         [[nodiscard]] bool verifyAndInstall();
-        // Requests resume and (for eject) waits for the server
-        // detour to apply it. Safe to call when not frozen.
-        void resumeAndWait(const char* reason, int waitMs);
+        // Turns the update gate off immediately and clears the
+        // freeze state. Safe to call when not frozen.
+        void resumeNow(const char* reason);
 
         bool permanentFailure_{false};
         bool verified_{false};

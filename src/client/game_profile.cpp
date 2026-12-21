@@ -535,6 +535,17 @@ namespace mc::game {
             .setSimTimePause    = 0x141E576F0,   // RVA 0x1e576f0
             .isSimTimePaused    = 0x141E57B70,   // RVA 0x1e57b70
             .minecraftUpdate    = 0x141E54BD0,   // RVA 0x1e54bd0
+            .levelSubtick       = 0x142B3F910,   // RVA 0x2b3f910
+            .levelTick          = 0x142B3F4C0,   // RVA 0x2b3f4c0
+            .serverLevelTick    = 0x1420842A0,   // RVA 0x20842a0
+            .serverLevelVtable  = 0x1503A8CD0,   // RVA 0x103a8cd0
+            .blockTickQueueProcess = 0x143FFA230, // RVA 0x3ffa230
+            .neighborQueueProcess  = 0x1419BA540, // RVA 0x19ba540
+            .blockEntityTick       = 0x143DC0A00, // RVA 0x3dc0a00
+            .namedTickQueueProcess = 0x143FE0930, // RVA 0x3fe0930
+            .circuitTick           = 0x1420EA110, // RVA 0x20ea110
+            .commandBlockSystemExecute  = 0x147740190, // RVA 0x7740190
+            .fallingBlockSystemExecute  = 0x1451218D0, // RVA 0x51218d0
             .compoundTagClone   = 0x143CA0950,   // RVA 0x3ca0950
             .dataLoadHelperVtable = 0x1503AB8C0, // RVA 0x103ab8c0
             .entitySpawn        = 0x142702810,   // RVA 0x2702810 (70: 0x26dd7f0)

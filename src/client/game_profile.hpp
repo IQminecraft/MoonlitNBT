@@ -349,6 +349,37 @@ namespace mc::game {
         std::uintptr_t setSimTimePause{0};
         std::uintptr_t isSimTimePaused{0};
         std::uintptr_t minecraftUpdate{0};
+        // Block-update gate (2026-12-21, findings-tick-freeze-
+        // block-update.md): TickFreeze no longer pauses the sim
+        // (that also stopped authoritative player actions, so
+        // placed/broken blocks reverted on resume). Instead it
+        // gates the update processors below while the sim keeps
+        // running. All byte-verified before hooking.
+        // levelSubtick (RVA 0x2b3f910) is hooked for Step;
+        // serverLevelVtable (RVA 0x103a8cd0) discriminates the
+        // server Level, checked via slot +0x3c0 == levelTick
+        // (RVA 0x2b3f4c0) and slot +0xcd0 == serverLevelTick
+        // (RVA 0x20842a0).
+        std::uintptr_t levelSubtick{0};
+        std::uintptr_t levelTick{0};
+        std::uintptr_t serverLevelTick{0};
+        std::uintptr_t serverLevelVtable{0};
+        // Pending + random tick queues (chunk+0x130/+0x138).
+        std::uintptr_t blockTickQueueProcess{0};
+        // neighbor_changed_queue (chunk+0x1a8).
+        std::uintptr_t neighborQueueProcess{0};
+        // LevelChunk::tickBlockEntities.
+        std::uintptr_t blockEntityTick{0};
+        // Named (script) tick queue (chunk+0x140).
+        std::uintptr_t namedTickQueueProcess{0};
+        // Circuit/redstone tick, sole caller is the
+        // "Level - tick redstone" scope in Level subtick.
+        std::uintptr_t circuitTick{0};
+        // CommandBlockSystem ECS execute.
+        std::uintptr_t commandBlockSystemExecute{0};
+        // FallingBlockNormalTickSystem ECS impl
+        // (descriptor vtable slot +0x28).
+        std::uintptr_t fallingBlockSystemExecute{0};
 
         // CompoundTag clone:
         //   unique_ptr<CompoundTag>* fn(const CompoundTag* src,
