@@ -13,11 +13,14 @@
 // their open/close state and the host callbacks below; everything
 // drawn comes from here, so the two UIs cannot diverge again.
 //
-// Geometry: the mock is 864 CSS px wide; the panel here is 540
-// design units (854x480 canvas, see draw.hpp), i.e. mock x 0.625.
-// Radii therefore map as panel 16->10, row/toast 10->6,
-// category/input/button 8->5, pill fully round (h/2). Colours are
-// the mock's exact hex values.
+// Geometry: the mock is 864 CSS px wide with a 430px-minimum body;
+// the panel here is 440 design units wide with a 292-unit minimum
+// body (854x480 canvas, see draw.hpp). It was 540 wide with no
+// minimum height until 2026-12-21, which read as a wide, short
+// slab in game ("横長すぎる / もっと縦も長くて良い"), so the
+// panel is now narrower and taller than the mock ratio. Radii map
+// as panel 16->10, row/toast 10->6, category/input/button 8->5,
+// pill fully round (h/2). Colours are the mock's exact hex values.
 //
 // Performance contract (the "settings is heavy" fix, 2026-12-21):
 // building this panel must not call the game per frame for anything
@@ -47,17 +50,20 @@
 namespace mc::modules::uikit {
 
     // ---- geometry (design units; mock px x 0.625) -------------------
-    inline constexpr float kPanelW      = 540.0f;
-    inline constexpr float kSidebarW    = 112.0f;  // mock 179
-    inline constexpr float kTitleH      = 24.0f;   // mock 38
-    inline constexpr float kFooterH     = 18.0f;
-    inline constexpr float kCatRowH     = 28.0f;
-    inline constexpr float kRowH        = 26.0f;
-    inline constexpr float kDetailHeadH = 30.0f;
-    inline constexpr float kSettingH    = 17.0f;
+    inline constexpr float kPanelW      = 440.0f;
+    inline constexpr float kSidebarW    = 96.0f;
+    inline constexpr float kTitleH      = 26.0f;
+    inline constexpr float kFooterH     = 20.0f;
+    inline constexpr float kCatRowH     = 32.0f;
+    inline constexpr float kRowH        = 30.0f;
+    inline constexpr float kDetailHeadH = 32.0f;
+    inline constexpr float kSettingH    = 18.0f;
     inline constexpr float kPad         = 8.0f;
     inline constexpr float kTextSize    = 10.0f;   // mock 16
-    inline constexpr float kPillW       = 64.0f;   // mock 96+
+    inline constexpr float kPillW       = 60.0f;
+    // Minimum body height so few-module categories still get a
+    // tall panel instead of collapsing to the content height.
+    inline constexpr float kMinBodyH    = 292.0f;
 
     // ---- radii (mock 16 / 10 / 8 / full, x 0.625) -------------------
     inline constexpr float kRadiusPanel   = 10.0f;
@@ -109,7 +115,7 @@ namespace mc::modules::uikit {
         draw::fillRoundedRect(
             draw::Rect{r.x + 1.0f, r.y + 1.0f, r.w - 2.0f, r.h - 2.0f},
             fade(fill, alpha), radius > 1.0f ? radius - 1.0f : radius,
-            corners);
+            corners, /*fringe=*/false);
     }
 
     // Grey pre-world badge (※ワールド生成前にON必須) after a module
@@ -250,7 +256,7 @@ namespace mc::modules::uikit {
             if (!st.detail->description().empty()) {
                 const auto vs = draw::virtualScreen();
                 const float paneW =
-                    (vs.w > 0.0f ? std::clamp(vs.w - 16.0f, 340.0f, kPanelW)
+                    (vs.w > 0.0f ? std::clamp(vs.w - 16.0f, 320.0f, kPanelW)
                                   : kPanelW) -
                     kSidebarW - kPad * 2;
                 h += 13.0f * static_cast<float>(
@@ -655,7 +661,7 @@ namespace mc::modules::uikit {
         }
 
         const float panelW = vs.w > 0.0f
-                                 ? std::clamp(vs.w - 16.0f, 340.0f, kPanelW)
+                                 ? std::clamp(vs.w - 16.0f, 320.0f, kPanelW)
                                  : kPanelW;
         const float bodyH = contentHeight(st);
         float sidebarH = kPad * 2;
@@ -663,7 +669,8 @@ namespace mc::modules::uikit {
             if (categoryHasModules(static_cast<Category>(i)))
                 sidebarH += kCatRowH;
         }
-        const float wantH = kTitleH + std::max(bodyH, sidebarH) + kFooterH;
+        const float wantH =
+            kTitleH + std::max({bodyH, sidebarH, kMinBodyH}) + kFooterH;
         const float maxPanelH =
             vs.h > 0.0f ? std::max(host.minPanelH, vs.h - 16.0f) : wantH;
         const float panelH = std::min(wantH, maxPanelH);

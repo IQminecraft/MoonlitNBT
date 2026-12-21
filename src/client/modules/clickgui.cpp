@@ -19,6 +19,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 
 namespace mc::modules {
     namespace {
@@ -151,7 +152,18 @@ namespace mc::modules {
         }
         if (desc.empty()) return;
         const float pad = 5.0f;
-        const float w = draw::measureText(desc, uikit::kTextSize) + pad * 2.0f;
+        // Cache the measured width per module: this runs every frame
+        // while hovering, and measureText builds a cache-key string
+        // (allocation + hash) even on a hit.
+        static const IModule* s_tipModule = nullptr;
+        static std::string s_tipDesc;
+        static float s_tipW = 0.0f;
+        if (s_tipModule != &module || s_tipDesc != desc) {
+            s_tipModule = &module;
+            s_tipDesc = desc;
+            s_tipW = draw::measureText(desc, uikit::kTextSize);
+        }
+        const float w = s_tipW + pad * 2.0f;
         const float h = draw::lineHeight(uikit::kTextSize) + pad * 2.0f;
         const auto vs = draw::virtualScreen();
         float x = std::min(cursorX_ + 12.0f, std::max(0.0f, vs.w - w - 2.0f));
@@ -342,7 +354,25 @@ namespace mc::modules {
         host.hoveredRowOut = &hoveredRow_;
         host.minPanelH = 150.0f;
         host.logTag = "ClickGui";
+        const auto buildStart = std::chrono::steady_clock::now();
         panel_ = uikit::renderPanel(state_, host, true, a);
+        const double buildMs =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - buildStart)
+                .count();
+        // Always-on slow-build log (throttled): the menu panel logs
+        // its build on open, the in-world panel had no timing at
+        // all, which made "Insertが重い" undiagnosable from the log.
+        static std::uint64_t s_lastSlowLogMs = 0;
+        static bool s_loggedFirstBuild = false;
+        const std::uint64_t nowMs = GetTickCount64();
+        if (!s_loggedFirstBuild || (buildMs > 8.0 &&
+                                    nowMs - s_lastSlowLogMs >= 1000)) {
+            s_loggedFirstBuild = true;
+            s_lastSlowLogMs = nowMs;
+            log::info("ClickGui: パネル構築 {:.3f}ms commands={}",
+                      buildMs, draw::queuedCount());
+        }
         if (!enabled()) return;  // a pill opened another UI / closed us
 
         if (!state_.detail && hovered_ && showTooltips_)

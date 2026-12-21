@@ -183,14 +183,19 @@ namespace mc::draw {
     // (the game renderer has no rounded primitive). Radius is in
     // design units and clamped to half the smaller side, so
     // radius = h/2 gives a pill.
+    // `fringe` adds the soft alpha edge outside the curve (AA);
+    // inner fills of a bordered box pass false -- the outer fill's
+    // fringe already defines the silhouette, and halving the fringe
+    // commands keeps the flush cheap.
     void fillRoundedRect(const Rect& r, Color color, float radius,
-                         Corners corners = Corners::All);
+                         Corners corners = Corners::All, bool fringe = true);
     // Same, but painted in the TEXT phase: above the item icons, immediately
     // before the strings. Only for things that must cover an icon (tooltips).
     void fillRectOverlay(const Rect& r, Color color);
     // Rounded variant of fillRectOverlay (tooltips above item icons).
     void fillRoundedRectOverlay(const Rect& r, Color color, float radius,
-                                Corners corners = Corners::All);
+                                Corners corners = Corners::All,
+                                bool fringe = true);
     void strokeRect(const Rect& r, Color color, float thickness = 1.0f);
     // Overlay variant of strokeRect (tooltips).
     void strokeRectOverlay(const Rect& r, Color color, float thickness = 1.0f);

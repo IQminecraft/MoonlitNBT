@@ -238,15 +238,21 @@ namespace mc::draw {
         // One rounded-rect implementation for the normal and overlay
         // (above-icons) phases. Horizontal strips: full width through
         // the middle, inset by the circle equation inside the corner
-        // bands. The strip step is ADAPTIVE (at most ~5 strips per
-        // corner band): the old fixed 1px step turned every pill
-        // (radius = h/2) into h fill commands and every rounded box
-        // into twice that, which multiplied the per-flush fill count
-        // of the settings panel several-fold when rounded corners
-        // landed. At uiScale <= 1 a <=2 design-unit step is at most
-        // ~1 game pixel of stepping on the corner curve.
+        // bands.
+        //
+        // Anti-aliasing (2026-12-21, "UIカクカク"): the game
+        // tessellator rasterises without MSAA, so the old adaptive
+        // step (rad/5, i.e. 2 design units on the panel) left visible
+        // stair-steps on every corner and pill end. Strips are now
+        // 0.75 design units (about a physical pixel at the usual GUI
+        // scale) and each corner band also gets a soft alpha fringe
+        // just outside the curve, merged over ~1.5 design units of
+        // height so the fringe does not triple the command count.
+        // The middle of the rect is still a single fill, and the
+        // fringe is skipped where the curve is nearly vertical
+        // (inset ~0), where aliasing is not visible anyway.
         void fillRoundedImpl(const Rect& r, Color color, float radius,
-                             Corners corners, bool overlay) {
+                             Corners corners, bool overlay, bool fringe) {
             if (r.w <= 0.0f || r.h <= 0.0f) return;
             const auto emit = [overlay](const Rect& strip, Color c) {
                 if (overlay) fillRectOverlay(strip, c);
@@ -260,20 +266,53 @@ namespace mc::draw {
             }
             const bool roundTop = corners != Corners::Bottom;
             const bool roundBottom = corners != Corners::Top;
-            const float step = std::max(1.0f, rad / 5.0f);
+            constexpr float kStep = 0.75f;
+            constexpr float kFringeW = 0.8f;
+
+            // Pending fringe run (merged strips).
+            float fringeY = 0.0f;
+            float fringeH = 0.0f;
+            float fringeInsetSum = 0.0f;
+            int fringeCount = 0;
+            const auto flushFringe = [&]() {
+                if (!fringe || fringeCount == 0) {
+                    fringeH = 0.0f;
+                    fringeInsetSum = 0.0f;
+                    fringeCount = 0;
+                    return;
+                }
+                const float inset = fringeInsetSum / fringeCount;
+                const float strength =
+                    0.38f * std::clamp(inset / 1.5f, 0.0f, 1.0f);
+                if (strength > 0.01f && inset > 0.05f) {
+                    Color c = color;
+                    c.a *= strength;
+                    emit(Rect{r.x + inset - kFringeW, fringeY, kFringeW,
+                              fringeH},
+                         c);
+                    emit(Rect{r.right() - inset, fringeY, kFringeW,
+                              fringeH},
+                         c);
+                }
+                fringeH = 0.0f;
+                fringeInsetSum = 0.0f;
+                fringeCount = 0;
+            };
+
             float y = r.y;
             while (y < r.bottom() - 0.01f) {
                 const bool inTop = roundTop && y < r.y + rad - 0.01f;
                 const bool inBottom =
                     roundBottom && y >= r.bottom() - rad - 0.01f;
                 if (!inTop && !inBottom) {
+                    flushFringe();
                     const float midBottom =
                         roundBottom ? r.bottom() - rad : r.bottom();
                     emit(Rect{r.x, y, r.w, midBottom - y}, color);
                     y = midBottom;
                     continue;
                 }
-                float stripH = std::min(step, r.bottom() - y);
+                float stripH = std::min(kStep, r.bottom() - y);
                 if (inTop) stripH = std::min(stripH, r.y + rad - y);
                 const float midY = y + stripH * 0.5f;
                 const float dy = inTop ? (r.y + rad) - midY
@@ -282,19 +321,25 @@ namespace mc::draw {
                     rad - std::sqrt(std::max(0.0f, rad * rad - dy * dy));
                 emit(Rect{r.x + inset, y, r.w - inset * 2.0f, stripH},
                      color);
+                if (fringeCount == 0) fringeY = y;
+                fringeH += stripH;
+                fringeInsetSum += inset;
+                ++fringeCount;
+                if (fringeH >= 1.5f) flushFringe();
                 y += stripH;
             }
+            flushFringe();
         }
     } // namespace
 
     void fillRoundedRect(const Rect& r, Color color, float radius,
-                         Corners corners) {
-        fillRoundedImpl(r, color, radius, corners, false);
+                         Corners corners, bool fringe) {
+        fillRoundedImpl(r, color, radius, corners, false, fringe);
     }
 
     void fillRoundedRectOverlay(const Rect& r, Color color, float radius,
-                                Corners corners) {
-        fillRoundedImpl(r, color, radius, corners, true);
+                                Corners corners, bool fringe) {
+        fillRoundedImpl(r, color, radius, corners, true, fringe);
     }
 
     void fillRectOverlay(const Rect& r, Color color) {

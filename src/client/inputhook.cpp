@@ -569,9 +569,16 @@ namespace mc::inputhook {
         }
 
         LRESULT CALLBACK mouseProc(int code, WPARAM wparam, LPARAM lparam) {
-            const HookTimer timer;
             if (code != HC_ACTION) return CallNextHookEx(g_mouseHook, code, wparam, lparam);
-
+            // Mouse-move is by far the hottest LL-hook event (up to
+            // 1000/s) and this hook never uses it -- the render loop
+            // polls the cursor. Return before ANY foreground/window
+            // query: doing that work per move event is what made
+            // Insert-open feel heavy (2026-12-21, detour rate
+            // 57/s -> 0.7/s in the log).
+            if (wparam == WM_MOUSEMOVE)
+                return CallNextHookEx(g_mouseHook, code, wparam, lparam);
+            const HookTimer timer;
             if (!mc::window::isGameForeground()) {
                 // Not our game: never feed UI state from another application.
                 return CallNextHookEx(g_mouseHook, code, wparam, lparam);
@@ -892,7 +899,7 @@ namespace mc::inputhook {
         // appear after the panel opens. enumGameWindows dedups.
         static std::uint64_t s_lastScan = 0;
         const std::uint64_t now = GetTickCount64();
-        if (g_subclassCount != 0 && now - s_lastScan < 500) return;
+        if (g_subclassCount != 0 && now - s_lastScan < 2000) return;
         s_lastScan = now;
         EnumWindows(&enumGameWindows, 0);
         // Child windows of every subclassed top-level window: pointer

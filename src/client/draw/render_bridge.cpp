@@ -1187,7 +1187,10 @@ namespace mc::renderbridge {
                 }
             }
             const bool perfOn = mc::perf::enabled();
-            const std::uint64_t perfStart = perfOn ? mc::perf::nowUs() : 0;
+            // Always timed (two QPC reads/frame): the slow-frame log
+            // below must work without the perf flag, or "Insertが
+            // 重い" leaves nothing in the log to diagnose from.
+            const std::uint64_t perfStart = mc::perf::nowUs();
 
             // The settings window is menu-only: entering a world closes it
             // (Insert in-world opens the ClickGui, as before). Done before
@@ -1306,9 +1309,9 @@ namespace mc::renderbridge {
             auto& mgr = modules::ModuleMgr::get();
             mgr.renderPre();
 
-            const std::uint64_t preDone = perfOn ? mc::perf::nowUs() : 0;
+            const std::uint64_t preDone = mc::perf::nowUs();
             if (g_originalRender) g_originalRender(self, screenContext, frameObject);
-            const std::uint64_t renderDone = perfOn ? mc::perf::nowUs() : 0;
+            const std::uint64_t renderDone = mc::perf::nowUs();
 
             mgr.renderPost();
             // No dedicated game-tick hook is pinned for this build. The scene
@@ -1318,6 +1321,28 @@ namespace mc::renderbridge {
             mgr.tick();
             commands::drainSpawn();
 
+            {
+                const std::uint64_t postDone = mc::perf::nowUs();
+                const std::uint64_t ownUs =
+                    (preDone - perfStart) + (postDone - renderDone);
+                if (ownUs > 30000) {
+                    static std::uint64_t s_lastSlowMs = 0;
+                    const std::uint64_t nowMs = GetTickCount64();
+                    if (nowMs - s_lastSlowMs >= 1000) {
+                        s_lastSlowMs = nowMs;
+                        log::info(
+                            "scene: 自前処理 {:.1f}ms (pre {:.1f} / post "
+                            "{:.1f}, game render {:.1f}ms, uiOpen={})",
+                            static_cast<double>(ownUs) / 1000.0,
+                            static_cast<double>(preDone - perfStart) / 1000.0,
+                            static_cast<double>(postDone - renderDone) /
+                                1000.0,
+                            static_cast<double>(renderDone - preDone) /
+                                1000.0,
+                            uiOpen);
+                    }
+                }
+            }
             if (perfOn) {
                 const std::uint64_t postDone = mc::perf::nowUs();
                 // "own" = everything this client does around the game's render.
@@ -1482,7 +1507,7 @@ namespace mc::renderbridge {
                                 screen == g_uiSceneScreenContext.load(
                                               std::memory_order_relaxed)));
             const std::uint64_t flushStart =
-                (ours && mc::perf::enabled()) ? mc::perf::nowUs() : 0;
+                ours ? mc::perf::nowUs() : 0;
             // Education's direct Play button is queued HERE, immediately before
             // the game consumes the text queue, so it is drawn above the screen
             // the game just rendered. It is a no-op on every other build.
@@ -1500,7 +1525,22 @@ namespace mc::renderbridge {
                 edu::draw();
             }
             const bool flushed = ours && draw::flush(self);
-            if (flushStart != 0) mc::perf::flushTime(mc::perf::nowUs() - flushStart);
+            if (flushStart != 0) {
+                const std::uint64_t flushUs =
+                    mc::perf::nowUs() - flushStart;
+                mc::perf::flushTime(flushUs);
+                if (flushUs > 30000) {
+                    static std::uint64_t s_lastSlowFlushMs = 0;
+                    const std::uint64_t nowMs = GetTickCount64();
+                    if (nowMs - s_lastSlowFlushMs >= 1000) {
+                        s_lastSlowFlushMs = nowMs;
+                        log::info("flushText: 自前flush {:.1f}ms "
+                                  "commands={}",
+                                  static_cast<double>(flushUs) / 1000.0,
+                                  draw::lastCommandCount());
+                    }
+                }
+            }
             if (flushed) {
                 ++g_flushes;
                 const auto n = g_flushes.load();
