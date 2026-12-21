@@ -240,20 +240,42 @@ namespace mc::draw {
         // the middle, inset by the circle equation inside the corner
         // bands.
         //
-        // Anti-aliasing vs command count (2026-12-21): the game
-        // tessellator rasterises without MSAA, so coarse strips left
-        // visible stair-steps ("UIカクカク"), but 0.75-unit strips
-        // plus fringe made one pill ~90 fill commands and the whole
-        // settings panel 781 commands, replayed at EVERY flushText
-        // of the menu pass -- measured 33-134 ms per self flush in
-        // the log, i.e. the panel itself was the heaviness. The
-        // compromise: a fixed small number of bands per corner
-        // (4 for panel/pill radii, 3 for rows/controls, 2 for tiny
-        // radii) with the soft alpha fringe kept on the large radii
-        // where the silhouette is actually read, merged over two
-        // bands. That keeps the fringe-softened edge the 0.75 step
-        // bought while cutting the panel to roughly a third of the
-        // commands. The middle of the rect is still a single fill.
+        // Smoothness vs command count (2026-12-21, "UIがドット構成 /
+        // Flarialみたいに滑らかな曲線に"): the game tessellator has
+        // no MSAA and fillRectangle is the only primitive we call, so
+        // a curve is always a stack of axis-aligned strips -- the
+        // question is only how the strips are spaced. The old scheme
+        // spaced bands uniformly in Y (4 bands for a radius-10 panel)
+        // plus a soft alpha fringe outside the curve. Uniform-Y is
+        // the worst spacing near a corner tip, where the inset
+        // changes fastest: the top band of a radius-10 corner jumped
+        // 6.6 design units sideways in one 2.5-unit step, which is
+        // exactly the visible stair-step / dotted look.
+        //
+        // Bands are now spaced uniformly in ANGLE around the corner
+        // circle. Sideways jump and vertical step per band are then
+        // both <= radius*sin(90deg/bands): radius 10 with 6 bands
+        // jumps at most 2.6 units (was 6.6), radius 6 with 3 bands
+        // at most 3.0 (was 4.5). The alpha fringe is gone -- it
+        // blurred the silhouette without fixing the step, and its
+        // merged strips cost as much as the finer bands do. Command
+        // counts per rounded rect, old -> new:
+        //   panel roundedBox r10+r9 : 26 -> 22
+        //   pill roundedBox r11+r10 : 24 -> 24
+        //   badge roundedBox r7+r6  : 22 -> 16
+        //   row / control r6 / r5   :  7 ->  7 (same count, rounder)
+        //   title strip r9 top-only :  9 ->  7
+        // so the settings panel does not get heavier (the menu pass
+        // replays these at every flushText; 781 commands measured
+        // 33-134 ms per self flush before the 2026-12-21 cut).
+        //
+        // What this cannot do: true anti-aliased curves. That needs
+        // per-vertex alpha triangles (calling the game's tessellator
+        // directly, unanalysed) or an own D3D11/ImGui overlay like
+        // Flarial's -- native-resolution MSAA/SDF rendering that
+        // this client deliberately does not hook (see draw.hpp).
+        // `fringe` now only selects the finer band count for outer
+        // silhouettes; inner fills of a bordered box pass false.
         void fillRoundedImpl(const Rect& r, Color color, float radius,
                              Corners corners, bool overlay, bool fringe) {
             if (r.w <= 0.0f || r.h <= 0.0f) return;
@@ -269,74 +291,50 @@ namespace mc::draw {
             }
             const bool roundTop = corners != Corners::Bottom;
             const bool roundBottom = corners != Corners::Top;
-            const int bands = rad >= 7.0f ? 4 : rad >= 4.0f ? 3 : 2;
-            const float kStep = rad / static_cast<float>(bands);
-            constexpr float kFringeW = 0.8f;
-            // Fringe only where the silhouette is read (panel, pills);
-            // rows/controls sit on the panel fill and their edge
-            // aliasing is not visible against it.
-            fringe = fringe && rad >= 7.0f;
+            const int bands = fringe ? (rad >= 9.0f  ? (rad >= 10.5f ? 7 : 6)
+                                        : rad >= 7.0f ? 5
+                                                      : 3)
+                                     : (rad >= 8.0f ? 4 : 3);
+            constexpr float kPi = 3.14159265358979323846f;
+            const float step = (kPi * 0.5f) / static_cast<float>(bands);
 
-            // Pending fringe run (merged strips).
-            float fringeY = 0.0f;
-            float fringeH = 0.0f;
-            float fringeInsetSum = 0.0f;
-            int fringeCount = 0;
-            const auto flushFringe = [&]() {
-                if (!fringe || fringeCount == 0) {
-                    fringeH = 0.0f;
-                    fringeInsetSum = 0.0f;
-                    fringeCount = 0;
-                    return;
+            // Top corner bands, tip first: phi from 0 (top edge,
+            // inset = rad) to 90deg (side edge, inset = 0); the
+            // strip inset is taken at the band's mid-angle.
+            if (roundTop) {
+                for (int i = 0; i < bands; ++i) {
+                    const float phi0 = step * static_cast<float>(i);
+                    const float phi1 = phi0 + step;
+                    const float y0 = r.y + rad * (1.0f - std::cos(phi0));
+                    const float y1 = r.y + rad * (1.0f - std::cos(phi1));
+                    const float inset =
+                        rad * (1.0f - std::sin((phi0 + phi1) * 0.5f));
+                    emit(Rect{r.x + inset, y0, r.w - inset * 2.0f, y1 - y0},
+                         color);
                 }
-                const float inset = fringeInsetSum / fringeCount;
-                const float strength =
-                    0.38f * std::clamp(inset / 1.5f, 0.0f, 1.0f);
-                if (strength > 0.01f && inset > 0.05f) {
-                    Color c = color;
-                    c.a *= strength;
-                    emit(Rect{r.x + inset - kFringeW, fringeY, kFringeW,
-                              fringeH},
-                         c);
-                    emit(Rect{r.right() - inset, fringeY, kFringeW,
-                              fringeH},
-                         c);
-                }
-                fringeH = 0.0f;
-                fringeInsetSum = 0.0f;
-                fringeCount = 0;
-            };
-
-            float y = r.y;
-            while (y < r.bottom() - 0.01f) {
-                const bool inTop = roundTop && y < r.y + rad - 0.01f;
-                const bool inBottom =
-                    roundBottom && y >= r.bottom() - rad - 0.01f;
-                if (!inTop && !inBottom) {
-                    flushFringe();
-                    const float midBottom =
-                        roundBottom ? r.bottom() - rad : r.bottom();
-                    emit(Rect{r.x, y, r.w, midBottom - y}, color);
-                    y = midBottom;
-                    continue;
-                }
-                float stripH = std::min(kStep, r.bottom() - y);
-                if (inTop) stripH = std::min(stripH, r.y + rad - y);
-                const float midY = y + stripH * 0.5f;
-                const float dy = inTop ? (r.y + rad) - midY
-                                       : midY - (r.bottom() - rad);
-                const float inset =
-                    rad - std::sqrt(std::max(0.0f, rad * rad - dy * dy));
-                emit(Rect{r.x + inset, y, r.w - inset * 2.0f, stripH},
-                     color);
-                if (fringeCount == 0) fringeY = y;
-                fringeH += stripH;
-                fringeInsetSum += inset;
-                ++fringeCount;
-                if (fringeH >= kStep * 1.5f) flushFringe();
-                y += stripH;
             }
-            flushFringe();
+            const float midTop = roundTop ? r.y + rad : r.y;
+            const float midBottom =
+                roundBottom ? r.bottom() - rad : r.bottom();
+            if (midBottom > midTop)
+                emit(Rect{r.x, midTop, r.w, midBottom - midTop}, color);
+            // Bottom corner bands, side first (mirror of the top):
+            // phi from 0 (side edge, inset = 0) to 90deg (bottom
+            // edge, inset = rad).
+            if (roundBottom) {
+                for (int i = 0; i < bands; ++i) {
+                    const float phi0 = step * static_cast<float>(i);
+                    const float phi1 = phi0 + step;
+                    const float y0 =
+                        r.bottom() - rad + rad * std::sin(phi0);
+                    const float y1 =
+                        r.bottom() - rad + rad * std::sin(phi1);
+                    const float inset =
+                        rad * (1.0f - std::cos((phi0 + phi1) * 0.5f));
+                    emit(Rect{r.x + inset, y0, r.w - inset * 2.0f, y1 - y0},
+                         color);
+                }
+            }
         }
     } // namespace
 

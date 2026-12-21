@@ -31,7 +31,7 @@ namespace mc::modules {
         constexpr float kTitleSize = 10.0f;
         constexpr float kTitleH    = 18.0f;
         constexpr float kHeaderH   = 30.0f;  // held id/count/aux + legend
-        constexpr float kRowH      = 17.0f;
+        constexpr float kRowH      = 19.0f;  // Toolbox-style badge + underlined fields
         constexpr float kPad       = 4.0f;
         constexpr float kSbW       = 6.0f;
         constexpr float kFooterH   = 15.0f;
@@ -115,7 +115,7 @@ namespace mc::modules {
     NbtKeys::NbtKeys()
         : IModule("NbtKeys", Category::Visual,
                   "手持ちアイテムの現在NBTだけを表示します（辞書・雛形なし）。"
-                  "{}や[]は左の>で展開、行クリックでSNBTコピー。") {
+                  "Root/型バッジ付きツリー表示。矢印で展開、行クリックでSNBTコピー（値の編集は未対応）。") {
         // Same dispatcher gate as ItemList / EntityList: the request slot
         // is consumed in onRenderPost, which must run even while the
         // feature is off.
@@ -347,10 +347,7 @@ namespace mc::modules {
     void NbtKeys::handleRowClick(int idx, float mx) {
         const Row& row = rows_[static_cast<std::size_t>(idx)];
         const auto L = computeLayout(draw::virtualScreen());
-        const float toggleRight =
-            L.list.x + 4.0f +
-            static_cast<float>(row.depth) * nbttree::kIndent +
-            nbttree::kToggleW;
+        const float toggleRight = nbttree::toggleRight(L.list.x, row);
         if (row.expandable && mx < toggleRight) {
             // Expand/collapse only; scroll_ is kept (clamped in
             // rebuildRows) so the view does not jump.
@@ -411,7 +408,7 @@ namespace mc::modules {
              Align::Left, false);
         text(Rect{L.header.x + 2.0f, L.header.y + L.header.h / 2.0f,
                   L.header.w - 4.0f, L.header.h / 2.0f},
-             ">クリックで{} / []を展開   行クリックでSNBTコピー",
+             "矢印/バッジで展開   行クリックでSNBTコピー   値の編集は未対応",
              kDim, kTextSize - 1.0f, Align::Left, false);
 
         if (rows_.empty()) {
@@ -435,28 +432,7 @@ namespace mc::modules {
                                 L.list.y + static_cast<float>(r) * kRowH,
                                 L.list.w, kRowH};
                 const bool hover = rect.contains(in.mouseX, in.mouseY);
-                if (hover && (!row.snbt.empty() || row.expandable)) {
-                    fillRoundedRect(rect, kHover, uikit::kRadiusControl);
-                }
-                const float indentX =
-                    rect.x + 4.0f +
-                    static_cast<float>(row.depth) * nbttree::kIndent;
-                if (row.expandable) {
-                    text(Rect{indentX, rect.y, nbttree::kToggleW, rect.h},
-                         row.expanded ? "v" : ">", kAccent, kTextSize,
-                         Align::Center, false);
-                }
-                const float textX = indentX + nbttree::kToggleW;
-                if (row.note) {
-                    text(Rect{textX, rect.y, rect.right() - textX - 4.0f,
-                              rect.h},
-                         row.key, kDim, kTextSize, Align::Left, false);
-                } else {
-                    text(Rect{textX, rect.y, rect.right() - textX - 4.0f,
-                              rect.h},
-                         row.key + " = " + row.value + "  (" + row.type + ")",
-                         kText, kTextSize, Align::Left, false);
-                }
+                nbttree::drawRow(row, rect, hover, kTextSize);
             }
         }
 
