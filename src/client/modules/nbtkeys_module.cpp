@@ -1,5 +1,5 @@
 //
-// Moonlit Client - NbtKeys UI (held item: valid NBT keys + current values)
+// Moonlit Client - NbtKeys UI (held item: current NBT only)
 //
 #include "nbtkeys_module.hpp"
 
@@ -36,25 +36,21 @@ namespace mc::modules {
         constexpr float kSbW       = 6.0f;
         constexpr float kFooterH   = 15.0f;
         constexpr float kCloseW    = 18.0f;
-        // tagToSnbt costs ~65 ms per call on this build: current values
-        // are re-read at most this often, and only on identity change.
+        // Reading the live tag is expensive: current values are
+        // re-read at most this often, and only on identity change.
         constexpr std::uint64_t kRefreshThrottleMs = 350;
         // nameOf() revalidation cadence for an unchanged stack pointer
         // (the game can refill the same stack object in place).
         constexpr std::uint64_t kIdCheckMs = 500;
-        constexpr std::size_t   kMaxCurrentEntries = 64;
-        constexpr std::size_t   kMaxValueChars     = 160;
 
         constexpr draw::Color kPanel  = draw::Color::rgba(0x101418F2);
         constexpr draw::Color kTitle  = draw::Color::rgba(0x1D2B22F5);
         constexpr draw::Color kBorder = draw::Color::rgba(0x3E5C48FF);
         constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028CC);
         constexpr draw::Color kHover  = draw::Color::rgba(0x26313EF0);
-        constexpr draw::Color kSection = draw::Color::rgba(0x22392CF0);
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
         constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
         constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);
-        constexpr draw::Color kGood   = draw::Color::rgba(0x8CE99AFF);
         constexpr draw::Color kWarn   = draw::Color::rgba(0xFFB74DFF);
 
         NbtKeys* g_instance = nullptr;
@@ -100,22 +96,6 @@ namespace mc::modules {
             return L;
         }
 
-        [[nodiscard]] std::string lower(std::string s) {
-            for (auto& c : s) {
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            }
-            return s;
-        }
-
-        [[nodiscard]] bool endsWith(const std::string& s, const char* suffix) {
-            const std::size_t n = std::char_traits<char>::length(suffix);
-            return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
-        }
-
-        [[nodiscard]] bool contains(const std::string& s, const char* needle) {
-            return s.find(needle) != std::string::npos;
-        }
-
         // "minecraft:diamond_sword" -> "diamond_sword"
         [[nodiscard]] std::string bareId(const std::string& id) {
             const std::size_t colon = id.rfind(':');
@@ -130,276 +110,12 @@ namespace mc::modules {
             return s;
         }
 
-        using CurrentValues =
-            std::vector<std::pair<std::string, std::string>>;
-
-        [[nodiscard]] const std::string* findCurrent(const CurrentValues& current,
-                                                     const std::string& key) {
-            for (const auto& [k, v] : current) {
-                if (k == key) return &v;
-            }
-            return nullptr;
-        }
-
-    } // namespace
-
-    // ------------------------------------------------------------ dictionary
-    // One dictionary entry. `source` is the evidence grade shown in the UI:
-    // Findings = confirmed by this project's measurements, Wiki = known
-    // Bedrock item-NBT spec, Guess = inference to verify in game.
-    struct KeyDef {
-        const char* key;
-        const char* type;
-        const char* note;
-        const char* snbt;  // clipboard template (whole compound)
-        NbtKeys::Source source;
-    };
-
-    namespace {
-
-        void addSection(std::vector<NbtKeys::Row>& rows, const char* title) {
-            NbtKeys::Row row;
-            row.header = true;
-            row.key = title;
-            rows.push_back(std::move(row));
-        }
-
-        void addNote(std::vector<NbtKeys::Row>& rows, std::string text,
-                     NbtKeys::Source source) {
-            NbtKeys::Row row;
-            row.key = std::move(text);
-            row.source = source;
-            rows.push_back(std::move(row));
-        }
-
-        // Adds one dictionary key unless an earlier section already did
-        // (e.g. customColor is both generic and a firework_star key).
-        void addKey(std::vector<NbtKeys::Row>& rows,
-                    std::vector<std::string>& seen,
-                    const CurrentValues& current, const KeyDef& def) {
-            if (std::find(seen.begin(), seen.end(), def.key) != seen.end()) {
-                return;
-            }
-            seen.emplace_back(def.key);
-            NbtKeys::Row row;
-            row.key = def.key;
-            row.type = def.type;
-            row.note = def.note;
-            row.snbt = def.snbt;
-            row.source = def.source;
-            if (const std::string* v = findCurrent(current, row.key)) {
-                row.hasValue = true;
-                row.value = *v;
-            }
-            rows.push_back(std::move(row));
-        }
-
-        void addGeneric(std::vector<NbtKeys::Row>& rows,
-                        std::vector<std::string>& seen,
-                        const CurrentValues& current, int aux) {
-            using S = NbtKeys::Source;
-            // Damage lives at the item root (= aux), not inside `tag`;
-            // its "current value" is the aux shown in the header.
-            addKey(rows, seen, current,
-                   {"Damage", "Int", "耐久/データ値 (根=aux)",
-                    "{Damage:0}", S::Findings});
-            if (!rows.empty() && rows.back().key == "Damage") {
-                rows.back().hasValue = true;
-                rows.back().value = std::to_string(aux);
-            }
-            addKey(rows, seen, current,
-                   {"display", "Compound", "Name / Lore",
-                    "{display:{Name:\"名前\",Lore:[\"説明1\",\"説明2\"]}}",
-                    S::Wiki});
-            addKey(rows, seen, current,
-                   {"ench", "List<Compound>", "エンチャント id/lvl (Short)",
-                    "{ench:[{id:9s,lvl:5s}]}", S::Findings});
-            addKey(rows, seen, current,
-                   {"Unbreakable", "Byte", "壊れない",
-                    "{Unbreakable:1b}", S::Wiki});
-            addKey(rows, seen, current,
-                   {"RepairCost", "Int", "金床コスト",
-                    "{RepairCost:0}", S::Wiki});
-            addKey(rows, seen, current,
-                   {"minecraft:item_lock", "Byte", "1=スロット固定 2=インベントリ固定",
-                    "{\"minecraft:item_lock\":1b}", S::Wiki});
-            addKey(rows, seen, current,
-                   {"minecraft:keep_on_death", "Byte", "死亡時保持",
-                    "{\"minecraft:keep_on_death\":1b}", S::Wiki});
-            addKey(rows, seen, current,
-                   {"customColor", "Int", "染色色 (革防具等)",
-                    "{customColor:16711680}", S::Wiki});
-        }
-
-        // Item-specific keys, matched broadly on the bare identifier.
-        // Returns true when anything (key or note) was added.
-        bool addSpecific(std::vector<NbtKeys::Row>& rows,
-                         std::vector<std::string>& seen,
-                         const CurrentValues& current, const std::string& bare) {
-            using S = NbtKeys::Source;
-            const std::size_t before = rows.size();
-            const auto key = [&](const KeyDef& def) {
-                addKey(rows, seen, current, def);
-            };
-
-            if (bare == "photo_item") {
-                key({"photo_uuid", "Long", "必須。これが無いと写真にならない",
-                     "{photo_uuid:2026121901l,photo_owner:1l,"
-                     "photo_name:\"x.jpeg\"}",
-                     S::Findings});
-                key({"photo_owner", "Long", "所有者",
-                     "{photo_uuid:2026121901l,photo_owner:1l,"
-                     "photo_name:\"x.jpeg\"}",
-                     S::Findings});
-                key({"photo_name", "String", "ファイル名",
-                     "{photo_uuid:2026121901l,photo_owner:1l,"
-                     "photo_name:\"x.jpeg\"}",
-                     S::Findings});
-            }
-            if (bare == "writable_book" || bare == "written_book") {
-                key({"pages", "List<Compound>", "text / photoname",
-                     "{pages:[{text:\"1ページ目\"}]}", S::Wiki});
-            }
-            if (bare == "written_book") {
-                key({"title", "String", "題名", "{title:\"題名\"}", S::Wiki});
-                key({"author", "String", "著者", "{author:\"著者\"}", S::Wiki});
-                key({"xuid", "String", "著者XUID", "{xuid:\"0\"}", S::Wiki});
-                key({"generation", "Int", "コピー世代 (0=原本)",
-                     "{generation:0}", S::Wiki});
-            }
-            if (bare == "banner" || endsWith(bare, "_banner") ||
-                bare == "shield") {
-                key({"Base", "Int", "地色", "{Base:0}", S::Wiki});
-                key({"Patterns", "List<Compound>", "Color / Pattern",
-                     "{Patterns:[{Color:0,Pattern:\"bs\"}]}", S::Wiki});
-                if (bare != "shield") {
-                    key({"Type", "Int", "旗の種類?",
-                         "{Type:0}", S::Guess});
-                }
-            }
-            if (bare == "firework_rocket") {
-                key({"Fireworks", "Compound", "Flight(Byte) / Explosions(List)",
-                     "{Fireworks:{Flight:1b,Explosions:[{FireworkColor:"
-                     "[I;16711680],FireworkFade:[I;255],"
-                     "FireworkFlicker:0b,FireworkTrail:0b,"
-                     "FireworkType:0b}]}}",
-                     S::Findings});
-            }
-            if (bare == "firework_star") {
-                key({"FireworksItem", "Compound", "星の色/形",
-                     "{FireworksItem:{FireworkColor:[I;16711680],"
-                     "FireworkFade:[I;255],FireworkFlicker:0b,"
-                     "FireworkTrail:0b,FireworkType:0b}}",
-                     S::Wiki});
-                key({"customColor", "Int", "色", "{customColor:16711680}",
-                     S::Wiki});
-            }
-            if (bare == "potion" || bare == "splash_potion" ||
-                bare == "lingering_potion" || bare == "tipped_arrow") {
-                key({"wasJustBrewed", "Byte", "醸造直後フラグ",
-                     "{wasJustBrewed:1b}", S::Wiki});
-                addNote(rows, "効果の種類は aux (Damage) で決まる", S::Wiki);
-            }
-            if (bare == "filled_map") {
-                key({"map_uuid", "Long", "地図ID", "{map_uuid:1l}", S::Wiki});
-                key({"map_name_index", "Int", "", "{map_name_index:0}",
-                     S::Wiki});
-                key({"map_scale", "Int", "縮尺", "{map_scale:0}", S::Wiki});
-                key({"map_display_players", "Byte", "プレイヤー表示",
-                     "{map_display_players:1b}", S::Wiki});
-                key({"map_locked", "Byte", "固定", "{map_locked:1b}",
-                     S::Wiki});
-            }
-            if (contains(bare, "skull") || bare == "player_head") {
-                addNote(rows, "専用キーなし: 種別は aux (Damage)", S::Wiki);
-            }
-            if (bare == "spawn_egg" || endsWith(bare, "_spawn_egg")) {
-                addNote(rows, "専用キーなし?: 種別は aux (Damage)", S::Guess);
-            }
-            if (bare == "suspicious_stew") {
-                addNote(rows, "効果は aux (Damage)", S::Wiki);
-            }
-            if (bare == "goat_horn") {
-                addNote(rows, "音色は aux (Damage)?", S::Guess);
-            }
-            if (bare == "structure_block" || contains(bare, "command_block")) {
-                addNote(rows, "アイテムtagの専用キーなし? (ブロック側に保持)",
-                        S::Guess);
-            }
-            if (endsWith(bare, "_helmet") || endsWith(bare, "_chestplate") ||
-                endsWith(bare, "_leggings") || endsWith(bare, "_boots")) {
-                key({"Trim", "Compound", "Material / Pattern",
-                     "{Trim:{Material:\"minecraft:iron\","
-                     "Pattern:\"minecraft:coast\"}}",
-                     S::Wiki});
-            }
-            if (contains(bare, "bundle")) {
-                key({"storage_item_component_content", "List",
-                     "中身 (要検証)",
-                     "{storage_item_component_content:[]}", S::Guess});
-            }
-            if (contains(bare, "shulker_box")) {
-                key({"Items", "List<Compound>", "中身? (要検証)",
-                     "{Items:[]}", S::Guess});
-            }
-            if (contains(bare, "compass")) {
-                key({"trackingHandle", "Int", "追跡先ハンドル",
-                     "{trackingHandle:0}", S::Wiki});
-            }
-            if (bare == "crossbow") {
-                key({"chargedItem", "Compound", "装填済み矢/花火",
-                     "{chargedItem:{Name:\"minecraft:arrow\",Count:1b,"
-                     "Damage:0s}}",
-                     S::Wiki});
-            }
-            // Creature buckets (cod_bucket, axolotl_bucket, ...). Plain
-            // water/lava/milk/powder-snow buckets carry none of these.
-            if (endsWith(bare, "_bucket") && bare != "water_bucket" &&
-                bare != "lava_bucket" && bare != "milk_bucket" &&
-                bare != "powder_snow_bucket") {
-                key({"AppendCustomName", "Byte", "",
-                     "{AppendCustomName:1b}", S::Wiki});
-                key({"BodyID", "String", "", "{BodyID:\"\"}", S::Wiki});
-                key({"ColorID", "String", "", "{ColorID:\"\"}", S::Wiki});
-                key({"Color2ID", "String", "", "{Color2ID:\"\"}", S::Wiki});
-                key({"CustomName", "String", "名前",
-                     "{CustomName:\"名前\"}", S::Wiki});
-                key({"GroupName", "String", "", "{GroupName:\"\"}", S::Wiki});
-            }
-            if (bare == "portfolio") {
-                addNote(rows, "専用キーは未確定 (findingsでも未特定)",
-                        S::Findings);
-            }
-            return rows.size() != before;
-        }
-
-        [[nodiscard]] const char* sourceBadge(NbtKeys::Source s) {
-            switch (s) {
-                case NbtKeys::Source::Findings: return "F";
-                case NbtKeys::Source::Wiki:     return "W";
-                case NbtKeys::Source::Guess:    return "?";
-                case NbtKeys::Source::Present:  return "*";
-            }
-            return "?";
-        }
-
-        [[nodiscard]] draw::Color sourceColor(NbtKeys::Source s) {
-            switch (s) {
-                case NbtKeys::Source::Findings: return kGood;
-                case NbtKeys::Source::Wiki:     return kAccent;
-                case NbtKeys::Source::Guess:    return kWarn;
-                case NbtKeys::Source::Present:  return kText;
-            }
-            return kDim;
-        }
-
     } // namespace
 
     NbtKeys::NbtKeys()
         : IModule("NbtKeys", Category::Visual,
-                  "手持ちアイテムに有効なNBTキーと現在値を一覧表示します。"
-                  "行クリックでSNBT雛形をコピー。F=findings確定 / "
-                  "W=Bedrock既知仕様 / ?=要検証・推測。") {
+                  "手持ちアイテムの現在NBTだけを表示します（辞書・雛形なし）。"
+                  "{}や[]は左の>で展開、行クリックでSNBTコピー。") {
         // Same dispatcher gate as ItemList / EntityList: the request slot
         // is consumed in onRenderPost, which must run even while the
         // feature is off.
@@ -518,49 +234,14 @@ namespace mc::modules {
     }
 
     // ----------------------------------------------------------------- data
-    void NbtKeys::rebuildRows(const std::string& id, int aux,
-                              const CurrentValues& current) {
-        rows_.clear();
-        std::vector<std::string> seen;
-
-        // Specific keys first: they are what the user opened this for.
-        // Build into a scratch list so the section header is only shown
-        // when the item actually has specific keys/notes.
-        std::vector<Row> specific;
-        {
-            std::vector<std::string> specificSeen;
-            addSpecific(specific, specificSeen, current, lower(bareId(id)));
-            // Generic de-dup must also know the specific keys.
-            seen = specificSeen;
-        }
-        if (!specific.empty()) {
-            addSection(rows_, "アイテム固有キー");
-            rows_.insert(rows_.end(), std::make_move_iterator(specific.begin()),
-                         std::make_move_iterator(specific.end()));
-        }
-
-        addSection(rows_, "汎用キー");
-        addGeneric(rows_, seen, current, aux);
-
-        // Anything in the live tag that the dictionary does not know.
-        bool otherHeader = false;
-        for (const auto& [k, v] : current) {
-            if (std::find(seen.begin(), seen.end(), k) != seen.end()) {
-                continue;
-            }
-            if (!otherHeader) {
-                addSection(rows_, "その他（現在値あり）");
-                otherHeader = true;
-            }
-            Row row;
-            row.key = k;
-            row.type = "-";
-            row.note = "辞書に無いキー";
-            row.snbt = "{" + k + ":" + v + "}";
-            row.value = v;
-            row.hasValue = true;
-            row.source = Source::Present;
-            rows_.push_back(std::move(row));
+    void NbtKeys::rebuildRows() {
+        if (tree_) {
+            rows_ = nbttree::flatten(tree_.get(), expanded_);
+            if (rows_.empty()) rows_.push_back(nbttree::noteRow("NBTなし（空）"));
+        } else if (!note_.empty()) {
+            rows_ = {nbttree::noteRow(note_)};
+        } else {
+            rows_.clear();
         }
         scroll_ = std::clamp(scroll_, 0, maxScroll());
     }
@@ -605,33 +286,37 @@ namespace mc::modules {
         if (!heap || count <= 0 || id.empty() || bareId(id) == "air") {
             heldId_.clear();
             rows_.clear();
+            tree_.reset();
+            note_.clear();
+            expanded_.clear();
             scroll_ = 0;
             status_ = item ? "手にアイテムを持っていません（空手）"
                            : "手持ちを取得できません（ワールド外？）";
             return;
         }
         status_.clear();
-        heldId_ = id;
 
-        // Current values: one tagToSnbt per top-level entry, capped.
-        // This is the expensive part the throttle above protects.
-        CurrentValues current;
-        if (tag) {
-            gamenbt::forEachEntry(
-                tag,
-                [&](const std::string& k, const void* child) {
-                    if (current.size() >= kMaxCurrentEntries) return;
-                    std::string value = "(読めません)";
-                    if (auto snbt = gamenbt::tagToSnbt(child)) {
-                        value = truncate(*snbt, kMaxValueChars);
-                    }
-                    current.emplace_back(k, std::move(value));
-                },
-                kMaxCurrentEntries);
+        // Current values only: one read of the live tag into our own
+        // tree. This is the expensive part the throttle protects.
+        if (id != heldId_) expanded_.clear();
+        heldId_ = id;
+        tree_.reset();
+        note_.clear();
+        if (!tag) {
+            note_ = "NBTなし（tag未設定）";
+        } else {
+            tree_ = gamenbt::readCompound(tag);
+            if (!tree_) {
+                note_ = "NBTを読めませんでした";
+            } else if (tree_->as<nbt::CompoundTag>() &&
+                       tree_->as<nbt::CompoundTag>()->empty()) {
+                note_ = "NBTなし（空）";
+                tree_.reset();
+            }
         }
-        rebuildRows(id, aux, current);
+        rebuildRows();
         log::info("NbtKeys: {} Count={} aux={} tagキー={} 行={}", id, count,
-                  aux, current.size(), rows_.size());
+                  aux, entries, rows_.size());
     }
 
     // ---------------------------------------------------------------- input
@@ -659,11 +344,28 @@ namespace mc::modules {
         return false;
     }
 
+    void NbtKeys::handleRowClick(int idx, float mx) {
+        const Row& row = rows_[static_cast<std::size_t>(idx)];
+        const auto L = computeLayout(draw::virtualScreen());
+        const float toggleRight =
+            L.list.x + 4.0f +
+            static_cast<float>(row.depth) * nbttree::kIndent +
+            nbttree::kToggleW;
+        if (row.expandable && mx < toggleRight) {
+            // Expand/collapse only; scroll_ is kept (clamped in
+            // rebuildRows) so the view does not jump.
+            if (!expanded_.erase(row.path)) expanded_.insert(row.path);
+            rebuildRows();
+            return;
+        }
+        copyRow(row);
+    }
+
     void NbtKeys::copyRow(const Row& row) {
-        if (row.header || row.snbt.empty()) return;
+        if (row.snbt.empty()) return;
         if (clipboard::setText(row.snbt)) {
             flash_ = "✔ コピー: " + truncate(row.snbt, 72);
-            log::info("NbtKeys: SNBT雛形をコピー {}", row.snbt);
+            log::info("NbtKeys: SNBTをコピー {}", row.snbt);
         } else {
             flash_ = "✘ コピー失敗（クリップボード使用中？）";
             log::warn("NbtKeys: クリップボードへ書けませんでした");
@@ -690,14 +392,14 @@ namespace mc::modules {
                  kAccent);
         text(Rect{L.title.x + 4.0f, L.title.y, L.title.w - kCloseW - 6.0f,
                   L.title.h},
-             "NbtKeys（手持ちアイテムのNBTキー）", kText, kTitleSize,
+             "NbtKeys（手持ちアイテムの現在NBT）", kText, kTitleSize,
              Align::Left, false);
         const bool closeHover = L.close.contains(in.mouseX, in.mouseY);
         if (closeHover) fillRoundedRect(L.close, kHover, uikit::kRadiusControl);
         text(L.close, "x", closeHover ? kText : kDim, kTitleSize,
              Align::Center, false);
 
-        // Header: held id / Count / aux, then the evidence legend.
+        // Header: held id / Count / aux, then the operation hint.
         const std::string head =
             heldId_.empty()
                 ? status_
@@ -709,14 +411,13 @@ namespace mc::modules {
              Align::Left, false);
         text(Rect{L.header.x + 2.0f, L.header.y + L.header.h / 2.0f,
                   L.header.w - 4.0f, L.header.h / 2.0f},
-             "行クリックでSNBT雛形コピー   [F]=findings確定  "
-             "[W]=Bedrock既知仕様  [?]=要検証・推測",
+             ">クリックで{} / []を展開   行クリックでSNBTコピー",
              kDim, kTextSize - 1.0f, Align::Left, false);
 
         if (rows_.empty()) {
             text(Rect{L.list.x + 4.0f, L.list.y, L.list.w - 8.0f,
                       kRowH * 2.0f},
-                 status_.empty() ? "表示できるキーがありません" : status_,
+                 status_.empty() ? "表示できる現在値がありません" : status_,
                  kDim, kTextSize, Align::Left, false);
         } else {
             const int count = static_cast<int>(rows_.size());
@@ -726,10 +427,6 @@ namespace mc::modules {
                               static_cast<float>(usedRows) * kRowH},
                          kRow);
             }
-            // Column layout: badge | key | type | value/note.
-            const float badgeW = 22.0f;
-            const float keyW = std::min(190.0f, L.list.w * 0.34f);
-            const float typeW = 104.0f;
             for (int r = 0; r < L.rows; ++r) {
                 const int idx = scroll_ + r;
                 if (idx >= count) break;
@@ -737,55 +434,29 @@ namespace mc::modules {
                 const Rect rect{L.list.x,
                                 L.list.y + static_cast<float>(r) * kRowH,
                                 L.list.w, kRowH};
-                if (row.header) {
-                    fillRoundedRect(rect, kSection, uikit::kRadiusControl);
-                    text(Rect{rect.x + 4.0f, rect.y, rect.w - 8.0f, rect.h},
-                         row.key, kAccent, kTextSize, Align::Left, false);
-                    continue;
-                }
                 const bool hover = rect.contains(in.mouseX, in.mouseY);
-                if (hover && !row.snbt.empty()) fillRoundedRect(rect, kHover, uikit::kRadiusControl);
-                if (row.type.empty() && row.snbt.empty()) {
-                    // Note row (aux-only item, undetermined keys, ...):
-                    // the text spans the whole row.
-                    text(Rect{rect.x + 2.0f, rect.y, badgeW, rect.h},
-                         std::format("[{}]", sourceBadge(row.source)),
-                         sourceColor(row.source), kTextSize, Align::Left,
-                         false);
-                    text(Rect{rect.x + badgeW, rect.y,
-                              rect.w - badgeW - 4.0f, rect.h},
+                if (hover && (!row.snbt.empty() || row.expandable)) {
+                    fillRoundedRect(rect, kHover, uikit::kRadiusControl);
+                }
+                const float indentX =
+                    rect.x + 4.0f +
+                    static_cast<float>(row.depth) * nbttree::kIndent;
+                if (row.expandable) {
+                    text(Rect{indentX, rect.y, nbttree::kToggleW, rect.h},
+                         row.expanded ? "v" : ">", kAccent, kTextSize,
+                         Align::Center, false);
+                }
+                const float textX = indentX + nbttree::kToggleW;
+                if (row.note) {
+                    text(Rect{textX, rect.y, rect.right() - textX - 4.0f,
+                              rect.h},
                          row.key, kDim, kTextSize, Align::Left, false);
-                    continue;
-                }
-
-                text(Rect{rect.x + 2.0f, rect.y, badgeW, rect.h},
-                     std::format("[{}]", sourceBadge(row.source)),
-                     sourceColor(row.source), kTextSize, Align::Left, false);
-                text(Rect{rect.x + badgeW, rect.y, keyW, rect.h}, row.key,
-                     row.hasValue ? kText : kDim, kTextSize, Align::Left,
-                     false);
-                if (!row.type.empty()) {
-                    text(Rect{rect.x + badgeW + keyW, rect.y, typeW, rect.h},
-                         row.type, kDim, kTextSize - 1.0f, Align::Left,
-                         false);
-                }
-                const float valueX = rect.x + badgeW + keyW +
-                                     (row.type.empty() ? 0.0f : typeW);
-                std::string value;
-                Color valueColor = kDim;
-                if (row.hasValue) {
-                    value = "= " + row.value;
-                    valueColor = kGood;
-                    if (!row.note.empty()) value += "   (" + row.note + ")";
-                } else if (!row.snbt.empty()) {
-                    value = "未設定";
-                    if (!row.note.empty()) value += "   (" + row.note + ")";
                 } else {
-                    value = row.note;
+                    text(Rect{textX, rect.y, rect.right() - textX - 4.0f,
+                              rect.h},
+                         row.key + " = " + row.value + "  (" + row.type + ")",
+                         kText, kTextSize, Align::Left, false);
                 }
-                text(Rect{valueX, rect.y, rect.right() - valueX - 4.0f,
-                          rect.h},
-                     value, valueColor, kTextSize, Align::Left, false);
             }
         }
 
@@ -846,7 +517,7 @@ namespace mc::modules {
                 gameinput::consumeLeftClick();
                 const int idx = indexAt(mx, my);
                 if (idx >= 0) {
-                    copyRow(rows_[static_cast<std::size_t>(idx)]);
+                    handleRowClick(idx, mx);
                 } else if (maxScroll() > 0 &&
                            mx >= L.panel.right() - kPad - kSbW) {
                     draggingScrollbar_ = true;

@@ -8,23 +8,24 @@
 // block-raycast 1.26.71.01), its block id (BlockLegacy-embedded
 // HashedString, FNV-1 64 verified), the block entity at that position
 // (BlockSource slot3) and -- except on Education, whose save slot is
-// unconfirmed -- its current values via BlockActor::save (slot2,
-// mode=0), together with a dictionary of block-entity NBT keys
-// narrowed by block id / BE type when known. Clicking a row copies
-// an SNBT template (current-value rows copy {key:value}).
+// unconfirmed -- ONLY its current values via BlockActor::save
+// (slot2, mode=0). No dictionary / template rows: Compound/List
+// values expand recursively via the ">" toggle at the row's left;
+// clicking elsewhere on a row copies its SNBT ({key:value}, or the
+// bare value for list elements).
 //
 // The Dimension/BlockSource/BE calls run only on open and on R, on
 // the render thread, each vtable slot validated to live in the main
-// module first (same gate as the commands.cpp spawn path). Evidence
-// badges: F = confirmed by this project's findings, W = known Bedrock
-// block-entity NBT specification, ? = inference to verify in game.
+// module first (same gate as the commands.cpp spawn path).
 // Press R inside the window to re-read the current view target.
 //
 #include "module.hpp"
+#include "nbt_tree.hpp"
 
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace mc::modules {
@@ -50,16 +51,7 @@ namespace mc::modules {
         bool handleChar(std::uint32_t codepoint);
         bool handleKey(int vk);
 
-        enum class Source { Findings, Wiki, Guess };
-
-        struct Row {
-            bool        header{false};
-            std::string key;
-            std::string type;
-            std::string note;
-            std::string snbt;  // "" = note row, not clickable
-            Source      source{Source::Wiki};
-        };
+        using Row = nbttree::Row;
 
     private:
         struct Request {
@@ -73,6 +65,7 @@ namespace mc::modules {
         // Render thread only; called on open and on R.
         void refreshTarget();
         void rebuildRows(bool hasBlock);
+        void handleRowClick(int idx, float mx);
         void drawPanel();
         void copyRow(const Row& row);
 
@@ -81,7 +74,10 @@ namespace mc::modules {
         [[nodiscard]] int indexAt(float mx, float my) const;
 
         std::vector<Row> rows_;
-        std::vector<Row> currentRows_;  // BE current values / notes
+        nbt::TagPtr      tree_;  // BE current values (save result)
+        std::string      note_;  // shown instead of the tree when set
+        std::unordered_set<std::string> expanded_;
+        bool             hasTarget_{false};
         std::string      blockId_;      // "" = id lookup failed
         int              beTypeId_{-1};  // BE+0x14, -1 = none/unknown
         bool             hasBe_{false};

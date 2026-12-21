@@ -1,5 +1,5 @@
 //
-// Moonlit Client - BlockNbtKeys UI (looked-at block + block-entity NBT keys)
+// Moonlit Client - BlockNbtKeys UI (looked-at block + BE current NBT)
 //
 #include "blocknbtkeys_module.hpp"
 
@@ -46,11 +46,9 @@ namespace mc::modules {
         constexpr draw::Color kBorder = draw::Color::rgba(0x3E5C48FF);
         constexpr draw::Color kRow    = draw::Color::rgba(0x1A2028CC);
         constexpr draw::Color kHover  = draw::Color::rgba(0x26313EF0);
-        constexpr draw::Color kSection = draw::Color::rgba(0x22392CF0);
         constexpr draw::Color kText   = draw::Color::rgba(0xE8ECF4FF);
         constexpr draw::Color kDim    = draw::Color::rgba(0x98A2B4FF);
         constexpr draw::Color kAccent = draw::Color::rgba(0x6FCF97FF);
-        constexpr draw::Color kGood   = draw::Color::rgba(0x8CE99AFF);
         constexpr draw::Color kWarn   = draw::Color::rgba(0xFFB74DFF);
 
         BlockNbtKeys* g_instance = nullptr;
@@ -106,315 +104,11 @@ namespace mc::modules {
         }
     } // namespace
 
-    // ------------------------------------------------------------ dictionary
-    // One dictionary entry. `source` is the evidence grade shown in the UI:
-    // Findings = confirmed by this project's measurements, Wiki = known
-    // Bedrock item-NBT spec, Guess = inference to verify in game.
-    struct KeyDef {
-        const char* key;
-        const char* type;
-        const char* note;
-        const char* snbt;  // clipboard template (whole compound)
-        BlockNbtKeys::Source source;
-    };
-
-    namespace {
-
-        void addSection(std::vector<BlockNbtKeys::Row>& rows, const char* title) {
-            BlockNbtKeys::Row row;
-            row.header = true;
-            row.key = title;
-            rows.push_back(std::move(row));
-        }
-
-        void addNote(std::vector<BlockNbtKeys::Row>& rows, std::string text,
-                     BlockNbtKeys::Source source) {
-            BlockNbtKeys::Row row;
-            row.key = std::move(text);
-            row.source = source;
-            rows.push_back(std::move(row));
-        }
-
-        void addKey(std::vector<BlockNbtKeys::Row>& rows, const KeyDef& def) {
-            BlockNbtKeys::Row row;
-            row.key = def.key;
-            row.type = def.type;
-            row.note = def.note;
-            row.snbt = def.snbt;
-            row.source = def.source;
-            rows.push_back(std::move(row));
-        }
-
-        // Which dictionary sections to show for this target.
-        // std::nullopt = all (id/BE unknown, so nothing to narrow by);
-        // an empty list = none (known block without a BE, e.g. stone).
-        [[nodiscard]] std::optional<std::vector<std::string>>
-        wantedSections(const std::string& blockId, int beTypeId,
-                       bool hasBe, bool beKnown) {
-            const auto has = [&](const char* sub) {
-                return blockId.find(sub) != std::string::npos;
-            };
-            std::vector<std::string> wanted;
-            const auto add = [&](const char* title) {
-                if (std::find(wanted.begin(), wanted.end(), title) ==
-                    wanted.end()) {
-                    wanted.emplace_back(title);
-                }
-            };
-            if (has("chest") || has("barrel") || has("shulker") ||
-                has("hopper") || has("dispenser") || has("dropper") ||
-                beTypeId == 2) {
-                add("コンテナ（チェスト/樽/シュルカー/ホッパー等）");
-            }
-            if (has("sign") || beTypeId == 4) add("看板");
-            if (has("command_block") || beTypeId == 0x1a) {
-                add("コマンドブロック");
-            }
-            if (has("furnace") || has("smoker") || has("brewing") ||
-                has("beacon") || has("jukebox") || has("lectern") ||
-                beTypeId == 1) {
-                add("かまど/醸造/ビーコン/ジュークボックス等");
-                // Furnace/brewing also carry Items.
-                if (has("furnace") || has("smoker") || has("brewing") ||
-                    beTypeId == 1) {
-                    add("コンテナ（チェスト/樽/シュルカー/ホッパー等）");
-                }
-            }
-            if (has("spawner") || has("banner") || has("bed") ||
-                has("skull") || has("head")) {
-                add("スポナー/旗/ベッド/頭");
-            }
-            if (has("piston") || has("moving") || beTypeId == 0x13) {
-                add("ピストン / MovingBlock [F]");
-            }
-            if (has("structure") || has("end_gateway") ||
-                has("reactor")) {
-                add("その他");
-            }
-            if (wanted.empty()) {
-                if (beKnown && !hasBe) return wanted;  // none
-                return std::nullopt;                   // all
-            }
-            wanted.insert(wanted.begin(),
-                          "共通（全ブロックエンティティ）");
-            return wanted;
-        }
-
-        // Representative block-entity keys grouped by block kind,
-        // narrowed to the targeted block when its id / BE type is
-        // known. MovingBlock keys are findings-confirmed [F]; chest /
-        // sign / command etc. are known Bedrock BE NBT [W].
-        void addDictionary(std::vector<BlockNbtKeys::Row>& out,
-                           const std::string& blockId, int beTypeId,
-                           bool hasBe, bool beKnown) {
-            using S = BlockNbtKeys::Source;
-            std::vector<BlockNbtKeys::Row> rows;
-            const auto key = [&](const KeyDef& def) { addKey(rows, def); };
-            const auto section = [&](const char* t) { addSection(rows, t); };
-
-            section("共通（全ブロックエンティティ）");
-            key({"id", "String", "BE種別 (例 Chest / Sign / CommandBlock)",
-                 "{id:\"Chest\"}", S::Wiki});
-            key({"x / y / z", "Int", "ブロック座標",
-                 "{x:0,y:64,z:0}", S::Wiki});
-            key({"isMovable", "Byte", "ピストンで動くか",
-                 "{isMovable:1b}", S::Wiki});
-            key({"CustomName", "String", "名前 (チェスト/かまど等)",
-                 "{CustomName:\"名前\"}", S::Wiki});
-
-            section("コンテナ（チェスト/樽/シュルカー/ホッパー等）");
-            key({"Items", "List<Compound>", "中身 Slot/Name/Count/Damage/tag",
-                 "{Items:[{Slot:0b,Name:\"minecraft:stone\",Count:1b,"
-                 "Damage:0s}]}", S::Wiki});
-            key({"Lock", "String", "鍵アイテム名",
-                 "{Lock:\"minecraft:stone\"}", S::Wiki});
-            key({"LootTable", "String", "生成時ルートテーブル",
-                 "{LootTable:\"loot_tables/chests/simple_dungeon\"}",
-                 S::Wiki});
-            key({"LootTableSeed", "Long", "ルートシード",
-                 "{LootTableSeed:1l}", S::Wiki});
-            key({"TransferCooldown", "Int", "ホッパー転送クールダウン",
-                 "{TransferCooldown:0}", S::Wiki});
-            key({"Findable", "Byte", "シュルカー等?",
-                 "{Findable:1b}", S::Guess});
-
-            section("看板");
-            key({"Text", "String", "本文 (改行区切り)",
-                 "{Text:\"1行目\\n2行目\"}", S::Wiki});
-            key({"TextIgnoreLegacy", "Byte", "旧形式を無視",
-                 "{TextIgnoreLegacy:1b}", S::Wiki});
-            key({"TextOwner", "String", "編集者XUID",
-                 "{TextOwner:\"0\"}", S::Wiki});
-            key({"IgnoreLighting", "Byte", "光る文字?",
-                 "{IgnoreLighting:1b}", S::Guess});
-
-            section("コマンドブロック");
-            key({"Command", "String", "コマンド本文",
-                 "{Command:\"say hi\"}", S::Wiki});
-            key({"ExecuteOnFirstTick", "Byte", "初回tickで実行",
-                 "{ExecuteOnFirstTick:0b}", S::Wiki});
-            key({"TickDelay", "Int", "実行間隔tick",
-                 "{TickDelay:0}", S::Wiki});
-            key({"TrackOutput", "Byte", "出力記録",
-                 "{TrackOutput:1b}", S::Wiki});
-            key({"Version", "Int", "コマンド形式バージョン",
-                 "{Version:19}", S::Wiki});
-            key({"auto", "Byte", "常時実行",
-                 "{auto:1b}", S::Wiki});
-            key({"conditionMet", "Byte", "条件成立",
-                 "{conditionMet:0b}", S::Wiki});
-            key({"conditionalMode", "Byte", "条件付き",
-                 "{conditionalMode:0b}", S::Wiki});
-            key({"powered", "Byte", "レッドストーン入力",
-                 "{powered:0b}", S::Wiki});
-            key({"LastExecution", "Long", "最終実行tick",
-                 "{LastExecution:0l}", S::Wiki});
-            key({"LastOutput", "String", "前回出力",
-                 "{LastOutput:\"\"}", S::Wiki});
-            key({"SuccessCount", "Int", "成功数",
-                 "{SuccessCount:0}", S::Wiki});
-
-            section("かまど/醸造/ビーコン/ジュークボックス等");
-            key({"BurnTime", "Short", "かまど: 燃焼残り",
-                 "{BurnTime:0s}", S::Wiki});
-            key({"CookTime", "Short", "かまど/醸造: 進行",
-                 "{CookTime:0s}", S::Wiki});
-            key({"StoredXPInt", "Int", "かまど: 蓄積経験値",
-                 "{StoredXPInt:0}", S::Wiki});
-            key({"FuelAmount", "Short", "醸造: 燃料残量",
-                 "{FuelAmount:0s}", S::Wiki});
-            key({"FuelTotal", "Short", "醸造: 燃料総量",
-                 "{FuelTotal:0s}", S::Wiki});
-            key({"Primary", "Int", "ビーコン: 主効果id",
-                 "{Primary:1}", S::Wiki});
-            key({"Secondary", "Int", "ビーコン: 副効果id",
-                 "{Secondary:0}", S::Wiki});
-            key({"Levels", "Int", "ビーコン: ピラミッド段数",
-                 "{Levels:4}", S::Wiki});
-            key({"RecordItem", "Compound", "ジュークボックス: レコード",
-                 "{RecordItem:{Name:\"minecraft:record_cat\",Count:1b,"
-                 "Damage:0s}}", S::Wiki});
-            key({"book", "Compound", "書見台: 本",
-                 "{book:{Name:\"minecraft:written_book\",Count:1b,"
-                 "Damage:0s}}", S::Wiki});
-            key({"page", "Int", "書見台: ページ",
-                 "{page:0}", S::Wiki});
-            key({"totalPages", "Int", "書見台: 総ページ",
-                 "{totalPages:1}", S::Wiki});
-
-            section("スポナー/旗/ベッド/頭");
-            key({"EntityIdentifier", "String", "スポナー: エンティティid",
-                 "{EntityIdentifier:\"minecraft:zombie\"}", S::Wiki});
-            key({"SpawnCount", "Short", "スポナー: 一度に出す数",
-                 "{SpawnCount:4s}", S::Wiki});
-            key({"SpawnRange", "Short", "スポナー: 範囲",
-                 "{SpawnRange:4s}", S::Wiki});
-            key({"MinSpawnDelay", "Short", "スポナー: 最短間隔",
-                 "{MinSpawnDelay:200s}", S::Wiki});
-            key({"MaxSpawnDelay", "Short", "スポナー: 最長間隔",
-                 "{MaxSpawnDelay:800s}", S::Wiki});
-            key({"Delay", "Short", "スポナー: 次回まで",
-                 "{Delay:0s}", S::Wiki});
-            key({"MaxNearbyEntities", "Short", "スポナー: 近傍上限",
-                 "{MaxNearbyEntities:6s}", S::Wiki});
-            key({"RequiredPlayerRange", "Short", "スポナー: 作動距離",
-                 "{RequiredPlayerRange:16s}", S::Wiki});
-            key({"SpawnData", "Compound", "スポナー: 生成データ",
-                 "{SpawnData:{TypeId:\"minecraft:zombie\"}}", S::Wiki});
-            key({"Base", "Int", "旗: 地色", "{Base:0}", S::Wiki});
-            key({"Patterns", "List<Compound>", "旗: Color / Pattern",
-                 "{Patterns:[{Color:0,Pattern:\"bs\"}]}", S::Wiki});
-            key({"Type", "Int", "旗: 種類?", "{Type:0}", S::Guess});
-            key({"color", "Byte", "ベッド: 色", "{color:0b}", S::Wiki});
-            key({"SkullType", "Byte", "頭: 種別", "{SkullType:0b}", S::Wiki});
-            key({"Rotation", "Float", "頭: 向き", "{Rotation:0.0f}",
-                 S::Wiki});
-
-            section("ピストン / MovingBlock [F]");
-            key({"movingBlock", "Compound", "移動中ブロックのBlockState",
-                 "{movingBlock:{name:\"minecraft:stone\",states:{},"
-                 "version:18168865}}", S::Findings});
-            key({"movingBlockExtra", "Compound", "追加側BlockState",
-                 "{movingBlockExtra:{name:\"minecraft:air\",states:{},"
-                 "version:18168865}}", S::Findings});
-            key({"pistonPosX / Y / Z", "Int", "ピストン座標",
-                 "{pistonPosX:0,pistonPosY:64,pistonPosZ:0}",
-                 S::Findings});
-            key({"expanding", "Byte", "伸長中か",
-                 "{expanding:1b}", S::Findings});
-            key({"movingEntity", "Compound", "移動中エンティティ?",
-                 "{movingEntity:{}}", S::Findings});
-
-            section("その他");
-            addNote(rows, "NetherReactor: BE種別はfindings確定、"
-                          "キー詳細は未特定", S::Findings);
-            key({"Age", "Int", "エンドゲートウェイ: 経過",
-                 "{Age:0}", S::Wiki});
-            key({"ExactTeleport", "Byte", "エンドゲートウェイ: 正確転送",
-                 "{ExactTeleport:0b}", S::Wiki});
-            key({"ExitPortal", "Compound", "エンドゲートウェイ: 出口",
-                 "{ExitPortal:{X:0,Y:64,Z:0}}", S::Wiki});
-            key({"structureName", "String", "ストラクチャー: 名前",
-                 "{structureName:\"mystructure\"}", S::Wiki});
-            key({"xStructureOffset / y / z", "Int", "ストラクチャー: ずれ",
-                 "{xStructureOffset:0,yStructureOffset:0,"
-                 "zStructureOffset:0}", S::Wiki});
-            key({"xStructureSize / y / z", "Int", "ストラクチャー: 大きさ",
-                 "{xStructureSize:1,yStructureSize:1,zStructureSize:1}",
-                 S::Wiki});
-            key({"rotation", "Byte", "ストラクチャー: 回転",
-                 "{rotation:0b}", S::Wiki});
-            key({"mirror", "Byte", "ストラクチャー: 反転",
-                 "{mirror:0b}", S::Wiki});
-            key({"integrity", "Float", "ストラクチャー: 完全性",
-                 "{integrity:100.0f}", S::Wiki});
-            key({"seed", "Long", "ストラクチャー: シード",
-                 "{seed:0l}", S::Wiki});
-            key({"showBoundingBox", "Byte", "ストラクチャー: 枠表示",
-                 "{showBoundingBox:1b}", S::Wiki});
-
-            const auto wanted =
-                wantedSections(blockId, beTypeId, hasBe, beKnown);
-            if (!wanted) {
-                out.insert(out.end(), rows.begin(), rows.end());
-                return;
-            }
-            std::string current;
-            for (auto& row : rows) {
-                if (row.header) current = row.key;
-                if (std::find(wanted->begin(), wanted->end(), current) !=
-                    wanted->end()) {
-                    out.push_back(std::move(row));
-                }
-            }
-        }
-
-        [[nodiscard]] const char* sourceBadge(BlockNbtKeys::Source s) {
-            switch (s) {
-                case BlockNbtKeys::Source::Findings: return "F";
-                case BlockNbtKeys::Source::Wiki:     return "W";
-                case BlockNbtKeys::Source::Guess:    return "?";
-                            }
-            return "?";
-        }
-
-        [[nodiscard]] draw::Color sourceColor(BlockNbtKeys::Source s) {
-            switch (s) {
-                case BlockNbtKeys::Source::Findings: return kGood;
-                case BlockNbtKeys::Source::Wiki:     return kAccent;
-                case BlockNbtKeys::Source::Guess:    return kWarn;
-                            }
-            return kDim;
-        }
-
-    } // namespace
-
     BlockNbtKeys::BlockNbtKeys()
         : IModule("BlockNbtKeys", Category::Visual,
-                  "視点先ブロックのid・座標・面、ブロックエンティティの"
-                  "現在値とNBTキー辞書を表示します。"
-                  "行クリックでSNBTをコピー。"
-                  "F=findings確定 / W=Bedrock既知仕様 / ?=要検証・推測。"
+                  "視点先ブロックのid・座標・面と、ブロックエンティティの"
+                  "現在値だけを表示します（辞書・雛形なし）。"
+                  "{}や[]は左の>で展開、行クリックでSNBTコピー。"
                   "Educationは現在値未対応（save未確定）。") {
         setDispatchWhenDisabled(true);
         setRequiresWorld(true);
@@ -590,7 +284,8 @@ namespace mc::modules {
             bool        beKnown{false};      // BE lookup succeeded
             bool        hasBe{false};
             int         beTypeId{-1};
-            std::vector<BlockNbtKeys::Row> current;
+            nbt::TagPtr tree;  // save result, nullptr = unavailable
+            std::string note;
         };
 
         [[nodiscard]] void* readPtrAt(const void* base,
@@ -699,9 +394,7 @@ namespace mc::modules {
             const auto& e = game::P().entity;
             if (game::P().entitySpawn == 0) {
                 // 1.26.63.01: Actor/Dimension offsets unpinned there.
-                addNote(info.current,
-                        "このビルドではブロックid/BE取得は未対応",
-                        BlockNbtKeys::Source::Guess);
+                info.note = "このビルドではブロックid/BE取得は未対応";
                 return info;
             }
             // actorDimension is an inline shared_ptr<Dimension>:
@@ -721,8 +414,7 @@ namespace mc::modules {
                 log::warn("BlockNbtKeys: bad Dimension "
                           "(dimension={:p} vt={:p})",
                           dimension, dimVt);
-                addNote(info.current, "Dimension unavailable (see log)",
-                        BlockNbtKeys::Source::Guess);
+                info.note = "Dimension unavailable (see log)";
                 return info;
             }
             using GetFn = void*(__fastcall*)(void*);
@@ -733,9 +425,7 @@ namespace mc::modules {
                       dimension, getBlockSource);
             if (!getBlockSource) {
                 log::warn("BlockNbtKeys: BlockSourceスロットを検証できません");
-                addNote(info.current,
-                        "BlockSourceを取得できません（ログ参照）",
-                        BlockNbtKeys::Source::Guess);
+                info.note = "BlockSourceを取得できません（ログ参照）";
                 return info;
             }
             void* blockSource =
@@ -745,9 +435,7 @@ namespace mc::modules {
             if (!blockSource || !getBlockFn || !getBeFn) {
                 log::warn("BlockNbtKeys: BlockSource={:p} を検証できません",
                           blockSource);
-                addNote(info.current,
-                        "BlockSourceを検証できません（ログ参照）",
-                        BlockNbtKeys::Source::Guess);
+                info.note = "BlockSourceを検証できません（ログ参照）";
                 return info;
             }
             log::info("BlockNbtKeys: blockSource={:p} "
@@ -785,9 +473,7 @@ namespace mc::modules {
                           be, beVt, bePos[0], bePos[1], bePos[2],
                           static_cast<int>(beType));
                 info.beKnown = false;
-                addNote(info.current,
-                        "ブロックエンティティの検証に失敗（ログ参照）",
-                        BlockNbtKeys::Source::Guess);
+                info.note = "ブロックエンティティの検証に失敗（ログ参照）";
                 return info;
             }
             info.hasBe = true;
@@ -796,9 +482,7 @@ namespace mc::modules {
             if (game::P().id == "1.26.34.00") {
                 // Education: save slot unconfirmed -- id + BE
                 // presence/type only, current values unsupported.
-                addNote(info.current,
-                        "Education: 現在値は未対応（save未確定）",
-                        BlockNbtKeys::Source::Guess);
+                info.note = "Education: 現在値は未対応（save未確定）";
                 return info;
             }
             // bool save(BlockActor*, CompoundTag*, uint8_t* mode);
@@ -811,8 +495,7 @@ namespace mc::modules {
                 log::warn("BlockNbtKeys: save経路を使えません "
                           "(saveFn={:p} compound={:p})",
                           saveFn, compound);
-                addNote(info.current, "現在値を取得できません（ログ参照）",
-                        BlockNbtKeys::Source::Guess);
+                info.note = "現在値を取得できません（ログ参照）";
                 return info;
             }
             std::uint8_t mode = 0;
@@ -824,26 +507,16 @@ namespace mc::modules {
                       "type={}",
                       saved, entries, info.beTypeId);
             // The compound is leaked: no verified free path for game
-            // tags (existing design, see transfer.hpp).
-            gamenbt::forEachEntry(
-                compound,
-                [&](const std::string& key, const void* tag) {
-                    const auto snbt = gamenbt::tagToSnbt(tag);
-                    BlockNbtKeys::Row row;
-                    row.key = key;
-                    row.note = "= " + truncate(snbt ? *snbt
-                                                    : std::string("(読取失敗)"),
-                                               180);
-                    if (snbt) row.snbt = "{" + key + ":" + *snbt + "}";
-                    row.source = BlockNbtKeys::Source::Findings;
-                    info.current.push_back(std::move(row));
-                },
-                256);
-            if (info.current.empty()) {
-                addNote(info.current,
-                        saved ? "現在値なし（save結果が空）"
-                              : "saveが失敗を返しました（要実機確認）",
-                        BlockNbtKeys::Source::Guess);
+            // tags (existing design, see transfer.hpp). Our own tree
+            // copy is what the panel renders / expands.
+            info.tree = gamenbt::readCompound(compound);
+            if (!info.tree) {
+                info.note = "現在値を取得できませんでした（読取失敗）";
+            } else if (info.tree->as<nbt::CompoundTag>() &&
+                       info.tree->as<nbt::CompoundTag>()->empty()) {
+                info.note = saved ? "現在値なし（save結果が空）"
+                                  : "saveが失敗を返しました（要実機確認）";
+                info.tree.reset();
             }
             return info;
         }
@@ -851,20 +524,18 @@ namespace mc::modules {
     } // namespace
 
     void BlockNbtKeys::rebuildRows(bool hasBlock) {
-        rows_.clear();
-        if (hasBlock) {
-            addSection(rows_, "現在値（ブロックエンティティ）");
-            if (currentRows_.empty()) {
-                addNote(rows_,
-                        beKnown_ && !hasBe_
-                            ? "ブロックエンティティなし"
-                            : "現在値を取得できませんでした",
-                        Source::Findings);
-            } else {
-                rows_.insert(rows_.end(), currentRows_.begin(),
-                             currentRows_.end());
-            }
-            addDictionary(rows_, blockId_, beTypeId_, hasBe_, beKnown_);
+        hasTarget_ = hasBlock;
+        if (!hasBlock) {
+            rows_.clear();
+        } else if (tree_) {
+            rows_ = nbttree::flatten(tree_.get(), expanded_);
+            if (rows_.empty()) rows_.push_back(nbttree::noteRow("現在値なし"));
+        } else if (!note_.empty()) {
+            rows_ = {nbttree::noteRow(note_)};
+        } else {
+            rows_ = {nbttree::noteRow(beKnown_ && !hasBe_
+                                          ? "ブロックエンティティなし"
+                                          : "現在値を取得できませんでした")};
         }
         scroll_ = std::clamp(scroll_, 0, maxScroll());
     }
@@ -873,7 +544,9 @@ namespace mc::modules {
         head_.clear();
         status_.clear();
         scroll_ = 0;
-        currentRows_.clear();
+        tree_.reset();
+        note_.clear();
+        expanded_.clear();
         blockId_.clear();
         beTypeId_ = -1;
         hasBe_ = false;
@@ -949,7 +622,8 @@ namespace mc::modules {
         beKnown_ = info.beKnown;
         hasBe_ = info.hasBe;
         beTypeId_ = info.beTypeId;
-        currentRows_ = std::move(info.current);
+        tree_ = std::move(info.tree);
+        note_ = std::move(info.note);
         std::string beText;
         if (hasBe_) {
             const char* name = beTypeName(beTypeId_);
@@ -995,8 +669,25 @@ namespace mc::modules {
         return false;
     }
 
+    void BlockNbtKeys::handleRowClick(int idx, float mx) {
+        const Row& row = rows_[static_cast<std::size_t>(idx)];
+        const auto L = computeLayout(draw::virtualScreen());
+        const float toggleRight =
+            L.list.x + 4.0f +
+            static_cast<float>(row.depth) * nbttree::kIndent +
+            nbttree::kToggleW;
+        if (row.expandable && mx < toggleRight) {
+            // Expand/collapse only; scroll_ is kept (clamped in
+            // rebuildRows) so the view does not jump.
+            if (!expanded_.erase(row.path)) expanded_.insert(row.path);
+            rebuildRows(hasTarget_);
+            return;
+        }
+        copyRow(row);
+    }
+
     void BlockNbtKeys::copyRow(const Row& row) {
-        if (row.header || row.snbt.empty()) return;
+        if (row.snbt.empty()) return;
         if (clipboard::setText(row.snbt)) {
             flash_ = "✔ コピー: " + truncate(row.snbt, 72);
             log::info("BlockNbtKeys: SNBTをコピー {}", row.snbt);
@@ -1026,7 +717,7 @@ namespace mc::modules {
                  kAccent);
         text(Rect{L.title.x + 4.0f, L.title.y, L.title.w - kCloseW - 6.0f,
                   L.title.h},
-             "BlockNbtKeys（視点先ブロックのBEキー）", kText, kTitleSize,
+             "BlockNbtKeys（視点先ブロックのBE現在値）", kText, kTitleSize,
              Align::Left, false);
         const bool closeHover = L.close.contains(in.mouseX, in.mouseY);
         if (closeHover) fillRoundedRect(L.close, kHover, uikit::kRadiusControl);
@@ -1040,14 +731,13 @@ namespace mc::modules {
              Align::Left, false);
         text(Rect{L.header.x + 2.0f, L.header.y + L.header.h / 2.0f,
                   L.header.w - 4.0f, L.header.h / 2.0f},
-             "行クリックでSNBTコピー   [F]=findings確定  "
-             "[W]=Bedrock既知仕様  [?]=要検証・推測   R=再取得",
+             ">クリックで{} / []を展開   行クリックでSNBTコピー   R=再取得",
              kDim, kTextSize - 1.0f, Align::Left, false);
 
         if (rows_.empty()) {
             text(Rect{L.list.x + 4.0f, L.list.y, L.list.w - 8.0f,
                       kRowH * 2.0f},
-                 status_.empty() ? "表示できるキーがありません" : status_,
+                 status_.empty() ? "表示できる現在値がありません" : status_,
                  kDim, kTextSize, Align::Left, false);
         } else {
             const int count = static_cast<int>(rows_.size());
@@ -1057,10 +747,6 @@ namespace mc::modules {
                               static_cast<float>(usedRows) * kRowH},
                          kRow);
             }
-            // Column layout: badge | key | type | value/note.
-            const float badgeW = 22.0f;
-            const float keyW = std::min(190.0f, L.list.w * 0.34f);
-            const float typeW = 104.0f;
             for (int r = 0; r < L.rows; ++r) {
                 const int idx = scroll_ + r;
                 if (idx >= count) break;
@@ -1068,45 +754,29 @@ namespace mc::modules {
                 const Rect rect{L.list.x,
                                 L.list.y + static_cast<float>(r) * kRowH,
                                 L.list.w, kRowH};
-                if (row.header) {
-                    fillRoundedRect(rect, kSection, uikit::kRadiusControl);
-                    text(Rect{rect.x + 4.0f, rect.y, rect.w - 8.0f, rect.h},
-                         row.key, kAccent, kTextSize, Align::Left, false);
-                    continue;
-                }
                 const bool hover = rect.contains(in.mouseX, in.mouseY);
-                if (hover && !row.snbt.empty()) fillRoundedRect(rect, kHover, uikit::kRadiusControl);
-                if (row.type.empty() && row.snbt.empty()) {
-                    // Note row (aux-only item, undetermined keys, ...):
-                    // the text spans the whole row.
-                    text(Rect{rect.x + 2.0f, rect.y, badgeW, rect.h},
-                         std::format("[{}]", sourceBadge(row.source)),
-                         sourceColor(row.source), kTextSize, Align::Left,
-                         false);
-                    text(Rect{rect.x + badgeW, rect.y,
-                              rect.w - badgeW - 4.0f, rect.h},
+                if (hover && (!row.snbt.empty() || row.expandable)) {
+                    fillRoundedRect(rect, kHover, uikit::kRadiusControl);
+                }
+                const float indentX =
+                    rect.x + 4.0f +
+                    static_cast<float>(row.depth) * nbttree::kIndent;
+                if (row.expandable) {
+                    text(Rect{indentX, rect.y, nbttree::kToggleW, rect.h},
+                         row.expanded ? "v" : ">", kAccent, kTextSize,
+                         Align::Center, false);
+                }
+                const float textX = indentX + nbttree::kToggleW;
+                if (row.note) {
+                    text(Rect{textX, rect.y, rect.right() - textX - 4.0f,
+                              rect.h},
                          row.key, kDim, kTextSize, Align::Left, false);
-                    continue;
+                } else {
+                    text(Rect{textX, rect.y, rect.right() - textX - 4.0f,
+                              rect.h},
+                         row.key + " = " + row.value + "  (" + row.type + ")",
+                         kText, kTextSize, Align::Left, false);
                 }
-
-                text(Rect{rect.x + 2.0f, rect.y, badgeW, rect.h},
-                     std::format("[{}]", sourceBadge(row.source)),
-                     sourceColor(row.source), kTextSize, Align::Left, false);
-                text(Rect{rect.x + badgeW, rect.y, keyW, rect.h}, row.key,
-                     kText, kTextSize, Align::Left,
-                     false);
-                if (!row.type.empty()) {
-                    text(Rect{rect.x + badgeW + keyW, rect.y, typeW, rect.h},
-                         row.type, kDim, kTextSize - 1.0f, Align::Left,
-                         false);
-                }
-                const float valueX = rect.x + badgeW + keyW +
-                                     (row.type.empty() ? 0.0f : typeW);
-                std::string value = row.note;
-                Color valueColor = kDim;
-                text(Rect{valueX, rect.y, rect.right() - valueX - 4.0f,
-                          rect.h},
-                     value, valueColor, kTextSize, Align::Left, false);
             }
         }
 
@@ -1167,7 +837,7 @@ namespace mc::modules {
                 gameinput::consumeLeftClick();
                 const int idx = indexAt(mx, my);
                 if (idx >= 0) {
-                    copyRow(rows_[static_cast<std::size_t>(idx)]);
+                    handleRowClick(idx, mx);
                 } else if (maxScroll() > 0 &&
                            mx >= L.panel.right() - kPad - kSbW) {
                     draggingScrollbar_ = true;

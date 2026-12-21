@@ -2,38 +2,31 @@
 //
 // Moonlit Client - NbtKeys UI (independent window, like Items / Entities)
 // ------------------------------------------------------------------------
-// Shows, for the item currently in the player's hand, the NBT keys that
-// are meaningful for that item type together with their current values:
-//
-//   * a generic key set that applies to (almost) every item,
-//   * item-specific keys picked from a dictionary by identifier matching
-//     (exact / suffix / substring, so e.g. every *_banner and *_bucket
-//     is covered),
-//   * any other key that is present in the live tag but not in the
-//     dictionary ("その他（現在値あり）").
-//
-// Every dictionary entry carries its evidence grade, shown as a badge:
-//   F = confirmed by this project's findings / live measurement,
-//   W = known Bedrock item-NBT specification,
-//   ? = inference, still to be verified in game.
-// Clicking a row copies an SNBT template for that key to the clipboard.
+// Shows ONLY the current NBT of the item in the player's hand (no
+// dictionary / template rows). Compound/List values expand
+// recursively via the ">" toggle at the row's left; clicking
+// elsewhere on a row copies its SNBT ({key:value}, or the bare value
+// for list elements). An item without a tag shows that fact only.
 //
 // DATA PATH / THREADING: same contract as ItemList / EntityList --
-// render-thread state, the worker only touches the mutex-guarded request
-// slot. The held stack is re-fetched on the render thread every frame
-// (player::selectedItem) and never kept across frames; only the rendered
-// strings are cached. Serialising a live tag (gamenbt::tagToSnbt) costs
-// ~65 ms per call on this build, so the current values are re-read only
-// when the held item's identity (stack/tag pointer, id, count, aux, tag
-// entry count) changes, and at most once per throttle interval.
-// Empty hand / outside a world shows a message instead of rows.
+// render-thread state, the worker only touches the mutex-guarded
+// request slot. The held stack is re-fetched on the render thread
+// every frame (player::selectedItem) and never kept across frames;
+// only our own copy of its tag tree is cached. Reading the live tag
+// is expensive, so it is re-read only when the held item's identity
+// (stack/tag pointer, id, count, aux, tag entry count) changes, and
+// at most once per throttle interval. Expanded paths survive a
+// re-read of the same item; scroll is kept (clamped) across
+// expand/collapse. Empty hand / outside a world shows a message.
 //
 #include "module.hpp"
+#include "nbt_tree.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -64,19 +57,7 @@ namespace mc::modules {
         bool handleChar(std::uint32_t codepoint);
         bool handleKey(int vk);
 
-        // Evidence grade of a dictionary entry (see header comment).
-        enum class Source { Findings, Wiki, Guess, Present };
-
-        struct Row {
-            bool        header{false};  // section title, not clickable
-            std::string key;            // "photo_uuid" (or section title)
-            std::string type;           // "Long", "List<Compound>", ...
-            std::string note;           // short Japanese explanation
-            std::string snbt;           // clipboard template, "" = no copy
-            std::string value;          // current value, "" when unset
-            bool        hasValue{false};
-            Source      source{Source::Wiki};
-        };
+        using Row = nbttree::Row;
 
     private:
         struct Request {
@@ -89,8 +70,8 @@ namespace mc::modules {
         // Re-reads the held item (render thread) and rebuilds rows_ when
         // its identity changed; throttled, see header comment.
         void refreshHeld();
-        void rebuildRows(const std::string& id, int aux,
-                         const std::vector<std::pair<std::string, std::string>>& current);
+        void rebuildRows();
+        void handleRowClick(int idx, float mx);
         void drawPanel();
         void copyRow(const Row& row);
 
@@ -100,6 +81,9 @@ namespace mc::modules {
 
         // ---- state (render thread only)
         std::vector<Row> rows_;
+        nbt::TagPtr      tree_;  // held item's current NBT (our copy)
+        std::string      note_;  // shown instead of the tree when set
+        std::unordered_set<std::string> expanded_;
         std::string      heldId_;       // "" = empty hand / no world
         std::string      status_;       // shown instead of rows when set
         std::string      flash_;
