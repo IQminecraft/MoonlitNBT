@@ -100,6 +100,12 @@ namespace mc::modules {
         std::atomic<void*> g_actorTickStorageVtable{nullptr};
         std::atomic<bool> g_stripLogged{false};
 
+        // Per-build layout (profile.tickFreeze), loaded in
+        // verifyAndInstall before any hook is enabled. The
+        // defaults are the 1.26.71.01 values.
+        game::TickFreezeOffsets g_layout{};
+        void* g_storageGetter{nullptr}; // Preview only
+
         // ActorTickNeeded storages seen in the emplace
         // detour, tagged with the calling thread. Stripping
         // only touches storages recorded on the current
@@ -140,12 +146,9 @@ namespace mc::modules {
                    !g_stepOpen.load(std::memory_order_relaxed);
         }
 
-        // Object-chain offsets (1.26.71.01, findings).
-        constexpr std::ptrdiff_t kCiMinecraft   = 0x1e0;  // CI -> Minecraft*
-        constexpr std::ptrdiff_t kMcSimTimer    = 0xf8;   // Minecraft -> Timer*
-        constexpr std::ptrdiff_t kMcRealTimer   = 0x100;  // Minecraft -> Timer*
-        constexpr std::ptrdiff_t kTimerTps      = 0x00;   // float mTicksPerSecond
-        constexpr std::ptrdiff_t kTimerStepping = 0x28;   // float mSteppingTick
+        // Object-chain offsets come from profile.tickFreeze
+        // (71 defaults; Preview/Education measured 2026-12-21).
+        constexpr std::ptrdiff_t kTimerTps = 0x00; // float mTicksPerSecond
 
         // Findings signatures (71版, findings-tick-freeze-
         // block-update.md). Pinned RVAs are only ever hooked
@@ -225,9 +228,7 @@ namespace mc::modules {
         // +0x10 pools, +0x18 entity id, +0x299 removed flag.
         constexpr std::ptrdiff_t kActorPools = 0x10;
         constexpr std::ptrdiff_t kActorEntityId = 0x18;
-        constexpr std::ptrdiff_t kActorRemoved = 0x299;
-        // Player -> shared_ptr<GameMode> object pointer.
-        constexpr std::ptrdiff_t kPlayerGameMode = 0xae0;
+        // Actor removed flag / Player GameMode: g_layout.
 
         [[nodiscard]] bool playerIdsKnown() {
             return g_localPlayerId.load(std::memory_order_relaxed) !=
@@ -401,18 +402,18 @@ namespace mc::modules {
                 std::uint8_t removed = 1;
                 const bool ok =
                     atk.player && atk.target &&
-                    mem::isReadable(atk.player, 0xae8) &&
-                    mem::isReadable(atk.target, 0x2a0) &&
+                    mem::isReadable(atk.player, static_cast<std::size_t>(g_layout.playerGameMode) + 8) &&
+                    mem::isReadable(atk.target, static_cast<std::size_t>(g_layout.actorRemoved) + 1) &&
                     readAt(atk.player, kActorEntityId, playerId) &&
                     playerId == atk.playerId &&
                     readAt(atk.target, kActorEntityId, targetId) &&
                     targetId == atk.targetId &&
-                    readAt(atk.target, kActorRemoved, removed) &&
+                    readAt(atk.target, g_layout.actorRemoved, removed) &&
                     removed == 0 &&
                     readAt(atk.player, kActorPools, playerPools) &&
                     readAt(atk.target, kActorPools, targetPools) &&
                     playerPools && playerPools == targetPools &&
-                    readAt(atk.player, kPlayerGameMode, gameMode) &&
+                    readAt(atk.player, g_layout.playerGameMode, gameMode) &&
                     gameMode && !mem::inMainModule(gameMode) &&
                     readAt(gameMode, 0, gmVtable) && gmVtable &&
                     mem::inMainModule(gmVtable) &&
@@ -489,7 +490,7 @@ namespace mc::modules {
             const std::string selectedId =
                 selected ? item::nameOf(selected) : std::string{};
             if (!localPlayer ||
-                !readAt(localPlayer, kPlayerGameMode, gameMode) ||
+                !readAt(localPlayer, g_layout.playerGameMode, gameMode) ||
                 !gameMode || mem::inMainModule(gameMode) ||
                 !selected) {
                 log::warn("TickFreeze: 貯めた右クリック効果{}件を"
@@ -533,7 +534,7 @@ namespace mc::modules {
             const instance::Snapshot s = instance::snapshot();
             if (s.trust != instance::Trust::full || !s.ci) return nullptr;
             void* minecraft = nullptr;
-            if (!readAt(s.ci, kCiMinecraft, minecraft) || !minecraft ||
+            if (!readAt(s.ci, g_layout.ciMinecraft, minecraft) || !minecraft ||
                 mem::inMainModule(minecraft)) {
                 return nullptr;
             }
@@ -554,21 +555,21 @@ namespace mc::modules {
         // timers must look like 20 TPS Timers and mSteppingTick
         // must be the running value (-1) or a pause/step value.
         [[nodiscard]] bool readTimers(void* minecraft, Timers& out) {
-            if (!minecraft || !mem::isReadable(minecraft, 0x108))
+            if (!minecraft || !mem::isReadable(minecraft, static_cast<std::size_t>(g_layout.mcRealTimer) + 8))
                 return false;
-            if (!readAt(minecraft, kMcSimTimer, out.sim) || !out.sim ||
+            if (!readAt(minecraft, g_layout.mcSimTimer, out.sim) || !out.sim ||
                 mem::inMainModule(out.sim) ||
-                !mem::isReadable(out.sim, 0x30)) {
+                !mem::isReadable(out.sim, static_cast<std::size_t>(g_layout.timerStepping) + 4)) {
                 return false;
             }
-            if (!readAt(minecraft, kMcRealTimer, out.real) || !out.real ||
+            if (!readAt(minecraft, g_layout.mcRealTimer, out.real) || !out.real ||
                 mem::inMainModule(out.real) ||
                 !mem::isReadable(out.real, 0x30)) {
                 return false;
             }
             if (!readAt(out.sim, kTimerTps, out.simTps) ||
                 !readAt(out.real, kTimerTps, out.realTps) ||
-                !readAt(out.sim, kTimerStepping, out.stepping)) {
+                !readAt(out.sim, g_layout.timerStepping, out.stepping)) {
                 return false;
             }
             const auto saneTps = [](float v) {
@@ -672,7 +673,31 @@ namespace mc::modules {
         void* detourActorTickEmplace(void* storage,
                                      const std::uint32_t* entityId,
                                      void* value) {
-            recordStorage(storage);
+            if (g_layout.emplaceArgIsRegistry && storage &&
+                g_storageGetter) {
+                // Preview: the argument is the registry; resolve
+                // the ActorTickNeeded storage the same way the
+                // helper itself does (hash 0x2744aa41) so
+                // stripping can find it. Cached per registry.
+                static std::atomic<void*> lastRegistry{nullptr};
+                static std::atomic<void*> lastStorage{nullptr};
+                if (lastRegistry.load(std::memory_order_relaxed) !=
+                    storage) {
+                    using GetterFn = void* (*)(void* registry,
+                                               std::uint32_t hash);
+                    void* resolved =
+                        reinterpret_cast<GetterFn>(g_storageGetter)(
+                            storage, 0x2744aa41u);
+                    lastStorage.store(resolved,
+                                      std::memory_order_relaxed);
+                    lastRegistry.store(storage,
+                                       std::memory_order_relaxed);
+                }
+                recordStorage(
+                    lastStorage.load(std::memory_order_relaxed));
+            } else {
+                recordStorage(storage);
+            }
             if (suppressUpdates() && playerIdsKnown() && entityId) {
                 std::uint32_t id = kNoEntity;
                 if (mem::safeRead(entityId, &id, sizeof(id)) &&
@@ -697,12 +722,14 @@ namespace mc::modules {
                 void* player = nullptr;
                 void* target = nullptr;
                 std::int32_t actionType = -1;
-                if (readAt(capture, 0x00, transaction) &&
-                    readAt(capture, 0x08, player) &&
-                    readAt(capture, 0x18, target) && transaction &&
+                if (readAt(capture, g_layout.captureTransaction,
+                           transaction) &&
+                    readAt(capture, g_layout.capturePlayer, player) &&
+                    readAt(capture, g_layout.captureTarget, target) &&
+                    transaction &&
                     player && target && target != player &&
                     mem::isReadable(transaction, 0xf8) &&
-                    readAt(transaction, 0x70, actionType) &&
+                    readAt(transaction, g_layout.transactionAction, actionType) &&
                     actionType == 1) {
                     rememberPlayerId(g_serverPlayerId, player);
                     QueuedAttack atk{};
@@ -713,7 +740,7 @@ namespace mc::modules {
                         readAt(target, kActorEntityId, atk.targetId) &&
                         !isPlayerEntityId(atk.targetId);
                     for (int i = 0; ok && i < 3; ++i) {
-                        ok = readAt(transaction, 0xec + i * 4,
+                        ok = readAt(transaction, g_layout.transactionClick + i * 4,
                                     atk.click[i]);
                     }
                     if (ok) {
@@ -864,7 +891,8 @@ namespace mc::modules {
                   "素手操作はそのまま)。設定のStepでfreeze中に"
                   "1tick分だけ"
                   "進めます。リモートマルチでは使えません。"
-                  "1.26.71.01のみ対応 (プロトタイプ)。") {
+                  "通常版/Preview対応、Educationは一部のみ (neighbor/named/"
+                  "コマンドブロック更新は未特定のため止まりません)。") {
         setRequiresWorld(true);
         // Never restore ON from MoonlitConfig.txt: a freeze armed
         // before a world exists (or left over from a previous
@@ -934,23 +962,27 @@ namespace mc::modules {
     bool TickFreeze::verifyAndInstall() {
         if (verified_) return true;
         const auto& profile = game::profile();
+        const auto& layout = profile.tickFreeze;
+        // Required hooks: without any of these the gate would be
+        // misleading or unsafe, so the build stays unsupported.
+        // neighbor / named / commandBlock are optional: Education
+        // (older branch) has not yielded them, so it runs partial
+        // and logs exactly what is not gated.
         if (!profile.minecraftUpdate || !profile.levelSubtick ||
             !profile.levelTick || !profile.serverLevelTick ||
             !profile.serverLevelVtable ||
             !profile.blockTickQueueProcess ||
-            !profile.neighborQueueProcess ||
-            !profile.blockEntityTick ||
-            !profile.namedTickQueueProcess || !profile.circuitTick ||
-            !profile.commandBlockSystemExecute ||
+            !profile.blockEntityTick || !profile.circuitTick ||
             !profile.fallingBlockSystemExecute ||
             !profile.actorTickNeededEmplace ||
             !profile.actorTickNeededStorageVtable ||
             !profile.actorTickNeededStorageErase ||
             !profile.itemUseOnActorDispatch ||
             !profile.circuitEvaluate || !profile.circuitUpdate ||
-            !profile.circuitFlush) {
-            log::warn("TickFreeze: このビルド ({}) では未対応です "
-                      "(1.26.71.01 のみ)",
+            !profile.circuitFlush ||
+            (layout.emplaceArgIsRegistry &&
+             !layout.actorTickStorageGetter)) {
+            log::warn("TickFreeze: このビルド ({}) では未対応です",
                       profile.id);
             return false;
         }
@@ -959,54 +991,86 @@ namespace mc::modules {
                        "右クリック効果を貯められません。使いません");
             return false;
         }
-        if (!verifyOne("Minecraft::update", profile.minecraftUpdate,
-                       kMinecraftUpdateSig) ||
-            !verifyOne("Level::subtick", profile.levelSubtick,
-                       kLevelSubtickSig) ||
-            !verifyOne("BlockTickingQueue::process",
-                       profile.blockTickQueueProcess,
-                       kBlockTickQueueSig) ||
-            !verifyOne("neighbor queue process",
-                       profile.neighborQueueProcess,
-                       kNeighborQueueSig) ||
-            !verifyOne("LevelChunk::tickBlockEntities",
-                       profile.blockEntityTick, kBlockEntityTickSig) ||
-            !verifyOne("named tick queue process",
-                       profile.namedTickQueueProcess,
-                       kNamedTickQueueSig) ||
-            !verifyOne("CircuitSystem tick", profile.circuitTick,
-                       kCircuitTickSig) ||
-            !verifyOne("CommandBlockSystem execute",
-                       profile.commandBlockSystemExecute,
-                       kCommandBlockSig) ||
-            !verifyOne("FallingBlockNormalTickSystem",
-                       profile.fallingBlockSystemExecute,
-                       kFallingBlockSig) ||
-            !verifyOne("ActorTickNeeded emplace",
-                       profile.actorTickNeededEmplace,
-                       kActorTickEmplaceSig) ||
-            !verifyOne("ItemUseOnActor dispatch",
-                       profile.itemUseOnActorDispatch,
-                       kAttackDispatchSig) ||
-            !verifyOne("Circuit evaluate", profile.circuitEvaluate,
-                       kCircuitEvaluateSig) ||
-            !verifyOne("Circuit update", profile.circuitUpdate,
-                       kCircuitUpdateSig) ||
-            !verifyOne("Circuit flush", profile.circuitFlush,
-                       kCircuitFlushSig)) {
-            return false;
+        const auto sig = [](const char* pinned,
+                            const char* fallback) {
+            return pinned ? pinned : fallback;
+        };
+        struct VerifySpec {
+            const char* name;
+            std::uintptr_t fileVa;
+            const char* signature;
+            bool optional;
+        };
+        const std::array<VerifySpec, 14> verifySpecs{{
+            {"Minecraft::update", profile.minecraftUpdate,
+             sig(layout.sigMinecraftUpdate, kMinecraftUpdateSig),
+             false},
+            {"Level::subtick", profile.levelSubtick,
+             sig(layout.sigLevelSubtick, kLevelSubtickSig), false},
+            {"BlockTickingQueue::process",
+             profile.blockTickQueueProcess,
+             sig(layout.sigBlockTickQueue, kBlockTickQueueSig),
+             false},
+            {"neighbor queue process", profile.neighborQueueProcess,
+             sig(layout.sigNeighborQueue, kNeighborQueueSig), true},
+            {"LevelChunk::tickBlockEntities", profile.blockEntityTick,
+             sig(layout.sigBlockEntityTick, kBlockEntityTickSig),
+             false},
+            {"named tick queue process",
+             profile.namedTickQueueProcess,
+             sig(layout.sigNamedTickQueue, kNamedTickQueueSig), true},
+            {"CircuitSystem tick", profile.circuitTick,
+             sig(layout.sigCircuitTick, kCircuitTickSig), false},
+            {"CommandBlockSystem execute",
+             profile.commandBlockSystemExecute,
+             sig(layout.sigCommandBlock, kCommandBlockSig), true},
+            {"FallingBlockNormalTickSystem",
+             profile.fallingBlockSystemExecute,
+             sig(layout.sigFallingBlock, kFallingBlockSig), false},
+            {"ActorTickNeeded emplace",
+             profile.actorTickNeededEmplace,
+             sig(layout.sigActorTickEmplace, kActorTickEmplaceSig),
+             false},
+            {"ItemUseOnActor dispatch",
+             profile.itemUseOnActorDispatch,
+             sig(layout.sigAttackDispatch, kAttackDispatchSig),
+             false},
+            {"Circuit evaluate", profile.circuitEvaluate,
+             sig(layout.sigCircuitEvaluate, kCircuitEvaluateSig),
+             false},
+            {"Circuit update", profile.circuitUpdate,
+             sig(layout.sigCircuitUpdate, kCircuitUpdateSig), false},
+            {"Circuit flush", profile.circuitFlush,
+             sig(layout.sigCircuitFlush, kCircuitFlushSig), false},
+        }};
+        std::string missing;
+        for (const auto& spec : verifySpecs) {
+            if (!spec.fileVa) {
+                if (!missing.empty()) missing += ", ";
+                missing += spec.name;
+                continue;
+            }
+            if (!verifyOne(spec.name, spec.fileVa, spec.signature)) {
+                return false;
+            }
         }
         // Server Level identity for Step: the pinned vtable must
-        // really be the ServerLevel vtable (slot +0x3c0 = common
-        // Level tick, slot +0xcd0 = ServerLevel tick), otherwise
-        // Step could open on the wrong Level.
+        // really be the ServerLevel vtable (levelTickSlot ==
+        // common Level tick, serverLevelTickSlot == ServerLevel
+        // tick), otherwise Step could open on the wrong Level.
         void* vtable = game::va(profile.serverLevelVtable);
         void* slotTick = nullptr;
         void* slotServerTick = nullptr;
-        if (!vtable || !mem::isReadable(vtable, 0xcd8) ||
-            !readAt(vtable, 0x3c0, slotTick) ||
+        const std::size_t vtableBytes = static_cast<std::size_t>(
+            (layout.levelTickSlot > layout.serverLevelTickSlot
+                 ? layout.levelTickSlot
+                 : layout.serverLevelTickSlot) +
+            8);
+        if (!vtable || !mem::isReadable(vtable, vtableBytes) ||
+            !readAt(vtable, layout.levelTickSlot, slotTick) ||
             slotTick != game::va(profile.levelTick) ||
-            !readAt(vtable, 0xcd0, slotServerTick) ||
+            !readAt(vtable, layout.serverLevelTickSlot,
+                    slotServerTick) ||
             slotServerTick != game::va(profile.serverLevelTick)) {
             log::error("TickFreeze: ServerLevel vtable ({:p}) の"
                        "スロットが想定と違うため使いません",
@@ -1033,6 +1097,11 @@ namespace mc::modules {
         }
         g_actorTickStorageVtable.store(storageVtable,
                                        std::memory_order_relaxed);
+        // Publish the layout before enabling any hook.
+        g_layout = layout;
+        g_storageGetter = layout.actorTickStorageGetter
+                              ? game::va(layout.actorTickStorageGetter)
+                              : nullptr;
 
         struct HookSpec {
             const char* name;
@@ -1094,27 +1163,34 @@ namespace mc::modules {
             log::error("TickFreeze: MinHookを初期化できません");
             return false;
         }
+        std::vector<hook::FuncHook*> hooks;
         for (const auto& spec : specs) {
-            if (spec.hook->installed()) continue;
-            if (!spec.hook->install(spec.name, game::va(spec.fileVa),
+            if (!spec.fileVa) continue; // partial build (see above)
+            if (!spec.hook->installed() &&
+                !spec.hook->install(spec.name, game::va(spec.fileVa),
                                     spec.detour)) {
                 log::error("TickFreeze: {}フックを設置できません ({})",
                            spec.name, spec.hook->lastError());
                 return false;
             }
+            hooks.push_back(spec.hook);
         }
-        std::array<hook::FuncHook*, 14> hooks{};
-        for (std::size_t i = 0; i < specs.size(); ++i)
-            hooks[i] = specs[i].hook;
         if (!hook::FuncHook::setEnabledBatch(hooks, true)) {
             log::error("TickFreeze: フックを有効化できません");
             return false;
         }
         verified_ = true;
-        log::info("TickFreeze: フック14本設置OK "
-                  "(ブロック更新7種 + 回路評価3種 + "
-                  "エンティティtick指定 + 攻撃dispatch + "
-                  "捕捉/Step用)");
+        if (missing.empty()) {
+            log::info("TickFreeze: フック{}本設置OK "
+                      "(ブロック更新7種 + 回路評価3種 + "
+                      "エンティティtick指定 + 攻撃dispatch + "
+                      "捕捉/Step用)",
+                      hooks.size());
+        } else {
+            log::warn("TickFreeze: フック{}本設置OK (部分対応: {} "
+                      "は未特定のため止まりません)",
+                      hooks.size(), missing);
+        }
         return true;
     }
 

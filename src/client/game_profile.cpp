@@ -547,8 +547,8 @@ namespace mc::game {
             .commandBlockSystemExecute  = 0x147740190, // RVA 0x7740190
             .fallingBlockSystemExecute  = 0x1451218D0, // RVA 0x51218d0
             .actorTickNeededEmplace     = 0x1437BBB90, // RVA 0x37bbb90
-            .actorTickNeededStorageVtable = 0x15029EEC0, // RVA 0x1029eec0
-            .actorTickNeededStorageErase  = 0x140A8D680, // RVA 0xa8d680
+            .actorTickNeededStorageVtable = 0x1502AFF50, // RVA 0x102aff50 (inner storage)
+            .actorTickNeededStorageErase  = 0x140C9AB70, // RVA 0xc9ab70
             .itemUseOnActorDispatch     = 0x1432F9040, // RVA 0x32f9040
             .circuitEvaluate            = 0x1420E9D80, // RVA 0x20e9d80
             .circuitUpdate              = 0x1420E9BF0, // RVA 0x20e9bf0
@@ -769,6 +769,77 @@ namespace mc::game {
             // itself (same 5-arg ABI, no post-spawn notification).
             .photoCheck         = 0x141D17A90,   // RVA 0x1d17a90
             .photoHas           = 0x141B1C9E0,   // RVA 0x1b1c9e0
+
+            // TickFreeze (2026-12-21, structural anchors: string
+            // xrefs, caller graph, descriptor vtables, chunk-tick
+            // queue call pattern; findings-tick-freeze-preview-
+            // education.md). All 14 hooks identified. The emplace
+            // helper takes the registry (storage resolved inside
+            // by hash 0x2744aa41 via RVA 0x3a920c0); inner storage
+            // vtable RVA 0x126534a0 slot +0x10 erase RVA 0x1b33790.
+            // Attack dispatch bytes are identical to 71.
+            .minecraftUpdate    = 0x14214EF20,   // RVA 0x214ef20
+            .levelSubtick       = 0x141C9AA10,   // RVA 0x1c9aa10
+            .levelTick          = 0x141CA14B0,   // RVA 0x1ca14b0
+            .serverLevelTick    = 0x148093050,   // RVA 0x8093050
+            .serverLevelVtable  = 0x1527ABDF8,   // RVA 0x127abdf8
+            .blockTickQueueProcess = 0x144A89840, // RVA 0x4a89840
+            .neighborQueueProcess  = 0x141CC3F60, // RVA 0x1cc3f60
+            .blockEntityTick       = 0x143A58C60, // RVA 0x3a58c60
+            .namedTickQueueProcess = 0x144A6D690, // RVA 0x4a6d690
+            .circuitTick           = 0x141B16250, // RVA 0x1b16250
+            .commandBlockSystemExecute  = 0x14760FAA0, // RVA 0x760faa0 (desc slot +0x28)
+            .fallingBlockSystemExecute  = 0x145A109A0, // RVA 0x5a109a0 (desc slot +0x28)
+            .actorTickNeededEmplace     = 0x143A91F60, // RVA 0x3a91f60 (registry arg)
+            .actorTickNeededStorageVtable = 0x1526534A0, // RVA 0x126534a0
+            .actorTickNeededStorageErase  = 0x141B33790, // RVA 0x1b33790
+            .itemUseOnActorDispatch     = 0x14951C320, // RVA 0x951c320
+            .circuitEvaluate            = 0x141B15FF0, // RVA 0x1b15ff0
+            .circuitUpdate              = 0x141B15F30, // RVA 0x1b15f30
+            .circuitFlush               = 0x141B16AE0, // RVA 0x1b16ae0
+            .tickFreeze = {
+                .emplaceArgIsRegistry = true,
+                .actorTickStorageGetter = 0x143A920C0, // RVA 0x3a920c0
+                .sigMinecraftUpdate =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 08 02 00 00 "
+                    "48 8D AC 24 80 00 00 00 0F 29 BD 70 01 00 00",
+                .sigLevelSubtick =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC C8 02 00 00 "
+                    "48 8D AC 24 80 00 00 00 0F 29 B5 30 02 00 00",
+                .sigBlockTickQueue =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC D8 00 00 00 "
+                    "48 8D AC 24 80 00 00 00 48 C7 45 50 FE FF FF FF 4C 89 C3",
+                .sigNeighborQueue =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 83 EC 78 "
+                    "48 8D 6C 24 70 48 C7 45 00 FE FF FF FF 48 89 D7 48 89 CB",
+                .sigBlockEntityTick =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC E8 00 00 00 "
+                    "48 8D AC 24 80 00 00 00 0F 29 75 50 48 C7 45 48 FE FF FF FF",
+                .sigNamedTickQueue =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 01 00 00 "
+                    "48 8D AC 24 80 00 00 00 0F 29 B5 20 01 00 00",
+                .sigCircuitTick =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 98 01 00 00 "
+                    "48 8D AC 24 80 00 00 00 0F 29 B5 00 01 00 00",
+                .sigCommandBlock =
+                    "55 56 57 53 48 83 EC 68 48 8D 6C 24 60 "
+                    "48 C7 45 00 FE FF FF FF 48 89 D7 48 89 CE 80 79 60 00 75 0B",
+                .sigFallingBlock =
+                    "55 56 57 48 81 EC 90 00 00 00 48 8D AC 24 80 00 00 00 "
+                    "48 C7 45 08 FE FF FF FF 48 89 D7 48 89 CE 80 79 60 00 75 0B",
+                .sigActorTickEmplace =
+                    "41 56 56 57 53 48 83 EC 48 4C 89 C6 48 89 D3 49 89 CE "
+                    "BA 41 AA 44 27",
+                .sigCircuitEvaluate =
+                    "55 56 57 48 83 EC 40 48 8D 6C 24 40 "
+                    "48 C7 45 F8 FE FF FF FF 48 89 D6 48 89 CF 0F 57 C0",
+                .sigCircuitUpdate =
+                    "55 56 48 83 EC 48 48 8D 6C 24 40 "
+                    "48 C7 45 00 FE FF FF FF 48 89 CE E8 A5 00 00 00",
+                .sigCircuitFlush =
+                    "55 56 48 83 EC 48 48 8D 6C 24 40 "
+                    "48 C7 45 00 FE FF FF FF 48 89 CE 31 D2 E8 F3 F4 FF FF",
+            },
             .entitySpawn        = 0x143249220,   // RVA 0x3249220 (core)
             // CodeBuilder (2026-12-20, structural anchors: string/call
             // xrefs, .pdata boundaries, vtable offsets; byte-exact for
@@ -982,6 +1053,85 @@ namespace mc::game {
             // signature-matched + /summon caller. Same semantics/ABI as 71.
             .photoCheck         = 0x141909D10,   // RVA 0x1909d10
             .photoHas           = 0x142AB1490,   // RVA 0x2ab1490
+
+            // TickFreeze (2026-12-21, same anchors as Preview;
+            // findings-tick-freeze-preview-education.md). PARTIAL:
+            // neighbor queue, named tick queue and CommandBlock
+            // system execute were not identified on this older
+            // branch (no system-name strings, no queue processors
+            // in chunk tick; possibly inlined/different), so they
+            // stay 0 and the module gates the other 11 hooks and
+            // logs the gap. CI->Minecraft is +0x1a8 (not the
+            // ciMinecraftGame +0x1a0 field), Minecraft timers are
+            // +0xd0/+0xd8 with mSteppingTick at Timer+0x3c,
+            // ServerLevel vtable slots are +0x3a8/+0xca8, the
+            // attack capture is shifted +8 and Player GameMode
+            // is +0xaa0 / click pos transaction+0xe4. Inner
+            // storage vtable RVA 0xca11340 slot +0x10 erase
+            // RVA 0x94f100.
+            .minecraftUpdate    = 0x1410484A0,   // RVA 0x10484a0
+            .levelSubtick       = 0x140A8F7C0,   // RVA 0xa8f7c0
+            .levelTick          = 0x140A8F450,   // RVA 0xa8f450
+            .serverLevelTick    = 0x14600CDD0,   // RVA 0x600cdd0
+            .serverLevelVtable  = 0x14CBBB1F0,   // RVA 0xcbbb1f0
+            .blockTickQueueProcess = 0x141B02540, // RVA 0x1b02540
+            .blockEntityTick       = 0x143E90DD0, // RVA 0x3e90dd0
+            .circuitTick           = 0x140BEC9F0, // RVA 0xbec9f0
+            .fallingBlockSystemExecute  = 0x1453C0080, // RVA 0x53c0080 (desc slot +0x28)
+            .actorTickNeededEmplace     = 0x140971110, // RVA 0x971110 (storage arg)
+            .actorTickNeededStorageVtable = 0x14CA11340, // RVA 0xca11340
+            .actorTickNeededStorageErase  = 0x14094F100, // RVA 0x94f100
+            .itemUseOnActorDispatch     = 0x14102D470, // RVA 0x102d470
+            .circuitEvaluate            = 0x140BEC650, // RVA 0xbec650
+            .circuitUpdate              = 0x140BEC4C0, // RVA 0xbec4c0
+            .circuitFlush               = 0x140BECE80, // RVA 0xbece80
+            .tickFreeze = {
+                .ciMinecraft = 0x1a8,
+                .mcSimTimer = 0xd0,
+                .mcRealTimer = 0xd8,
+                .timerStepping = 0x3c,
+                .playerGameMode = 0xaa0,
+                .captureTransaction = 0x08,
+                .capturePlayer = 0x10,
+                .captureTarget = 0x20,
+                .transactionClick = 0xe4,
+                .levelTickSlot = 0x3a8,
+                .serverLevelTickSlot = 0xca8,
+                .sigMinecraftUpdate =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 38 01 00 00 "
+                    "48 8D AC 24 80 00 00 00 0F 29 BD A0 00 00 00",
+                .sigLevelSubtick =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC C8 02 00 00 "
+                    "48 8D AC 24 80 00 00 00 0F 29 B5 30 02 00 00",
+                .sigBlockTickQueue =
+                    "41 57 41 56 41 55 41 54 41 56 57 55 53 48 81 EC B8 00 00 00 "
+                    "4C 89 C3 48 89 D7 49 89 CD",
+                .sigBlockEntityTick =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 00 00 00 "
+                    "48 8D AC 24 80 00 00 00 0F 29 75 20 48 C7 45 18 FE FF FF FF",
+                .sigCircuitTick =
+                    "55 41 57 41 56 56 57 53 48 81 EC 88 00 00 00 "
+                    "48 8D AC 24 80 00 00 00 48 C7 45 00 FE FF FF FF 4C 8B 71 68",
+                .sigFallingBlock =
+                    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 28 01 00 00 "
+                    "48 8D AC 24 80 00 00 00 48 C7 85 A0 00 00 00 FE FF FF FF",
+                .sigActorTickEmplace =
+                    "55 56 57 48 81 EC 80 00 00 00 48 8D AC 24 80 00 00 00 "
+                    "48 C7 45 F8 FE FF FF FF 4C 89 C6 48 89 CF 8B 02 89 45 F4",
+                .sigAttackDispatch =
+                    "4C 8B 41 08 41 8B 40 70 83 F8 02 74 61 83 F8 01 74 2B "
+                    "85 C0 75 4E 48 8B 41 10 48 8B 51 20 48 8B 88 A0 0A 00 00 "
+                    "49 81 C0 E4 00 00 00",
+                .sigCircuitEvaluate =
+                    "55 56 57 53 48 83 EC 48 48 8D 6C 24 40 "
+                    "48 C7 45 00 FE FF FF FF 48 89 CF 0F 57 C0 0F 29 45 E0",
+                .sigCircuitUpdate =
+                    "55 56 57 48 83 EC 40 48 8D 6C 24 40 "
+                    "48 C7 45 F8 FE FF FF FF 48 89 CE E8 74 01 00 00",
+                .sigCircuitFlush =
+                    "55 56 57 48 83 EC 40 48 8D 6C 24 40 "
+                    "48 C7 45 F8 FE FF FF FF 48 89 CE 31 D2 E8 B2 F7 FF FF",
+            },
             .entitySpawn        = 0x1416B3210,   // RVA 0x16b3210 (core 0x16b3300)
             .inputFeed          = 0x14172A360,   // RVA 0x172a360
             .inputDeviceA       = 0x14F640CA8,   // RVA 0xf640ca8

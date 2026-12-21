@@ -87,6 +87,54 @@ namespace mc::game {
             0x8B, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00};
     };
 
+    // TickFreeze layout. Defaults are the measured 1.26.71.01
+    // values; Preview / Education override the fields measured to
+    // differ (2026-12-21, findings-tick-freeze-preview-education.md).
+    // Signature pointers are null on 71 (the module carries the 71
+    // signature strings); other builds pin their own prologue bytes.
+    // A null neighbor/named/commandBlock address means that gate
+    // was not identified on the build: the module then runs
+    // partial (those updates are not gated) and says so in the log.
+    struct TickFreezeOffsets {
+        std::ptrdiff_t ciMinecraft{0x1e0};    // ClientInstance -> Minecraft*
+        std::ptrdiff_t mcSimTimer{0xf8};      // Minecraft -> sim Timer*
+        std::ptrdiff_t mcRealTimer{0x100};    // Minecraft -> real Timer*
+        std::ptrdiff_t timerStepping{0x28};   // Timer mSteppingTick
+        std::ptrdiff_t actorRemoved{0x299};   // Actor removed flag
+        std::ptrdiff_t playerGameMode{0xae0}; // Player -> GameMode*
+        // ItemUseOnActor dispatch capture layout.
+        std::ptrdiff_t captureTransaction{0x00};
+        std::ptrdiff_t capturePlayer{0x08};
+        std::ptrdiff_t captureTarget{0x18};
+        std::ptrdiff_t transactionAction{0x70}; // 1 = attack
+        std::ptrdiff_t transactionClick{0xec};  // Vec3 click pos
+        // ServerLevel vtable slots checked before Step is trusted.
+        std::ptrdiff_t levelTickSlot{0x3c0};
+        std::ptrdiff_t serverLevelTickSlot{0xcd0};
+        // Preview's emplace helper takes the registry and resolves
+        // the ActorTickNeeded storage itself (hash 0x2744aa41);
+        // storageGetter is that same resolve function so the
+        // detour can record the storage for stripping. On 71 /
+        // Education the emplace argument already is the storage.
+        bool emplaceArgIsRegistry{false};
+        std::uintptr_t actorTickStorageGetter{0};
+        // Per-build prologue signatures (null = 71 default).
+        const char* sigMinecraftUpdate{nullptr};
+        const char* sigLevelSubtick{nullptr};
+        const char* sigBlockTickQueue{nullptr};
+        const char* sigNeighborQueue{nullptr};
+        const char* sigBlockEntityTick{nullptr};
+        const char* sigNamedTickQueue{nullptr};
+        const char* sigCircuitTick{nullptr};
+        const char* sigCommandBlock{nullptr};
+        const char* sigFallingBlock{nullptr};
+        const char* sigActorTickEmplace{nullptr};
+        const char* sigAttackDispatch{nullptr};
+        const char* sigCircuitEvaluate{nullptr};
+        const char* sigCircuitUpdate{nullptr};
+        const char* sigCircuitFlush{nullptr};
+    };
+
     struct Profile {
         std::string_view id;              // e.g. "1.26.70.03"
 
@@ -334,8 +382,8 @@ namespace mc::game {
         std::uintptr_t jsonValueDtor;
 
         // ------------------------------------------------- tick freeze
-        // TickFreeze module (1.26.71.01 only; 0 elsewhere, where the
-        // module is inert and auto-OFFs). Minecraft::setSimTimePause
+        // TickFreeze module (71 / Preview full, Education partial;
+        // 0 elsewhere, where the module is inert and auto-OFFs). Minecraft::setSimTimePause
         // (RVA 0x1e576f0) / isSimTimePaused (RVA 0x1e57b70), the
         // official pause path: sim Timer mSteppingTick 0.0 freezes,
         // writing 1.0f steps one tick. Byte-verified against the
@@ -386,8 +434,11 @@ namespace mc::game {
         // GlobalActorLegacyTickSystem to designate entities
         // for ticking. Gating it (player exempt) plus
         // stripping existing designations via the storage
-        // erase (vtable RVA 0x1029eec0 slot +0x10 =
-        // RVA 0xa8d680) stops non-player entity tick.
+        // erase (inner storage vtable RVA 0x102aff50 slot
+        // +0x10 = RVA 0xc9ab70; the outer shared wrapper
+        // vtable 0x1029eec0 pinned before 2026-12-21 never
+        // matched a live storage, so stripping was a no-op)
+        // stops non-player entity tick.
         std::uintptr_t actorTickNeededEmplace{0};
         std::uintptr_t actorTickNeededStorageVtable{0};
         std::uintptr_t actorTickNeededStorageErase{0};
@@ -411,6 +462,8 @@ namespace mc::game {
         std::uintptr_t circuitEvaluate{0};
         std::uintptr_t circuitUpdate{0};
         std::uintptr_t circuitFlush{0};
+        // Per-build offsets / signatures (71 defaults).
+        TickFreezeOffsets tickFreeze;
 
         // CompoundTag clone:
         //   unique_ptr<CompoundTag>* fn(const CompoundTag* src,
