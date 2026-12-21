@@ -454,19 +454,42 @@ namespace mc::modules {
                 log::warn("BlockNbtKeys: getBlockがnull ({},{},{})",
                           pos[0], pos[1], pos[2]);
             }
-            // BlockState (facing_direction etc.) via the game's own
-            // Block -> CompoundTag conversion; the BE save result
-            // does not contain it.
-            if (block && game::P().blockStateToTag != 0) {
-                using ToTagFn = void**(__fastcall*)(void*, void**);
-                void* out = nullptr;
-                auto fn = reinterpret_cast<ToTagFn>(
-                    game::va(game::P().blockStateToTag));
-                if (fn && mem::inMainModule(reinterpret_cast<void*>(fn))) {
-                    fn(block, &out);
-                    if (out) info.blockState = gamenbt::readCompound(out);
-                    log::info("BlockNbtKeys: BlockState out={:p} read={}",
-                              out, info.blockState != nullptr);
+            // BlockState (facing_direction / rail_direction etc.):
+            // the Block carries an embedded serialization
+            // CompoundTag {name, states, version} at block+0xf8,
+            // and the game's own route clones THAT (MovingBlock
+            // save 0x654ec00: clone([this+0x100] + 0xf8)).
+            // compoundTagClone (71 RVA 0x3ca0950) is CompoundTag
+            // clone, NOT a Block conversion -- passing the Block*
+            // itself walks Block+0x08 as a std::map header and
+            // crashes in the tag-clone switch (fault RVA
+            // 0x3cad18d, rail at (-11,-41,2), 2026-12-21).
+            // Fail closed: only call it when block+0xf8 really
+            // looks like a CompoundTag (getId == 10).
+            if (block && game::P().compoundTagClone != 0) {
+                const auto* serTag =
+                    static_cast<const std::uint8_t*>(block) + 0xf8;
+                if (gamenbt::tagTypeId(serTag) == 10) {
+                    using CloneFn = void**(__fastcall*)(const void*,
+                                                        void**);
+                    void* out = nullptr;
+                    auto fn = reinterpret_cast<CloneFn>(
+                        game::va(game::P().compoundTagClone));
+                    if (fn && mem::inMainModule(
+                                  reinterpret_cast<void*>(fn))) {
+                        fn(serTag, &out);
+                        if (out)
+                            info.blockState =
+                                gamenbt::readCompound(out);
+                        log::info("BlockNbtKeys: BlockState clone "
+                                  "out={:p} read={}",
+                                  out, info.blockState != nullptr);
+                    }
+                } else {
+                    log::warn("BlockNbtKeys: block+0xf8 is not a "
+                              "CompoundTag (id={}), BlockState "
+                              "skipped",
+                              gamenbt::tagTypeId(serTag));
                 }
             }
             void* be =

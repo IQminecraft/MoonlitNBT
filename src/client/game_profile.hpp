@@ -333,11 +333,26 @@ namespace mc::game {
         std::uintptr_t jsonValueMoveAssign;
         std::uintptr_t jsonValueDtor;
 
-        // BlockState -> CompoundTag (name/states/version):
-        //   unique_ptr<CompoundTag>* fn(Block*, unique_ptr<CompoundTag>* out)
-        // 1.26.70.03 RVA 0x3c7b4a0, 1.26.71.01 RVA 0x3ca0950
-        // (signature-matched, 2026-12-21); 0 elsewhere.
-        std::uintptr_t blockStateToTag{0};
+        // ------------------------------------------------- tick freeze
+        // TickFreeze module (1.26.71.01 only; 0 elsewhere, where the
+        // module is inert and auto-OFFs). Minecraft::setSimTimePause
+        // (RVA 0x1e576f0) / isSimTimePaused (RVA 0x1e57b70), the
+        // official pause path: sim Timer mSteppingTick 0.0 freezes,
+        // writing 1.0f steps one tick. Byte-verified against the
+        // findings signatures before every first call
+        // (findings-tick-freeze-write-side.md).
+        std::uintptr_t setSimTimePause{0};
+        std::uintptr_t isSimTimePaused{0};
+
+        // CompoundTag clone:
+        //   unique_ptr<CompoundTag>* fn(const CompoundTag* src,
+        //                               unique_ptr<CompoundTag>* out)
+        // 1.26.71.01 RVA 0x3ca0950 (verified 2026-12-21 after a
+        // crash: this was misidentified as a Block -> BlockState
+        // tag conversion and called with a Block*, which walks
+        // src+0x08 as a std::map header and faults at RVA
+        // 0x3cad18d). Never pass a Block*. 0 elsewhere.
+        std::uintptr_t compoundTagClone{0};
         // Default DataLoadHelper vtable for BlockActor::load
         // (slot1: load(this, Level*, CompoundTag*, helper)). The
         // chunk-load caller builds it on the stack as vtable +

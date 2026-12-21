@@ -30,7 +30,7 @@ namespace mc::modules {
         constexpr float kTextSize  = 9.0f;
         constexpr float kTitleSize = 10.0f;
         constexpr float kTitleH    = 18.0f;
-        constexpr float kHeaderH   = 30.0f;  // held id/count/aux + legend
+        constexpr float kHeaderH   = 48.0f;  // held id + NBT/ENCHANT tabs + hint
         constexpr float kRowH      = 19.0f;  // Toolbox-style badge + underlined fields
         constexpr float kPad       = 4.0f;
         constexpr float kSbW       = 6.0f;
@@ -115,7 +115,7 @@ namespace mc::modules {
     NbtKeys::NbtKeys()
         : IModule("NbtKeys", Category::Visual,
                   "手持ちアイテムの現在NBTだけを表示します（辞書・雛形なし）。"
-                  "Root/型バッジ付きツリー表示。矢印で展開、値クリックで書き換え、+でタグ追加（手持ち＋権威側へ反映）。") {
+                  "Root/型バッジ付きツリー表示。矢印で展開、値クリックで書き換え、+でタグ追加（手持ち＋権威側へ反映）。上部ENCHANTタブ（Eキー）でエンチャント編集。") {
         // Same dispatcher gate as ItemList / EntityList: the request slot
         // is consumed in onRenderPost, which must run even while the
         // feature is off.
@@ -421,6 +421,15 @@ namespace mc::modules {
             return true;  // swallow while typing
         }
         if (vk == VK_INSERT) return false;  // ClickGui toggle closes us
+        if (vk == 'E' || vk == VK_TAB) {
+            if (enchantMode_) {
+                enchantMode_ = false;
+                scroll_ = 0;
+            } else {
+                enterEnchantMode();
+            }
+            return true;
+        }
         if (vk == VK_ESCAPE) {
             closeNow();
             return true;
@@ -694,26 +703,39 @@ namespace mc::modules {
                 : std::format("{}   Count={}   aux(Damage)={}", heldId_,
                               heldCount_, heldAux_);
         text(Rect{L.header.x + 2.0f, L.header.y, L.header.w - 4.0f,
-                  L.header.h / 2.0f},
+                  14.0f},
              head, heldId_.empty() ? kWarn : kAccent, kTextSize + 1.0f,
              Align::Left, false);
-        text(Rect{L.header.x + 2.0f, L.header.y + L.header.h / 2.0f,
-                  L.header.w - 110.0f, L.header.h / 2.0f},
-             enchantMode_
-                 ? "Click name: ON/OFF   -/+ level (over-max OK)"
-                 : "Click value: EDIT   + : ADD TAG   Enter=OK Esc=cancel",
-             kDim, kTextSize - 1.0f, Align::Left, false);
+        // Tab bar: NBT / ENCHANT EDITOR. Deliberately big and
+        // accent-filled when active -- the previous small header
+        // button was missed in-game ("enchant editor not added?").
         {
-            const Rect btn{L.header.right() - 104.0f,
-                           L.header.y + L.header.h / 2.0f - 1.0f, 100.0f,
-                           L.header.h / 2.0f};
-            fillRoundedRect(btn, btn.contains(in.mouseX, in.mouseY)
-                                     ? kHover
-                                     : kTitle,
-                            4.0f);
-            text(btn, enchantMode_ ? "< NBT" : "ENCHANT >", kAccent,
-                 kTextSize, Align::Center, false);
+            const float tabY = L.header.y + 15.0f;
+            const float tabH = 18.0f;
+            const float tabW = 150.0f;
+            const Rect nbtTab{L.header.x + 2.0f, tabY, tabW, tabH};
+            const Rect enchTab{L.header.x + 2.0f + tabW + 6.0f, tabY,
+                               tabW + 30.0f, tabH};
+            auto drawTab = [&](const Rect& r, const char* label,
+                               bool active) {
+                fillRoundedRect(
+                    r,
+                    active ? kAccent
+                           : (r.contains(in.mouseX, in.mouseY) ? kHover
+                                                               : kTitle),
+                    4.0f);
+                text(r, label, active ? kPanel : kAccent, kTextSize + 1.0f,
+                     Align::Center, false);
+            };
+            drawTab(nbtTab, "NBT", !enchantMode_);
+            drawTab(enchTab, "ENCHANT EDITOR", enchantMode_);
         }
+        text(Rect{L.header.x + 2.0f, L.header.y + 35.0f,
+                  L.header.w - 4.0f, 13.0f},
+             enchantMode_
+                 ? "Click name: ON/OFF   -/+ level (over-max OK)   E: back to NBT"
+                 : "Click value: EDIT   + : ADD TAG   Enter=OK Esc=cancel   E: ENCHANT",
+             kDim, kTextSize - 1.0f, Align::Left, false);
 
         if (enchantMode_) {
             drawEnchantPanel(L.list, in.mouseX, in.mouseY);
@@ -814,17 +836,18 @@ namespace mc::modules {
             }
             if (insidePanel) {
                 gameinput::consumeLeftClick();
-                const draw::Rect modeBtn{
-                    L.header.right() - 104.0f,
-                    L.header.y + L.header.h / 2.0f - 1.0f, 100.0f,
-                    L.header.h / 2.0f};
-                if (modeBtn.contains(mx, my)) {
-                    if (enchantMode_) {
-                        enchantMode_ = false;
-                        scroll_ = 0;
-                    } else {
-                        enterEnchantMode();
-                    }
+                const float tabY = L.header.y + 15.0f;
+                const draw::Rect nbtTab{L.header.x + 2.0f, tabY, 150.0f,
+                                        18.0f};
+                const draw::Rect enchTab{L.header.x + 158.0f, tabY, 180.0f,
+                                         18.0f};
+                if (nbtTab.contains(mx, my)) {
+                    enchantMode_ = false;
+                    scroll_ = 0;
+                    return;
+                }
+                if (enchTab.contains(mx, my)) {
+                    if (!enchantMode_) enterEnchantMode();
                     return;
                 }
                 if (enchantMode_ && enchantClick(mx, my)) return;

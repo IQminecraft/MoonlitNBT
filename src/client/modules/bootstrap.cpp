@@ -19,6 +19,7 @@
 #include "module.hpp"
 #include "photo_module.hpp"
 #include "flatlayers_module.hpp"
+#include "tickfreeze_module.hpp"
 
 namespace mc::modules {
     namespace {
@@ -59,6 +60,9 @@ namespace mc::modules {
         // World: custom flat-world layers (default OFF; editor in the
         // settings-window expansion, 1.26.71.01 only).
         mgr.add<FlatLayers>();
+        // World: tick freeze / single-step (default OFF, prototype,
+        // 1.26.71.01 only; inert + auto-OFF elsewhere).
+        mgr.add<TickFreeze>();
         // World: pass the Education/Code Builder gates in a normal
         // world (/agent, /codebuilder). Default OFF. On Education
         // itself Code Builder is built in, so the module row is not
