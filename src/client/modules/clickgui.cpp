@@ -11,6 +11,7 @@
 #include "../../core/log.hpp"
 #include "../draw/render_bridge.hpp"
 #include "blocknbtkeys_module.hpp"
+#include "entitynbtkeys_module.hpp"
 #include "entitylist_module.hpp"
 #include "hud_editor.hpp"
 #include "itemlist_module.hpp"
@@ -66,6 +67,10 @@ namespace mc::modules {
         if (auto* block = BlockNbtKeys::instance(); block && block->isOpen()) {
             block->requestClose();
             log::info("ClickGui: BlockNbtKeys UI を閉じます (同時表示しない)");
+        }
+        if (auto* entity = EntityNbtKeys::instance(); entity && entity->isOpen()) {
+            entity->requestClose();
+            log::info("ClickGui: EntityNbtKeys UI を閉じます (同時表示しない)");
         }
         log::info("ClickGui: 開きました (カーソル解放は renderbridge が行います)");
     }
@@ -133,6 +138,8 @@ namespace mc::modules {
             NbtKeys::instance()->requestOpen();
         } else if (&module == BlockNbtKeys::instance()) {
             BlockNbtKeys::instance()->requestOpen();
+        } else if (&module == EntityNbtKeys::instance()) {
+            EntityNbtKeys::instance()->requestOpen();
         }
         // HudEditor: enabled IS its window-open flag (onEnable closes
         // this GUI); nothing more to call.

@@ -464,6 +464,19 @@ namespace mc::game {
         std::uintptr_t circuitFlush{0};
         // Per-build offsets / signatures (71 defaults).
         TickFreezeOffsets tickFreeze;
+        // Entity NBT (2026-12-21): Actor save/load common
+        // functions, found via FallDistance/PortalCooldown/
+        // Invulnerable string xrefs (save writes them, load
+        // reads them; load is the Actor vtable entry present
+        // in every derived vtable). save(actor, CompoundTag*)
+        // fills the compound; load(actor, CompoundTag*,
+        // DataLoadHelper*) returns bool. 0 = unsupported.
+        // Write-back additionally needs dataLoadHelperVtable
+        // (71 only), so Preview/Education are display-only.
+        std::uintptr_t actorSave{0};
+        std::uintptr_t actorLoad{0};
+        const char* actorSaveSig{nullptr};
+        const char* actorLoadSig{nullptr};
 
         // CompoundTag clone:
         //   unique_ptr<CompoundTag>* fn(const CompoundTag* src,

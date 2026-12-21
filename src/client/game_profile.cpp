@@ -553,6 +553,14 @@ namespace mc::game {
             .circuitEvaluate            = 0x1420E9D80, // RVA 0x20e9d80
             .circuitUpdate              = 0x1420E9BF0, // RVA 0x20e9bf0
             .circuitFlush               = 0x1420EA5A0, // RVA 0x20ea5a0
+            .actorSave                  = 0x141BF1950, // RVA 0x1bf1950
+            .actorLoad                  = 0x141BF8920, // RVA 0x1bf8920
+            .actorSaveSig =
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC F8 04 00 00 "
+                "48 8D AC 24 80 00 00 00 0F 29 B5 60 04 00 00",
+            .actorLoadSig =
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC D8 01 00 00 "
+                "48 8D AC 24 80 00 00 00 44 0F 29 85 40 01 00 00",
             .compoundTagClone   = 0x143CA0950,   // RVA 0x3ca0950
             .dataLoadHelperVtable = 0x1503AB8C0, // RVA 0x103ab8c0
             .entitySpawn        = 0x142702810,   // RVA 0x2702810 (70: 0x26dd7f0)
@@ -840,6 +848,14 @@ namespace mc::game {
                     "55 56 48 83 EC 48 48 8D 6C 24 40 "
                     "48 C7 45 00 FE FF FF FF 48 89 CE 31 D2 E8 F3 F4 FF FF",
             },
+            .actorSave                  = 0x141DFFC40, // RVA 0x1dffc40
+            .actorLoad                  = 0x141E05400, // RVA 0x1e05400
+            .actorSaveSig =
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 58 05 00 00 "
+                "48 8D AC 24 80 00 00 00 0F 29 B5 C0 04 00 00",
+            .actorLoadSig =
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 38 02 00 00 "
+                "48 8D AC 24 80 00 00 00 44 0F 29 85 A0 01 00 00",
             .entitySpawn        = 0x143249220,   // RVA 0x3249220 (core)
             // CodeBuilder (2026-12-20, structural anchors: string/call
             // xrefs, .pdata boundaries, vtable offsets; byte-exact for
@@ -1132,6 +1148,14 @@ namespace mc::game {
                     "55 56 57 48 83 EC 40 48 8D 6C 24 40 "
                     "48 C7 45 F8 FE FF FF FF 48 89 CE 31 D2 E8 B2 F7 FF FF",
             },
+            .actorSave                  = 0x140472EB0, // RVA 0x472eb0
+            .actorLoad                  = 0x14047A330, // RVA 0x47a330
+            .actorSaveSig =
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 38 07 00 00 "
+                "48 8D AC 24 80 00 00 00 0F 29 B5 A0 06 00 00",
+            .actorLoadSig =
+                "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC D8 01 00 00 "
+                "48 8D AC 24 80 00 00 00 44 0F 29 85 40 01 00 00",
             .entitySpawn        = 0x1416B3210,   // RVA 0x16b3210 (core 0x16b3300)
             .inputFeed          = 0x14172A360,   // RVA 0x172a360
             .inputDeviceA       = 0x14F640CA8,   // RVA 0xf640ca8

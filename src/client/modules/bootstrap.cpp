@@ -15,6 +15,7 @@
 #include "hud_editor.hpp"
 #include "itemlist_module.hpp"
 #include "blocknbtkeys_module.hpp"
+#include "entitynbtkeys_module.hpp"
 #include "nbtkeys_module.hpp"
 #include "module.hpp"
 #include "photo_module.hpp"
@@ -47,6 +48,7 @@ namespace mc::modules {
         auto* entities = mgr.add<EntityList>();
         auto* nbtkeys = mgr.add<NbtKeys>();  // Visual: held-item NBT keys
         auto* blocknbtkeys = mgr.add<BlockNbtKeys>();  // Visual: block BE keys
+        auto* entitynbtkeys = mgr.add<EntityNbtKeys>();  // Visual: entity NBT
 
         // ---- the EXISTING Moonlit operations, as ClickGui rows.
         //      Each row enqueues its command for the worker thread and turns
@@ -60,8 +62,8 @@ namespace mc::modules {
         // World: custom flat-world layers (default OFF; editor in the
         // settings-window expansion, 1.26.71.01 only).
         mgr.add<FlatLayers>();
-        // World: tick freeze / single-step (default OFF, prototype,
-        // 1.26.71.01 only; inert + auto-OFF elsewhere).
+        // World: tick freeze / single-step (default OFF; Preview full,
+        // Education partial, inert + auto-OFF elsewhere).
         mgr.add<TickFreeze>();
         // World: pass the Education/Code Builder gates in a normal
         // world (/agent, /codebuilder). Default OFF. On Education
@@ -87,6 +89,7 @@ namespace mc::modules {
         entities->setEnabled(true);
         nbtkeys->setEnabled(true);
         blocknbtkeys->setEnabled(true);
+        entitynbtkeys->setEnabled(true);
         (void)gui;
 
         // Restore the saved module states/settings (MoonlitConfig.txt

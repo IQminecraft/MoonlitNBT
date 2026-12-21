@@ -14,6 +14,7 @@
 #include "../modules/hud_editor.hpp"
 #include "../modules/itemlist_module.hpp"
 #include "../modules/blocknbtkeys_module.hpp"
+#include "../modules/entitynbtkeys_module.hpp"
 #include "../modules/nbtkeys_module.hpp"
 #include "../modules/flatlayers_module.hpp"
 #include "../modules/module.hpp"
@@ -617,6 +618,8 @@ namespace mc::renderbridge {
             if (nbtkeys && nbtkeys->isOpen()) return true;
             auto* block = modules::BlockNbtKeys::instance();
             if (block && block->isOpen()) return true;
+            auto* entity = modules::EntityNbtKeys::instance();
+            if (entity && entity->isOpen()) return true;
             // The HUD editor is a window like the others. It was missing
             // here, so opening it (which closes the ClickGui) read as "no
             // UI open" and the bridge grabbed the cursor back, restored
@@ -733,6 +736,12 @@ namespace mc::renderbridge {
                     }
                 }
                 if (!consumed) {
+                    if (auto* entity = modules::EntityNbtKeys::instance();
+                        entity && entity->handleKey(vk)) {
+                        consumed = true;
+                    }
+                }
+                if (!consumed) {
                     // Esc closes the HUD editor (its handleKey was never
                     // called before, so Esc did nothing there).
                     if (auto* editor = modules::HudEditor::instance();
@@ -780,6 +789,10 @@ namespace mc::renderbridge {
                 if (auto* block = modules::BlockNbtKeys::instance();
                     block && block->enabled()) {
                     (void)block->handleChar(cp);
+                }
+                if (auto* entity = modules::EntityNbtKeys::instance();
+                    entity && entity->enabled()) {
+                    (void)entity->handleChar(cp);
                 }
                 if (auto* flat = modules::FlatLayers::instance();
                     flat && flat->textEditing()) {
@@ -1019,6 +1032,11 @@ namespace mc::renderbridge {
                 block && block->isOpen()) {
                 block->closeWindow();
                 log::info("menu: ワールド外のため BlockNbtKeys UI を閉じました");
+            }
+            if (auto* entity = modules::EntityNbtKeys::instance();
+                entity && entity->isOpen()) {
+                entity->closeWindow();
+                log::info("menu: ワールド外のため EntityNbtKeys UI を閉じました");
             }
             if (gui && gui->isOpen()) {
                 gui->setEnabled(false);
@@ -1285,18 +1303,21 @@ namespace mc::renderbridge {
                 auto* entities = modules::EntityList::instance();
                 auto* nbtkeys = modules::NbtKeys::instance();
                 auto* block = modules::BlockNbtKeys::instance();
+                auto* entity = modules::EntityNbtKeys::instance();
                 auto* editor = modules::HudEditor::instance();
                 const bool guiWasOpen = gui && gui->isOpen();
                 const bool listWasOpen = list && list->isOpen();
                 const bool entitiesWasOpen = entities && entities->isOpen();
                 const bool nbtkeysWasOpen = nbtkeys && nbtkeys->isOpen();
                 const bool blockWasOpen = block && block->isOpen();
+                const bool entityWasOpen = entity && entity->isOpen();
                 const bool editorWasOpen = editor && editor->isOpen();
                 if (guiWasOpen) gui->setEnabled(false);
                 if (listWasOpen) list->requestClose();
                 if (entitiesWasOpen) entities->requestClose();
                 if (nbtkeysWasOpen) nbtkeys->requestClose();
                 if (blockWasOpen) block->requestClose();
+                if (entityWasOpen) entity->requestClose();
                 if (editorWasOpen) editor->setEnabled(false);
                 log::info("ui: ゲームが前面でなくなったため UI を閉じます "
                           "(ClickGui={}, Items={}, Entities={}, NbtKeys={}, "
