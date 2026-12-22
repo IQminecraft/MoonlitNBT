@@ -190,12 +190,46 @@ namespace mc::inputhook {
             }
         }
 
+        // Modifier state tracked from the hook events themselves.
+        // While our UI owns the keyboard every key -- Shift included --
+        // is swallowed (return 1) so the game does not sneak, and a
+        // swallowed modifier does not reliably show up in
+        // GetAsyncKeyState by the time the next key arrives: live
+        // 2026-12-22, Shift+\\ still typed '\\' instead of '_'.
+        // The hook sees the physical down/up either way, so record it
+        // there and OR with the async state (covers a modifier already
+        // held before inject / before the UI opened).
+        std::atomic<int> g_shiftKeys{0};  // 1=L 2=R 4=generic
+        std::atomic<int> g_ctrlKeys{0};
+
+        void noteModifier(DWORD vk, bool isDown) {
+            int bit = 0;
+            std::atomic<int>* keys = nullptr;
+            switch (vk) {
+            case VK_LSHIFT:   bit = 1; keys = &g_shiftKeys; break;
+            case VK_RSHIFT:   bit = 2; keys = &g_shiftKeys; break;
+            case VK_SHIFT:    bit = 4; keys = &g_shiftKeys; break;
+            case VK_LCONTROL: bit = 1; keys = &g_ctrlKeys; break;
+            case VK_RCONTROL: bit = 2; keys = &g_ctrlKeys; break;
+            case VK_CONTROL:  bit = 4; keys = &g_ctrlKeys; break;
+            default: return;
+            }
+            if (isDown) keys->fetch_or(bit);
+            else keys->fetch_and(~bit);
+        }
+
         bool shiftDown() {
-            return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            return g_shiftKeys.load() != 0 ||
+                   (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         }
 
         bool ctrlDown() {
-            return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            return g_ctrlKeys.load() != 0 ||
+                   (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         }
 
         // Retained only so an accidentally-queued close request is visibly dropped
@@ -354,6 +388,9 @@ namespace mc::inputhook {
             const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
             const DWORD vk = kb->vkCode;
             const bool isDown = (wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN);
+            // Track modifiers even for key-up / non-foreground events so
+            // the state can never stick after a release outside the game.
+            noteModifier(vk, isDown);
 
             // Count every key so `status()` can prove the hook is alive, but do NOT
             // log them: the first 12 keys used to be logged for diagnosis, and that
