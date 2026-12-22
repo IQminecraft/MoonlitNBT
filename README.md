@@ -53,6 +53,7 @@ Preview / Education 向けの今回追加分は実機未確認です。
 - フェンスゲート類だけアイテム一覧でアイコンが表示されません（付与はできます）
 - 対応していないビルドではフックを設置せず、画面に1行出して停止します。F10 / `.eject` で解放して再注入できます
 
-## 技術者向け
+## 技術者の方はコチラ
 
-内部仕様・解析結果は [TECHNICAL.md](TECHNICAL.md) と、解析まとめサイト [mc-analysis](https://mc-analysis.topaz-gymnast-5d1.workers.dev) を参照してください。
+内部構造・仕組み・ファイル構成は [TECHNICAL.md](TECHNICAL.md) へどうぞ。
+解析まとめサイト [mc-analysis](https://mc-analysis.topaz-gymnast-5d1.workers.dev) もあります。

@@ -46,3 +46,6 @@ msg.txt
 
 # Local documentation (not published)
 docs/
+
+# Native analysis exe: distributed as a GitHub Release asset (see native/README.md)
+/native/**/*.exe
