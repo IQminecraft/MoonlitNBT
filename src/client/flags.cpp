@@ -77,7 +77,8 @@ namespace mc::flags {
                 else if (key == "markerfill") g_flags.markerFill = (n != 0);
                 else if (key == "textapi") g_flags.textApi = (n == 4 ? 4 : 5);
                 else if (key == "sendhook") g_flags.sendHook = (n <= 0 ? 0 : (n >= 2 ? 2 : 1));
-                else if (key == "boxscan") g_flags.boxScan = (n != 0);
+                // boxscan was removed in v1.1.0 (heap scan); the key
+                // is ignored if an old MoonlitFlags.txt still has it.
                 else if (key == "itemicon") g_flags.itemIcon = (n <= 0 ? 0 : (n >= 2 ? 2 : 1));
                 else if (key == "perf") g_flags.perf = (n != 0);
                 
@@ -102,7 +103,6 @@ namespace mc::flags {
                " markerfill=" + (f.markerFill ? "1" : "0") +
                " textapi=" + std::to_string(f.textApi) +
                " sendhook=" + std::to_string(f.sendHook) +
-               " boxscan=" + (f.boxScan ? "1" : "0") +
                " itemicon=" + std::to_string(f.itemIcon) +
                " perf=" + (f.perf ? "1" : "0") +
                " (" + g_source + ")";

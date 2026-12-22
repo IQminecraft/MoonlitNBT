@@ -76,87 +76,8 @@ int main() {
         }
     }
 
-    // ---------------------------------------------------------------- 4
-    std::printf("\n[4] heapRegions must not fault and must be sane\n");
-    {
-        const auto regions = mc::mem::heapRegions(0x1000);
-        std::size_t total = 0;
-        for (const auto& r : regions) {
-            total += r.size;
-            if (r.base == nullptr || r.size < 0x1000) {
-                check(false, "region has sane base/size");
-                break;
-            }
-        }
-        check(!regions.empty(), "found at least one private heap region");
-        std::printf("        %zu regions, %.1f MB total\n",
-                    regions.size(), static_cast<double>(total) / 1048576.0);
-    }
-
-    // ---------------------------------------------------------------- 5
-    std::printf("\n[5] findObjectsWithVtable on a bogus vtable must not crash\n");
-    {
-        mc::mem::ScanBudget budget;
-        budget.maxBytes = 8ull * 1024 * 1024;   // keep the test quick
-        budget.maxHits = 4;
-        const auto hits = mc::mem::findObjectsWithVtable(0xDEADBEEF0000ull, budget);
-        std::printf("        hits=%zu\n", hits.size());
-        for (std::size_t i = 0; i < hits.size() && i < 4; ++i) {
-            std::printf("          @%p -> vtable=%p\n",
-                        static_cast<void*>(hits[i].address),
-                        static_cast<void*>(hits[i].vtable));
-        }
-        // The real requirement is "did not crash". A hit means that exact qword
-        // genuinely exists somewhere in the heap, which is possible for poison
-        // constants but should be rare.
-        check(hits.size() <= budget.maxHits, "scan honoured its hit budget");
-    }
-
-    // ---------------------------------------------------------------- 6
-    std::printf("\n[6] hexDump on an unreadable pointer must not crash\n");
-    {
-        const std::string s = mc::mem::hexDump(reinterpret_cast<void*>(0x1), 0x40);
-        check(!s.empty(), "hexDump returned a message");
-    }
-
-    // ---------------------------------------------------------------- 7
-    std::printf("\n[7] a range scan returns hits for the WHOLE range\n");
-    {
-        // Two distinct vtable-shaped values live in one page. The old
-        // implementation kept only hits equal to `lo`, so the second value was
-        // silently lost (and a wide range was enumerated for nothing).
-        auto* page = static_cast<std::uintptr_t*>(
-            VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        if (!page) {
-            check(false, "VirtualAlloc for the range-scan page");
-        } else {
-            constexpr std::uintptr_t lo = 0x7A5F00001234ull;
-            constexpr std::uintptr_t hi = lo + 2;
-            page[0] = lo;
-            page[1] = lo + 1;
-            page[2] = 0;
-
-            mc::mem::ScanBudget budget;
-            budget.maxBytes = 64ull * 1024 * 1024;   // the page is examined early
-            budget.maxHits = 32;
-            const auto hits = mc::mem::findObjectsWithVtableIn(lo, hi, budget);
-
-            bool sawLo = false;
-            bool sawHi = false;
-            for (const auto& h : hits) {
-                if (h.address < reinterpret_cast<void*>(page) ||
-                    h.address >= reinterpret_cast<void*>(page + 0x1000 / sizeof(*page))) {
-                    continue;
-                }
-                const auto v = reinterpret_cast<std::uintptr_t>(h.vtable);
-                if (v == lo) sawLo = true;
-                if (v == lo + 1) sawHi = true;
-            }
-            check(sawLo, "the lo end of the range is reported");
-            check(sawHi, "the hi-1 end of the range is reported (was dropped)");
-            VirtualFree(page, 0, MEM_RELEASE);
-        }
-    }
+    // Sections [4]-[7] tested the heap vtable scan / hexDump, removed
+    // in v1.1.0 along with the scan itself.
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

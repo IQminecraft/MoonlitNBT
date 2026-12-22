@@ -284,6 +284,11 @@ namespace mc::modules {
         setDispatchWhenDisabled(true);
         setRequiresWorld(true);
         setPressToOpen(true);
+        // Authoritative write-back needs the ServerPlayer capture:
+        // immediate when injected before world entry (ctor), otherwise
+        // captured on the first block placement / entity attack /
+        // interact (no heap scan since v1.1.0).
+        setPreWorldBadge("*INJECT BEFORE WORLD OR ACT ONCE");
         g_instance = this;
     }
 

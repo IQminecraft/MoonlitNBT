@@ -10,6 +10,7 @@
 #include "codebuilder_webview.hpp"
 #include "game.hpp"
 #include "item_finder.hpp"
+#include "player.hpp"
 #include <cstdint>
 #include <cstring>
 
@@ -42,19 +43,48 @@ namespace mc::suppress {
         bool            g_installed{false};
         UseItemOnGate   g_useItemOnGate{nullptr};
 
-        // The detours deliberately take no parameters: they never call the
-        // original (the hook is only enabled while the UI owns the input), so the
-        // argument list does not have to match. Only the RETURN value matters.
-        bool detourAttack() {
-            g_blocked.fetch_add(1, std::memory_order_relaxed);
-            g_hitAttack.fetch_add(1, std::memory_order_relaxed);
-            return false;
+        // attack / slot14 are ALWAYS enabled (v1.1.0): they are the
+        // scan-free ServerPlayer capture path. The integrated server
+        // calls the same GameMode bodies with the ServerPlayer's
+        // GameMode (ItemUseOnActor dispatch: slot+0x70 interact /
+        // slot+0x78 attack, rcx=*(player+0xae0)), so offering
+        // GameMode+0x08 to player::observeAuthoritativeGameMode
+        // captures the authoritative player on the first entity
+        // attack/interact after a post-entry inject. Client calls
+        // offer the LocalPlayer and are rejected by vtable.
+        //
+        // ABI (71 verified 2026-12-22, findings-heap-scan-removal):
+        // attack body (sig target) is (GameMode*, Actor* target,
+        // uint8 flag, Vec3* click); the vtable slot15 wrapper sets
+        // flag=1. slot14 is (GameMode*, Actor* target, Vec3* click,
+        // uint8). Both return bool in al and take no stack args, so
+        // forwarding the four register qwords verbatim is exact.
+        // While a UI owns the input they suppress instead (return
+        // false, original not called) as before.
+        bool detourAttack(void* gameMode, void* target,
+                          std::uintptr_t flag, void* click) {
+            if (g_active.load(std::memory_order_relaxed)) {
+                g_blocked.fetch_add(1, std::memory_order_relaxed);
+                g_hitAttack.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+            player::observeAuthoritativeGameMode(
+                gameMode, "GameMode::attack");
+            return g_attack->callOriginal<bool>(gameMode, target, flag,
+                                                click);
         }
 
-        bool detourSlot14() {
-            g_blocked.fetch_add(1, std::memory_order_relaxed);
-            g_hitSlot14.fetch_add(1, std::memory_order_relaxed);
-            return false;
+        bool detourSlot14(void* gameMode, void* target, void* click,
+                          std::uintptr_t flag) {
+            if (g_active.load(std::memory_order_relaxed)) {
+                g_blocked.fetch_add(1, std::memory_order_relaxed);
+                g_hitSlot14.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+            player::observeAuthoritativeGameMode(
+                gameMode, "GameMode::slot14");
+            return g_slot14->callOriginal<bool>(gameMode, target, click,
+                                                flag);
         }
 
         // Right-click placement / interaction (GameMode vtable slot13).
@@ -80,6 +110,11 @@ namespace mc::suppress {
                 if (out) *out = 0;
                 return out;
             }
+            // Scan-free ServerPlayer capture (v1.1.0): the server
+            // validates placement through the same GameMode body, so
+            // a post-entry inject captures on first block placement.
+            player::observeAuthoritativeGameMode(
+                self, "GameMode::useItemOn");
             // Capture before the call: placement may consume it.
             std::string itemId;
             int aux = 0;
@@ -181,10 +216,10 @@ namespace mc::suppress {
         }
 
         void applyToAll(bool on) {
-            // useItemOn stays enabled (BlockPlaced source; it
-            // suppresses itself while g_active).
-            hook::FuncHook* all[] = {g_attack, g_slot14,
-                                     g_startDestroy, g_continueDestroy,
+            // useItemOn / attack / slot14 stay enabled (BlockPlaced
+            // source + ServerPlayer capture; they suppress themselves
+            // while g_active).
+            hook::FuncHook* all[] = {g_startDestroy, g_continueDestroy,
                                      g_swing, g_hotbar, g_slot};
             if (hook::FuncHook::setEnabledBatch(all, on)) return;
             // Batch refused: fall back to individual toggles so one bad
@@ -260,11 +295,15 @@ namespace mc::suppress {
                          reinterpret_cast<void*>(&detourSlot));
         probeAll();
         if (g_useItemOn) g_useItemOn->enable();
+        if (g_attack) g_attack->enable();
+        if (g_slot14) g_slot14->enable();
         const int ok = (g_attack ? 1 : 0) + (g_slot14 ? 1 : 0) +
                        (g_useItemOn ? 1 : 0) + (g_startDestroy ? 1 : 0) +
                        (g_continueDestroy ? 1 : 0) + (g_swing ? 1 : 0) +
                        (g_hotbar ? 1 : 0) + (g_slot ? 1 : 0);
-        log::info("suppress: {}/8 本のフックを設置しました (UI表示中のみ有効)", ok);
+        log::info("suppress: {}/8 本のフックを設置しました "
+                  "(useItemOn/attack/slot14は常時有効=権威捕捉、他はUI表示中のみ)",
+                  ok);
         return g_attack != nullptr;
     }
 

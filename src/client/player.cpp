@@ -3,7 +3,6 @@
 //
 #include "player.hpp"
 
-#include "../core/heap.hpp"
 #include "../core/hooks.hpp"
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
@@ -24,8 +23,9 @@ namespace mc::player {
 
         // The player pointer is read from the game thread (CI slot, every
         // frame) and from the worker (commands, give). It is therefore atomic;
-        // g_mutex only serialises the heap scan and its bookkeeping, so the game
-        // thread NEVER waits behind a 5-second scan.
+        // g_mutex only serialises cache validation / inventory reads.
+        // No heap scan exists any more (v1.1.0): resolution is the CI slot
+        // for LocalPlayer and ctor/event capture for ServerPlayer.
         std::atomic<void*> g_player{nullptr};
         // The authoritative (integrated-server) Player, captured by the
         // ServerPlayer constructor hook. Kept apart from g_player on purpose:
@@ -73,51 +73,16 @@ namespace mc::player {
             return result;
         }
 
-        // Bumped by reset(). A scan that started before the reset must not
-        // publish its result afterwards: that would resurrect the player of the
+        // Bumped by reset(). A CI read that started before the reset must
+        // not publish afterwards: that would resurrect the player of the
         // previous world right after the caches were dropped.
         std::atomic<std::uint64_t> g_generation{0};
         std::mutex g_mutex;
         bool       g_checked{false};
         bool       g_ok{false};
 
-        // A failed scan costs ~5 s over the heap. "Not in a world yet" is
-        // remembered for a few seconds instead of being retried on every
-        // command, which is what made a first `.give` feel like a hang.
-        constexpr std::uint64_t kScanRetryMs = 5000;
-        std::uint64_t g_lastScanMs{};
-        bool          g_scanFailed{false};
-
         // Calls a virtual on an object. `slot` is in qwords.
         using GetItemFn = void* (*)(void* self);
-
-        // The memory region that holds this thread's stack.
-        //
-        // The heap scan walks every readable PRIVATE page, and the stack is one
-        // of them. Our own frame contains the vtable addresses being searched
-        // for, so the stack ALWAYS yields false hits; skipping it by region (not
-        // by individual address) also removes the frames of our callers.
-        struct StackBounds {
-            const std::uint8_t* lo{};
-            const std::uint8_t* hi{};
-            [[nodiscard]] bool contains(const void* p) const noexcept {
-                const auto* a = static_cast<const std::uint8_t*>(p);
-                return lo && a >= lo && a < hi;
-            }
-        };
-
-        StackBounds thisStackRegion() {
-            // A local's address is inside the stack; VirtualQuery tells us where
-            // that region starts and how big it is.
-            std::uint8_t probe = 0;
-            MEMORY_BASIC_INFORMATION mbi{};
-            if (VirtualQuery(&probe, &mbi, sizeof(mbi)) != sizeof(mbi) ||
-                !mbi.BaseAddress || mbi.State != MEM_COMMIT) {
-                return {};
-            }
-            const auto* base = static_cast<const std::uint8_t*>(mbi.BaseAddress);
-            return {base, base + mbi.RegionSize};
-        }
 
         // Sanity-checks that `p` plausibly points at an ItemStack:
         //   * readable
@@ -138,9 +103,8 @@ namespace mc::player {
         }
 
         // Verifies the build before anything is called: slot 77 of every known
-        // vtable must hold a real function inside the module. This is what makes
-        // scanning safe -- an unexpected build is refused instead of calling a
-        // garbage address.
+        // vtable must hold a real function inside the module. An unexpected
+        // build is refused instead of calling a garbage address.
         bool verifyChain() {
             int good = 0;
             for (const auto fileVa : game::P().localPlayerVtables) {
@@ -175,17 +139,8 @@ namespace mc::player {
             return true;
         }
 
-        // Runtime addresses of every known LocalPlayer vtable.
-        //
-        // These MUST be base+RVA. An earlier version passed the FILE VAs
-        // (0x14F0C57D0 / 0x14EFF8DD0) straight to the scanner, which compares
-        // heap qwords literally. No object in the process ever holds a file VA,
-        // so every "hit" was one of our OWN copies of those two constants -- a
-        // `std::vector` in this very function plus spilled registers on the
-        // stack -- and the slot-77 read then dereferenced 0x14F0C57D0 as if it
-        // were a live pointer, failed `isReadable`, and produced `called=0` for
-        // every candidate. The dump proved it: candidate[2] read back
-        // `000000014F0C57D0` where a live vtable pointer belongs.
+        // Runtime addresses of every known LocalPlayer vtable (base+RVA;
+        // the profile stores file VAs, which no live object ever holds).
         std::vector<std::uintptr_t> runtimeVtables() {
             std::vector<std::uintptr_t> out;
             for (const std::uintptr_t fileVa : game::P().localPlayerVtables) {
@@ -225,9 +180,7 @@ namespace mc::player {
 
         // Structural proof that `obj` is a live LocalPlayer.
         //
-        // This is deliberately checked BEFORE any virtual call. The scan also
-        // sees our own data (any qword holding a vtable address matches), and
-        // calling slot 77 on a vector buffer would jump into who-knows-where.
+        // This is deliberately checked BEFORE any virtual call.
         // The chain below is the same one `getSelectedItem` itself walks, so a
         // candidate that passes it is a player in every way the call needs:
         //   obj+0x5E0 -> proxy ; proxy+0xB0 flag ; proxy+0xB8 inventory ;
@@ -319,181 +272,11 @@ namespace mc::player {
             return true;
         }
 
-        // Finds the live player by scanning the heap for its vtable.
-        //
-        // `publish` false returns the result through `playerOut` without
-        // publishing it (used when a caller only wants to probe the scan).
-        void* findPlayer(bool publish, void** playerOut) {
-            // A reset during the (multi-second) walk means the result belongs to
-            // the previous world; it must not be published.
-            const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
-            const std::vector<std::uintptr_t> vtables = runtimeVtables();
-            if (vtables.empty()) {
-                log::error("player: LocalPlayer の vtable アドレスを解決できません");
-                return nullptr;
-            }
-            for (const auto v : vtables) {
-                log::info("player: vtable 実行時アドレス {:p}",
-                          reinterpret_cast<const void*>(v));
-            }
-
-            mem::installGuard();
-
-            mem::ScanBudget budget;
-            // NO byte budget: the earlier 512 MB cap was actively harmful.
-            // `findObjectsWithAnyVtable` examines the SMALLEST regions first, so
-            // the cap only ever covered small allocations while the player lives
-            // in one of the multi-hundred-MB arenas. The result was 33 candidates
-            // and not one real player ("no inventory proxy", "inventory vtable
-            // bad", ...). A full pass over ~2.2 GB costs roughly 5 s once per
-            // session -- the result is cached -- which is a fair price for
-            // actually finding the object.
-            budget.maxBytes = 0;
-            budget.maxHits = 20000;
-
-            const auto hits = mem::findObjectsWithAnyVtable(vtables, budget);
-            log::info("player: vtable ヒット {} 件", hits.size());
-
-            // This thread's own stack region, so stack false hits can be skipped.
-            StackBounds stack{thisStackRegion()};
-
-            std::size_t tried = 0;
-            std::size_t called = 0;
-
-            // A structurally valid candidate whose item is a static, in-module
-            // stack (the game's "empty hand" singleton). Kept only as a last
-            // resort so an empty hand still resolves to a player.
-            void* fallbackPlayer = nullptr;
-            void* fallbackItem = nullptr;
-
-            // Attempts one candidate. Returns the item when this is THE player.
-            auto consider = [&](const mem::VtableHit& h) -> void* {
-                void* obj = h.object;
-                if (!obj) return nullptr;
-                if (stack.contains(obj)) return nullptr;   // our own stack
-
-                ++tried;
-
-                if (tried <= 6) {
-                    std::uint8_t raw[0x20]{};
-                    std::string hex;
-                    if (mem::safeRead(obj, raw, sizeof(raw))) {
-                        for (std::size_t i = 0; i < sizeof(raw); i += 8) {
-                            hex += std::format("{:016X} ",
-                                               *reinterpret_cast<const std::uint64_t*>(raw + i));
-                        }
-                    }
-                    log::info("player: 候補[{}] obj={:p} vt={:p} raw[ {}]", tried, obj,
-                              static_cast<void*>(h.vtable), hex);
-                }
-
-                // Structural proof before any virtual call (see looksLikePlayer).
-                void* proxy = nullptr;
-                void* inventory = nullptr;
-                int slot = -1;
-                std::string why;
-                if (!looksLikePlayer(obj, vtables, &why, &proxy, &inventory, &slot)) {
-                    if (tried <= 6) {
-                        log::info("player: 候補[{}] 不採用: {}", tried, why);
-                    }
-                    return nullptr;
-                }
-
-                void** vt = nullptr;
-                if (!mem::safeRead(obj, &vt, sizeof(vt)) || !vt) return nullptr;
-                GetItemFn fn = nullptr;
-                if (!mem::safeRead(vt + game::P().slotGetSelectedItem, &fn,
-                                   sizeof(fn))) {
-                    return nullptr;
-                }
-                if (!fn || !mem::inMainModule(reinterpret_cast<const void*>(fn))) {
-                    return nullptr;
-                }
-
-                ++called;
-                const auto vtRva = reinterpret_cast<std::uintptr_t>(vt) -
-                                   reinterpret_cast<std::uintptr_t>(
-                                       mem::mainModule().base);
-                log::info("player: 候補[{}/{}] obj={:p} vtable={:p} RVA={:#x} "
-                          "proxy={:p} inventory={:p} slot={} fn={:p}",
-                          called, hits.size(), obj, static_cast<void*>(vt), vtRva,
-                          proxy, inventory, slot,
-                          reinterpret_cast<const void*>(fn));
-
-                void* item = fn(obj);
-                if (!item) return nullptr;
-
-                // A REAL ItemStack is heap-allocated. `getSelectedItem` returns
-                // the game's static empty stack (inside .data) for an empty hand,
-                // and a base-table object with a perfectly plausible proxy chain
-                // exists that always returns exactly that. Accepting it made F6
-                // save "{Count:0b,Damage:0s,WasPickedUp:0b}" from a player who was
-                // visibly holding an enchanted pickaxe -- right after a
-                // re-injection, which is what exposed it.
-                const bool heapItem = !mem::inMainModule(item);
-                log::info("player:   -> item={:p} (ItemStack={} heap={} inModule={})",
-                          item, looksLikeItemStack(item) ? "yes" : "no",
-                          heapItem ? "yes" : "no",
-                          mem::inMainModule(item) ? "yes" : "no");
-
-                if (looksLikeItemStack(item) && heapItem) {
-                    log::info("player: LocalPlayer を特定 {:p} (vtable {:p}) -> item {:p}",
-                              obj, static_cast<void*>(vt), item);
-                    if (playerOut) *playerOut = obj;
-                    if (publish &&
-                        generation == g_generation.load(std::memory_order_acquire)) {
-                        g_player.store(obj, std::memory_order_release);
-                    }
-                    // Return the ITEM, not the player. Returning `obj` here is a
-                    // bug that has already cost one game process: the caller
-                    // passed the player object to `saveLive`, which read its
-                    // fields as an ItemStack and faulted.
-                    return item;
-                }
-                if (!fallbackPlayer && looksLikeItemStack(item)) {
-                    fallbackPlayer = obj;
-                    fallbackItem = item;
-                }
-                return nullptr;
-            };
-
-            // Try each known vtable in profile order. The first entry is the
-            // concrete LocalPlayer table observed on a live player; the others
-            // are base tables / subclasses that also carry getSelectedItem at
-            // slot 77. Every candidate is structurally validated (see
-            // looksLikePlayer) before the virtual call, so an impostor is
-            // rejected instead of trusted.
-            for (const auto v : vtables) {
-                for (const auto& h : hits) {
-                    if (reinterpret_cast<std::uintptr_t>(h.vtable) != v) continue;
-                    if (void* item = consider(h)) return item;
-                }
-            }
-
-            if (fallbackPlayer) {
-                log::warn("player: 手持ちが空のため静的 ItemStack {:p} を使用します "
-                          "(player {:p})", fallbackItem, fallbackPlayer);
-                if (playerOut) *playerOut = fallbackPlayer;
-                if (publish &&
-                    generation == g_generation.load(std::memory_order_acquire)) {
-                    g_player.store(fallbackPlayer, std::memory_order_release);
-                }
-                return fallbackItem;
-            }
-
-            log::error("player: 適切な LocalPlayer が見つかりません (候補={} 呼び出し={})",
-                       tried, called);
-            return nullptr;
-        }
-
-        // The cache first, then the heap scan. Runs with g_mutex held, which is
-        // what serialises the scan; the cached pointer itself is atomic so the
-        // game thread never waits here.
-        //
-        // The CI slot (player::observeClientInstancePlayer, game thread) fills
-        // g_player without scanning, so the scan below is the fallback: it only
-        // runs when no instance has been observed yet (1.26.63.01, or before the
-        // first world frame).
+        // The CI-fed cache only. There is no heap-scan fallback: when the
+        // ClientInstance slot has not published a player (menu, or a build
+        // without a pinned CI vtable such as 1.26.63.01) resolution fails
+        // fast instead of walking ~2.2 GB. Runs with g_mutex held; the
+        // cached pointer itself is atomic so the game thread never waits.
         void* resolveLocked() {
             if (!g_checked) {
                 g_ok = verifyChain();
@@ -502,27 +285,19 @@ namespace mc::player {
             if (!g_ok) return nullptr;
 
             void* cached = g_player.load(std::memory_order_acquire);
-            if (cached) {
-                void* proxy = nullptr;
-                void* inventory = nullptr;
-                int slot = -1;
-                std::string why;
-                if (looksLikePlayer(cached, knownVtables(), &why, &proxy, &inventory,
-                                    &slot)) {
-                    return cached;
-                }
-                log::info("player: 保持していた LocalPlayer {:p} が無効になりました ({})",
-                          cached, why);
-                g_player.store(nullptr, std::memory_order_release);
+            if (!cached) return nullptr;
+            void* proxy = nullptr;
+            void* inventory = nullptr;
+            int slot = -1;
+            std::string why;
+            if (looksLikePlayer(cached, knownVtables(), &why, &proxy,
+                                &inventory, &slot)) {
+                return cached;
             }
-
-            const std::uint64_t now = GetTickCount64();
-            if (g_scanFailed && now - g_lastScanMs < kScanRetryMs) return nullptr;
-            g_lastScanMs = now;
-            (void)findPlayer(true, nullptr);
-            void* found = g_player.load(std::memory_order_acquire);
-            g_scanFailed = (found == nullptr);
-            return found;
+            log::info("player: 保持していた LocalPlayer {:p} が無効になりました ({})",
+                      cached, why);
+            g_player.store(nullptr, std::memory_order_release);
+            return nullptr;
         }
 
     } // namespace
@@ -556,7 +331,7 @@ namespace mc::player {
 
     void reset() {
         // Non-blocking on purpose: the render thread calls this on a world
-        // switch and must not wait behind a heap scan.
+        // switch.
         g_generation.fetch_add(1, std::memory_order_acq_rel);
         g_player.store(nullptr, std::memory_order_release);
         // Do NOT clear g_authPlayer here: the ServerPlayer ctor fires during
@@ -597,87 +372,84 @@ namespace mc::player {
         return true;
     }
 
-    namespace {
-        // Injecting after world entry means the ServerPlayer ctor already
-        // fired and nothing was captured, so give/nbt silently fell back to
-        // display-only (observed 2026-12-19 17:40). Recover by scanning the
-        // heap for the exact ServerPlayer vtable once; candidates must pass
-        // the same structural check as a captured player, plus the exact
-        // inventory vtable, and the result is cached in g_authPlayer.
-        std::mutex g_authScanMutex;
-        std::uint64_t g_authScanLastMs{};
-
-        void* scanAuthoritativePlayer() {
-            std::scoped_lock lock(g_authScanMutex);
-            if (void* p = g_authPlayer.load(std::memory_order_acquire)) {
-                return p;
-            }
-            const std::uint64_t now = GetTickCount64();
-            if (g_authScanLastMs && now - g_authScanLastMs < kScanRetryMs) {
-                return nullptr;
-            }
-            g_authScanLastMs = now;
-
-            const auto& prof = game::P();
-            void* vt = game::va(prof.serverPlayerVtable);
-            if (!vt) return nullptr;
-            mem::installGuard();
-            mem::ScanBudget budget;
-            budget.maxBytes = 0;
-            budget.maxHits = 20000;
-            const auto hits = mem::findObjectsWithVtable(
-                reinterpret_cast<std::uintptr_t>(vt), budget);
-            log::info("authplayer: 捕捉なしのためヒープスキャン (候補 {} 件)",
-                      hits.size());
-
-            StackBounds stack{thisStackRegion()};
-            void* found = nullptr;
-            std::size_t valid = 0;
-            for (const auto& h : hits) {
-                void* obj = h.object;
-                if (!obj || stack.contains(obj)) continue;
-                if (obj == instance::localPlayer()) continue;
-                if (!validPlayer(obj)) continue;
-                // Exact inventory vtable, on top of validPlayer's chain.
-                void* proxy = nullptr;
-                void* inventory = nullptr;
-                const auto* b = static_cast<const std::uint8_t*>(obj);
-                if (!mem::safeRead(b + prof.playerInventoryProxy, &proxy,
-                                   sizeof(proxy)) ||
-                    !proxy ||
-                    !mem::safeRead(static_cast<const std::uint8_t*>(proxy) +
-                                       prof.proxyInventory,
-                                   &inventory, sizeof(inventory)) ||
-                    !inventory) {
-                    continue;
-                }
-                void* invVt = nullptr;
-                if (!mem::safeRead(inventory, &invVt, sizeof(invVt)) ||
-                    invVt != game::va(prof.inventoryVtable)) {
-                    continue;
-                }
-                ++valid;
-                log::info("authplayer: スキャン候補 {:p} (検証OK)", obj);
-                if (!found) found = obj;
-            }
-            if (valid != 1) {
-                log::warn("authplayer: スキャンで一意に特定できません "
-                          "(検証OK {} 件)。ワールドに入り直してください",
-                          valid);
-                return nullptr;
-            }
-            g_authPlayer.store(found, std::memory_order_release);
-            log::info("authplayer: ServerPlayer をスキャンで特定しました {:p}",
-                      found);
-            return found;
+    void observeAuthoritativeCandidate(void* candidate,
+                                       const char* source) {
+        if (!candidate || !authoritativeAvailable()) return;
+        if (candidate == g_authPlayer.load(std::memory_order_acquire))
+            return;
+        if (candidate == instance::localPlayer()) return;
+        const auto& prof = game::P();
+        void* vt = nullptr;
+        if (!mem::isReadable(candidate, 0x10) ||
+            !mem::safeRead(candidate, &vt, sizeof(vt)) ||
+            vt != game::va(prof.serverPlayerVtable)) {
+            return;  // client-side player or something else: not ours
         }
-    } // namespace
+        if (!validPlayer(candidate)) return;
+        // Exact inventory vtable, on top of validPlayer's chain (the same
+        // proof the old heap scan required of its unique candidate).
+        void* proxy = nullptr;
+        void* inventory = nullptr;
+        const auto* b = static_cast<const std::uint8_t*>(candidate);
+        if (!mem::safeRead(b + prof.playerInventoryProxy, &proxy,
+                           sizeof(proxy)) ||
+            !proxy ||
+            !mem::safeRead(static_cast<const std::uint8_t*>(proxy) +
+                               prof.proxyInventory,
+                           &inventory, sizeof(inventory)) ||
+            !inventory) {
+            return;
+        }
+        void* invVt = nullptr;
+        if (!mem::safeRead(inventory, &invVt, sizeof(invVt)) ||
+            invVt != game::va(prof.inventoryVtable)) {
+            return;
+        }
+        void* previous =
+            g_authPlayer.exchange(candidate, std::memory_order_acq_rel);
+        if (previous != candidate) {
+            log::info("authplayer: ServerPlayer を捕捉しました {:p} ({})",
+                      candidate, source ? source : "event");
+        }
+    }
+
+    void observeAuthoritativeGameMode(void* gameMode,
+                                      const char* source) {
+        if (!gameMode) return;
+        // GameMode+0x08 is the owning Player (the GameMode::attack
+        // signature itself dereferences [rcx+8] then [rax+0x200]=Level).
+        // Client GameModes yield the LocalPlayer, which the candidate
+        // check rejects by vtable; server GameModes yield ServerPlayer.
+        void* player = nullptr;
+        if (!mem::safeRead(static_cast<const std::uint8_t*>(gameMode) + 8,
+                           &player, sizeof(player)) ||
+            !player) {
+            return;
+        }
+        observeAuthoritativeCandidate(player, source);
+    }
 
     void* authoritativePlayer() {
         if (!authoritativeAvailable()) return nullptr;
         void* p = g_authPlayer.load(std::memory_order_acquire);
-        if (!p) p = scanAuthoritativePlayer();
-        if (!p) return nullptr;
+        if (!p) {
+            // No scan fallback (v1.1.0). Capture happens at the ctor
+            // (inject before world entry) or on the first server-side
+            // GameMode/dispatch event after entry (block placement,
+            // entity attack/interact). Log the guidance at most once
+            // per 30 s so per-frame callers cannot flood the log.
+            static std::atomic<std::uint64_t> s_lastLogMs{0};
+            const std::uint64_t now = GetTickCount64();
+            std::uint64_t last = s_lastLogMs.load(std::memory_order_relaxed);
+            if (now - last >= 30000 &&
+                s_lastLogMs.compare_exchange_strong(
+                    last, now, std::memory_order_relaxed)) {
+                log::warn("authplayer: ServerPlayer 未捕捉です。ブロック設置/"
+                          "エンティティ攻撃・右クリックで捕捉します"
+                          "（入場前に注入すれば即時）");
+            }
+            return nullptr;
+        }
         const auto& prof = game::P();
         void* vt = nullptr;
         if (!mem::isReadable(p, 0x10) || !mem::safeRead(p, &vt, sizeof(vt)) ||
@@ -859,18 +631,18 @@ namespace mc::player {
         void* fromCi = instance::localPlayer();
 
         if (!fromCi) {
-            // No CI-based player (1.26.63.01, or not in a world yet). The heap
-            // scan remains the fallback; log the transition once.
+            // No CI-based player (1.26.63.01, or not in a world yet).
+            // There is no scan fallback; log the transition once.
             static bool s_reported = false;
             if (!s_reported) {
                 s_reported = true;
                 log::info("player: CI slot の LocalPlayer は未取得 "
-                          "(ヒープ走査フォールバックを使用)");
+                          "(走査フォールバックはありません)");
             }
             return;
         }
 
-        // No lock: the game thread must never wait for a running scan.
+        // No lock: the game thread must not wait on the worker.
         const std::uint64_t generation =
             g_generation.load(std::memory_order_acquire);
         void* current = g_player.load(std::memory_order_acquire);
@@ -891,7 +663,7 @@ namespace mc::player {
         }
 
         if (current) {
-            log::warn("player: CI slot={:p} と走査キャッシュ={:p} が不一致。"
+            log::warn("player: CI slot={:p} と保持中={:p} が不一致。"
                       "CI slot を採用します", fromCi, current);
         } else {
             log::info("player: CI slot から LocalPlayer={:p} を採用しました", fromCi);

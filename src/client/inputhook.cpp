@@ -269,40 +269,13 @@ namespace mc::inputhook {
                 return CallNextHookEx(g_hook, code, wparam, lparam);
             }
 
-            // TWO SOURCES, AND EITHER ONE IS ENOUGH.
-            //
-            // `g_pending` is what this hook watched the player type. The box is
-            // what the game will actually send. Neither is trustworthy alone:
-            //
-            //   * the accumulation only starts once the hook has SEEN the key that
-            //     opened the chat, so a chat opened another way (the on-screen
-            //     button, a different key, an IME, a paste that arrived before the
-            //     box was noticed) leaves it empty;
-            //   * the box is located by scanning the heap, and that search cannot
-            //     always single the real box out. When it cannot, the client holds
-            //     NO box at all (see chatinput::ensureBoxObject), so there is no
-            //     wrong string to mistake for the truth.
-            //
-            // The decision is therefore the UNION: if EITHER source is a client
-            // command, the keystroke is swallowed. That is deliberately one-sided.
-            // Failing to intercept is a real leak -- the line reaches the server --
-            // while over-intercepting a line that starts with our own prefix costs
-            // nothing, because `.nbt` and `.eject` are names the client owns.
-            std::string fromBox;
-            const bool boxRead = chatinput::readBoxText(&fromBox);
-
-            std::string line;
-            if (boxRead && commands::isClientCommand(fromBox)) {
-                line = fromBox;
-            } else if (commands::isClientCommand(g_pending)) {
-                line = g_pending;
-            } else if (!fromBox.empty()) {
-                // Neither source is a command; the box is the better text to
-                // report, but nothing is swallowed here.
-                line = fromBox;
-            } else {
-                line = g_pending;
-            }
+            // The decision source is the text this hook watched being
+            // typed. (The chat-box heap scan that used to provide a
+            // second source was removed in v1.1.0; it was default-OFF
+            // and unresolvable on current builds, so this is the same
+            // behaviour those builds already had. The send detour is
+            // the other choke point where it resolves.)
+            const std::string line = g_pending;
 
             const bool ours = commands::isClientCommand(line);
 
@@ -310,8 +283,6 @@ namespace mc::inputhook {
             // reports what was actually seen rather than what was left after the
             // reset.
             const std::string typedSoFar = g_pending;
-            const bool fromBoxIsCommand = boxRead && commands::isClientCommand(fromBox);
-            const bool fromTypingIsCommand = commands::isClientCommand(typedSoFar);
 
             g_chatOpen = false;
             noteChatOpen(false);
@@ -322,47 +293,8 @@ namespace mc::inputhook {
                 // packet for this line; the chat is then closed to discard what was
                 // typed, and the command runs locally. Nothing can reach the server.
                 g_intercepted.fetch_add(1);
-                // Report BOTH raw sources, not just the verdict. The live failure
-                // this replaces was a run where the intercepted line was `.nbt` --
-                // the rest of `.nbt help` was missing -- and the log could not say
-                // whether the box or the accumulation had lost it.
-                log::info("[inputhook] 遮断して実行: '{}' (入力欄='{}' / 自前の記録='{}' / "
-                          "判定: 入力欄={} 記録={})",
-                          line, boxRead ? fromBox : std::string("(読めず)"), typedSoFar,
-                          fromBoxIsCommand, fromTypingIsCommand);
-                // THE SECOND HALF OF THE INTERCEPTION: EMPTY THE BOX.
-                //
-                // Swallowing the keystroke is NOT enough on this build. The game does
-                // not take its keyboard input from window messages -- it polls the key
-                // state directly -- so the swallowed Enter still looks pressed to it
-                // and it goes ahead and sends whatever the box holds. Live proof:
-                // `.nbt help` reached the integrated server (and came back as a real
-                // `<player> .nbt help` chat line) even though the hook had returned 1
-                // and logged 遮断して実行.
-                //
-                // Clearing the text is what actually stops the leak: the hook runs
-                // BEFORE the game reads the box, so it then has nothing to send.
-                // Only memory writes happen here (no input API, no I/O), which is
-                // what keeps this legal inside the callback.
-                //
-                // It is done unconditionally -- not only when the box happened to hold
-                // exactly the intercepted line -- because a command was recognised from
-                // the OTHER source and discarding the typed line is the intent. It is
-                // still skipped when no box is held at all, since writing into an
-                // unidentified object would corrupt some other widget.
-                if (chatinput::boxObjectKnown()) {
-                    if (!chatinput::clearBoxText()) {
-                        log::warn("[inputhook] 入力欄のテキストを消去できませんでした "
-                                  "(送信される可能性)");
-                    } else {
-                        log::info("[inputhook] 入力欄を空にしました (送信を止めるため)");
-                    }
-                } else {
-                    // No box means the only thing standing between this line and the
-                    // server is the swallowed keystroke, which this build ignores.
-                    log::warn("[inputhook] 入力欄が未特定のため消去できません "
-                              "('{}' が送信される可能性)", line);
-                }
+                log::info("[inputhook] 遮断して実行: '{}' (自前の記録='{}')",
+                          line, typedSoFar);
                 // DO NOT CLOSE THE CHAT HERE.
                 //
                 // An earlier version asked the worker to send Escape so the UI would

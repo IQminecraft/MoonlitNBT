@@ -7,7 +7,6 @@
 #include "../core/log.hpp"
 #include "../core/memory.hpp"
 #include "../core/msvc_string.hpp"
-#include "../core/perf.hpp"
 #include "game.hpp"
 #include "instance.hpp"
 #include "item_finder.hpp"
@@ -69,12 +68,9 @@ namespace mc::chat {
         using MsvcString = mc::msvc::String;
 
         std::atomic<void*> g_guiData{nullptr};
-        // Bumped by invalidate(): a scan started before it must not publish a
-        // GuiData pointer from the old instance.
-        std::atomic<std::uint64_t> g_generation{0};
-        std::atomic<std::uint64_t> g_lastScanFailMs{0};
         std::mutex         g_postMutex;
-        // Lines posted before GuiData was located (the scan is incremental now).
+        // Lines posted before GuiData was located; flushed by scanStep()
+        // once the CI route (or the validated cache hint) resolves it.
         std::vector<std::string> g_pending;
 
         // ------------------------------------------------------- GUI validation
@@ -177,148 +173,14 @@ namespace mc::chat {
             return true;
         }
 
-        // ------------------------------------------------------- window size
-        //
-        // The needle for the scan is the exact framebuffer size, which for this
-        // game equals the client area of its window. UWP hosts the surface in a
-        // window that belongs to our own process, so enumerating by PID works.
-        struct WindowSearch {
-            DWORD pid{};
-            int   bestW{};
-            int   bestH{};
-        };
-
-        BOOL CALLBACK findWindowProc(HWND hwnd, LPARAM param) {
-            auto* s = reinterpret_cast<WindowSearch*>(param);
-            DWORD pid = 0;
-            GetWindowThreadProcessId(hwnd, &pid);
-            if (pid != s->pid) return TRUE;
-            if (!IsWindowVisible(hwnd)) return TRUE;
-            RECT rc{};
-            if (!GetClientRect(hwnd, &rc)) return TRUE;
-            const int w = rc.right - rc.left;
-            const int h = rc.bottom - rc.top;
-            if (static_cast<long long>(w) * h > static_cast<long long>(s->bestW) * s->bestH) {
-                s->bestW = w;
-                s->bestH = h;
-            }
-            return TRUE;
-        }
-
-        bool clientSize(int* w, int* h) {
-            WindowSearch s{GetCurrentProcessId(), 0, 0};
-            EnumWindows(&findWindowProc, reinterpret_cast<LPARAM>(&s));
-            if (s.bestW <= 0 || s.bestH <= 0) return false;
-            *w = s.bestW;
-            *h = s.bestH;
-            return true;
-        }
-
-        // ------------------------------------------------------------- scan
-        //
-        // Walks committed private memory looking for the 8-byte float pair
-        // (width, height). The pair sits at GuiData+0x40, which is 8-byte
-        // aligned, so a qword walk is enough and runs at memcpy speed.
-        //
-        // The walk is INCREMENTAL: it used to run as one ~10 s call on the worker
-        // thread, which is the thread that also services chat commands, so every
-        // command issued right after injecting waited for it. `beginScan` only
-        // takes the snapshot and `scanStep` advances it within a time budget.
-        constexpr std::size_t kScanChunk = 512ull * 1024;  // was 4 MiB: one RPM copy per chunk
-
-        struct Scan {
-            bool                     active{};
-            std::vector<mem::HeapRegion> regions;
-            std::size_t              regionIdx{};
-            std::size_t              offset{};
-            std::uint64_t            needle{};
-            std::vector<std::uint8_t> buf;
-        };
-        Scan g_scan;
-
-        // Checks one already-read chunk. Returns the GuiData candidate or null.
-        void* scanChunk(const mem::HeapRegion& r, std::size_t off, std::size_t n) {
-            // Compare as qwords directly: `memcpy` per 8 bytes is not optimised
-            // away and made this scan take ~12 s over 2.4 GB. The chunk base is
-            // page-aligned, so the cast is aligned.
-            const auto* q = reinterpret_cast<const std::uint64_t*>(g_scan.buf.data());
-            const std::size_t qn = n / 8;
-            for (std::size_t i = 0; i < qn; ++i) {
-                auto* at = r.base + off + i * 8 - game::P().guiScreenSize;
-
-                // Fast path: the exact framebuffer size.
-                //
-                // Fallback: the client area and the render target are NOT always
-                // the same size (measured: a 2542x1351 client with a 2560x1369
-                // target), so a hit that merely looks like a screen-size float
-                // pair is accepted when the GuiData relation holds:
-                //     scaled(at+0x10) * scale(at+0x1C) == screen(at)
-                // This is the same relation tools/probe_live.py used to find
-                // GuiData from outside the process.
-                if (q[i] == g_scan.needle) {
-                    if (!looksLikeGuiData(at)) continue;
-                    return at;
-                }
-                float fw = 0.f, fh = 0.f;
-                std::memcpy(&fw, &q[i], 4);
-                std::memcpy(&fh, reinterpret_cast<const std::uint8_t*>(&q[i]) + 4, 4);
-                if (!(fw >= 320.f && fw <= 16384.f && fh >= 200.f && fh <= 16384.f)) {
-                    continue;
-                }
-                const auto* b = reinterpret_cast<const std::uint8_t*>(&q[i]);
-                float sx = 0.f, sy = 0.f, gs = 0.f, mult = 0.f;
-                if (!mem::isReadable(b + 0x24, 0x24)) continue;
-                std::memcpy(&sx, b + 0x10, 4);
-                std::memcpy(&sy, b + 0x14, 4);
-                std::memcpy(&gs, b + 0x1C, 4);
-                std::memcpy(&mult, b + 0x20, 4);
-                if (!(sx > 0.f && sy > 0.f && gs >= 0.4f && gs <= 16.f && mult >= 0.1f &&
-                      mult <= 16.f)) {
-                    continue;
-                }
-                if (std::abs(sx * gs - fw) > 1.5f || std::abs(sy * gs - fh) > 1.5f) {
-                    continue;
-                }
-                if (!looksLikeGuiData(at)) continue;
-                log::info("chat: GuiData をサイズ関係から特定 ({:.0f}x{:.0f})", fw, fh);
-                return at;
-            }
-            return nullptr;
-        }
-
-        // Snapshot for the incremental walk (no scanning here).
-        bool beginScan() {
-            if (g_scan.active) return true;
-            int w = 0, h = 0;
-            if (!clientSize(&w, &h)) {
-                log::warn("chat: 描画サイズを取得できません (窓が見つからない)");
-                return false;
-            }
-            float fw = static_cast<float>(w);
-            float fh = static_cast<float>(h);
-            std::uint32_t wb = 0, hb = 0;
-            std::memcpy(&wb, &fw, 4);
-            std::memcpy(&hb, &fh, 4);
-            g_scan.needle = (static_cast<std::uint64_t>(hb) << 32) |
-                            static_cast<std::uint64_t>(wb);
-            g_scan.regions = mem::heapRegions(0x1000);
-            g_scan.regionIdx = 0;
-            g_scan.offset = 0;
-            if (g_scan.buf.size() < kScanChunk) g_scan.buf.resize(kScanChunk);
-            g_scan.active = true;
-            log::info("chat: GuiData の走査を分割実行で開始します (画面 {}x{}, 領域 {} 件)",
-                      w, h, g_scan.regions.size());
-            return true;
-        }
-
         // ------------------------------------------------------------- cache
         //
-        // The full scan is a one-time cost, but that cost is paid on EVERY
-        // inject, and injection is the moment the player is waiting for the
-        // "injected" line. The address is therefore remembered in a small file
-        // beside this DLL. It is only ever a hint: `looksLikeGuiData` still
-        // validates it, so a stale (or hostile) value cannot make us write
-        // anywhere.
+        // Builds without a pinned CI route (1.26.63.01) used to heap-scan
+        // for GuiData; that walk is gone (v1.1.0). The only remaining
+        // route there is the address remembered in a small file beside
+        // this DLL. It is only ever a hint: `looksLikeGuiData` still
+        // validates it, so a stale (or hostile) value cannot make us
+        // write anywhere.
         std::wstring cachePath() {
             HMODULE self = nullptr;
             if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -352,21 +214,6 @@ namespace mc::chat {
             return reinterpret_cast<void*>(static_cast<std::uintptr_t>(v));
         }
 
-        void saveCached(void* p) {
-            const std::wstring path = cachePath();
-            if (path.empty()) return;
-            HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                   FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (f == INVALID_HANDLE_VALUE) return;
-            char buf[32]{};
-            const int n = std::snprintf(buf, sizeof(buf), "%llx",
-                                        static_cast<unsigned long long>(
-                                            reinterpret_cast<std::uintptr_t>(p)));
-            DWORD written = 0;
-            if (n > 0) WriteFile(f, buf, static_cast<DWORD>(n), &written, nullptr);
-            CloseHandle(f);
-        }
-
         bool ensureGuiData() {
             // Preferred path: the ClientInstance captured from the UI context
             // owns GuiData. Resolve it BEFORE trusting the cache, because a
@@ -385,33 +232,14 @@ namespace mc::chat {
             if (g && looksLikeGuiData(g)) return true;
             g_guiData.store(nullptr);
 
-            // A full heap scan costs several seconds, and GuiData lives for the
-            // lifetime of the process, so the address found last time is tried
-            // first. It is only a HINT: validation still runs above, and a stale
-            // address simply falls through to a fresh scan.
-            // loadCached() opens a file. ensureGuiData() runs on EVERY frame
-            // (refreshMetrics), so re-reading it while the scan is in flight
-            // was per-frame file I/O on the render thread. Read it once.
+            // No heap scan (v1.1.0): only the validated cache hint.
+            // loadCached() opens a file and ensureGuiData() runs on
+            // EVERY frame (refreshMetrics), so read it once.
             static void* s_cachedHint = loadCached();
             if (void* cached = s_cachedHint; cached && looksLikeGuiData(cached)) {
                 g_guiData.store(cached);
                 log::info("chat: 前回の GuiData={:p} を再利用します", cached);
                 return true;
-            }
-
-            // Start (or keep advancing) the incremental scan. It is driven by the
-            // worker loop with a small time budget, so a chat command issued right
-            // after injecting is not stuck behind a ~10 s walk.
-            // Do not restart a failed scan immediately: refreshMetrics calls
-            // this every frame, so a scan that finds nothing would otherwise
-            // re-walk the whole heap back-to-back forever (worker core pinned
-            // at scanStep budget/(budget+sleep), FPS ~20 in world).
-            if (!g_scan.active) {
-                const std::uint64_t now = GetTickCount64();
-                const std::uint64_t failed = g_lastScanFailMs.load();
-                if (failed == 0 || now - failed >= 30000) {
-                    if (!beginScan()) g_lastScanFailMs.store(now);
-                }
             }
             return false;
         }
@@ -549,7 +377,9 @@ namespace mc::chat {
         if (ok) {
             log::info("chat: クライアント専用チャット出力を利用できます ({})", status());
         } else {
-            log::warn("chat: GuiData を特定できませんでした。表示はオーバーレイを使います");
+            log::warn("chat: GuiData を特定できませんでした"
+                      "（走査は廃止・キャッシュヒントのみ）。"
+                      "表示はオーバーレイを使います");
         }
         return ok;
     }
@@ -560,9 +390,6 @@ namespace mc::chat {
     }
 
     void invalidate() {
-        // Bump the generation so a walk that is already in flight cannot publish
-        // the GuiData of the instance that just went away.
-        g_generation.fetch_add(1, std::memory_order_acq_rel);
         g_guiData.store(nullptr);
     }
 
@@ -575,9 +402,8 @@ namespace mc::chat {
         if (text.empty()) return false;
         std::scoped_lock lock(g_postMutex);
         if (!ensureGuiData()) {
-            // GuiData is still being located (incremental scan). Queue the line so
-            // nothing is lost and nothing blocks: it is flushed the moment the
-            // address is known.
+            // GuiData not located yet. Queue the line so nothing is
+            // lost and nothing blocks: flushed once it resolves.
             if (g_pending.size() >= 32) g_pending.erase(g_pending.begin());
             g_pending.push_back(text);
             return true;
@@ -614,76 +440,23 @@ namespace mc::chat {
     }
 
     bool scanPending() {
-        if (g_scan.active) return true;
-        if (!usesClientInstance()) return false;
-        // Flush pending lines only once GuiData is known. Resolution itself
-        // happens on the game thread (refreshMetrics -> guiDataAddress), so
-        // there is no reason to wake this worker every 4 ms while waiting.
+        // No heap walk any more (v1.1.0): this only reports queued
+        // lines that can now be flushed. Resolution itself happens
+        // on the game thread (refreshMetrics -> guiDataAddress).
         std::scoped_lock lock(g_postMutex);
         return !g_pending.empty() && g_guiData.load() != nullptr;
     }
 
     bool scanStep(std::uint64_t budgetUs) {
-        if (usesClientInstance()) {
-            (void)budgetUs;
-            if (!ensureGuiData()) return false;
-            std::vector<std::string> pending;
-            {
-                std::scoped_lock lock(g_postMutex);
-                pending.swap(g_pending);
-            }
-            for (const auto& line : pending) post(line);
-            return true;
+        (void)budgetUs;
+        if (!ensureGuiData()) return false;
+        std::vector<std::string> pending;
+        {
+            std::scoped_lock lock(g_postMutex);
+            pending.swap(g_pending);
         }
-        if (!g_scan.active) return false;
-        const std::uint64_t generation = g_generation.load(std::memory_order_acquire);
-        const std::uint64_t started = mc::perf::nowUs();
-        while (g_scan.regionIdx < g_scan.regions.size()) {
-            const auto& region = g_scan.regions[g_scan.regionIdx];
-            if (g_scan.offset >= region.size) {
-                ++g_scan.regionIdx;
-                g_scan.offset = 0;
-                continue;
-            }
-            const std::size_t n = (region.size - g_scan.offset < kScanChunk)
-                                      ? (region.size - g_scan.offset)
-                                      : kScanChunk;
-            void* hit = nullptr;
-            if (mem::safeRead(region.base + g_scan.offset, g_scan.buf.data(), n)) {
-                hit = scanChunk(region, g_scan.offset, n);
-            }
-            g_scan.offset += n;
-            if (hit) {
-                if (generation != g_generation.load(std::memory_order_acquire)) {
-                    // The instance was invalidated while this chunk was being
-                    // scanned; this hit belongs to the previous one.
-                    g_scan.active = false;
-                    g_scan.regions.clear();
-                    log::info("chat: 走査中に GuiData キャッシュが無効化されたため"
-                              "結果を破棄します");
-                    return false;
-                }
-                g_scan.active = false;
-                g_scan.regions.clear();
-                g_guiData.store(hit);
-                saveCached(hit);
-                log::info("chat: GuiData={:p} を特定しました (分割走査)", hit);
-                // Flush everything that was posted while the scan was running.
-                std::vector<std::string> pending;
-                {
-                    std::scoped_lock lock(g_postMutex);
-                    pending.swap(g_pending);
-                }
-                for (const auto& line : pending) post(line);
-                return true;
-            }
-            if (mc::perf::nowUs() - started >= budgetUs) return false;
-        }
-        g_scan.active = false;
-        g_scan.regions.clear();
-        g_lastScanFailMs.store(GetTickCount64());
-        log::warn("chat: GuiData を特定できませんでした (分割走査が終了)");
-        return false;
+        for (const auto& line : pending) post(line);
+        return true;
     }
 
 } // namespace mc::chat

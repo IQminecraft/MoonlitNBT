@@ -44,7 +44,6 @@ namespace mc::flags {
         int sendHook{2};
         // Chat-box heap scan: 0 = off. The scan walks ~2.3 GB and never finds the
         // box on this build (chatBoxVtable=0), so leaving it on is pure load.
-        bool boxScan{false};
         // Item icons in the item grid: 0 = off, 1 = ONE known block at the first
         // cell (the coordinate/timing probe), 2 = every visible cell.
         // Both stages use the game's own item renderer; a failure leaves the cell

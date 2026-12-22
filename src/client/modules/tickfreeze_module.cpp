@@ -997,6 +997,16 @@ namespace mc::modules {
         // frozen, attacks are queued for step/resume
         // instead of executing; everything else passes.
         void detourAttackDispatch(void* capture) {
+            // Scan-free ServerPlayer capture (v1.1.0): this dispatch
+            // only runs server-side, capture+player is ServerPlayer.
+            if (capture && mem::isReadable(capture, 0x20)) {
+                void* player = nullptr;
+                if (readAt(capture, g_layout.capturePlayer, player) &&
+                    player) {
+                    player::observeAuthoritativeCandidate(
+                        player, "ItemUseOnActor dispatch");
+                }
+            }
             if (suppressUpdates() && capture &&
                 mem::isReadable(capture, 0x20)) {
                 void* transaction = nullptr;

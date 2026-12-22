@@ -172,11 +172,6 @@ namespace mc::mem {
     // for an object, or "" when RTTI is unavailable.
     [[nodiscard]] std::string rttiNameOf(void* object);
 
-    // Resolves a vtable from a decorated RTTI name such as ".?AVItemStack@@",
-    // searching the module's data sections for the COL -> vtable link.
-    // Returns the vtable address (i.e. the address of the first function slot).
-    [[nodiscard]] std::uint8_t* vtableByName(std::string_view decoratedName);
-
     // ------------------------------------------------------------ console
     // Enables a debug console (useful for development builds).
     void attachConsole();

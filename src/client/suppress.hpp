@@ -17,12 +17,12 @@
 //   moveHotbarSelection         0x20df970  the ONLY hotbar change driven by the
 //                                          mouse wheel
 //
-// HOW THEY ARE USED: the hooks are INSTALLED once and stay DISABLED. They are
-// enabled only while a UI is open and disabled again the moment it closes
-// (MinHook restores the original prologue). That way a detour never has to call
-// the original -- which matters because the exact argument lists of these
-// functions are only approximately known, and calling one with a wrong signature
-// would corrupt the game.
+// HOW THEY ARE USED: the hooks are INSTALLED once. useItemOn / attack /
+// slot14 stay ENABLED (BlockPlaced source and the scan-free ServerPlayer
+// capture path, v1.1.0; their register ABI is verified and forwarded
+// verbatim, and they suppress themselves while a UI is open). The rest
+// are enabled only while a UI is open and disabled again the moment it
+// closes, so those detours never have to call the original.
 //
 #include <cstdint>
 

@@ -332,21 +332,7 @@ namespace mc::client {
         }).detach();
 
         std::thread([self = g_self] {
-            bool scannerStarted = false;
             bool injectChatPending = true;
-
-            if (!scannerStarted) {
-                scannerStarted = true;
-                // The box scan is OFF by default now. It walks ~2.3 GB of heap and
-                // on this build it can never succeed (chatBoxVtable = 0), so all it
-                // did was load the machine every couple of seconds -- the "injected
-                // and everything went heavy" report. The send detour replaces it;
-                // `boxscan=1` turns it back on for diagnosis.
-                if (flags::get().boxScan) chatinput::requestBoxScan({});
-            }
-
-            // Counts worker iterations so the (rare) box re-request runs on a timer
-            // instead of on every 60 ms pass.
             while (running && !ejectRequested()) {
                 // No message pump here: the dedicated hook thread owns it.
                 try {
@@ -369,41 +355,24 @@ namespace mc::client {
                     hotkeys::poll();
 
                     // Chat commands are INTERCEPTED by the keyboard hook and run
-                    // HERE, because a save walks the heap for several seconds and
-                    // would freeze the game if it ran on the hook's thread.
+                    // HERE, off the hook's thread.
                     // Close any chat the hook asked to close BEFORE running commands:
                     // the hook cannot do it itself (see inputhook::serviceClose).
                     inputhook::serviceClose();
                     // Mouse-hook install/uninstall: hook pump thread's job.
-                    // Advance the incremental GuiData search with a small budget:
-                    // the walk is ~10 s in total, and doing it in one call here is
-                    // what made every command slow right after injecting.
-                    if (chat::scanPending()) (void)chat::scanStep(6000);  // was 50ms/54ms: pinned a core
+                    // Flush queued chat lines once GuiData resolves
+                    // (CI route; no heap walk since v1.1.0).
+                    if (chat::scanPending()) (void)chat::scanStep(6000);
                     commands::drain();
 
 
-                    // Ask the SCANNER THREAD to identify the chat box, using the
-                    // text being typed to tell the live box from stale copies.
-                    //
-                    // This must NOT be done inline. The worker loop is the thread
-                    // that services WH_KEYBOARD_LL, and one walk is 2.3 GB / ~7.5 s;
-                    // doing it here stopped the hook mid-line and `.nbt help` was
-                    // delivered to the game as a real chat message (observed live).
-                    //
-                    // `requestBoxScan` only signals an event. It returns immediately,
-                    // does nothing while the box is already valid, and coalesces
-                    // repeated requests while a walk is in flight.
-                    if (flags::get().boxScan && !chatinput::boxObjectKnown()) {
-                        chatinput::requestBoxScan(inputhook::pendingText());
-                    }
                 } catch (const std::exception& e) {
                     log::error("ワーカースレッドで例外: {}", e.what());
                 } catch (...) {
                     log::error("ワーカースレッドで不明な例外");
                 }
                 // This thread no longer pumps input (the hook thread does), so
-                // its cadence cannot delay anyone's keystrokes. It only runs
-                // tight while the incremental GuiData scan is advancing.
+                // its cadence cannot delay anyone's keystrokes.
                 std::this_thread::sleep_for(std::chrono::milliseconds(
                     chat::scanPending() ? 4 : 60));
             }

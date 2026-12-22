@@ -27,9 +27,10 @@
 
 namespace mc::chatinput {
 
-    // Installs the send detour when `sendhook>0` and the signature resolves, and
-    // starts the box-scanner thread. Never throws. A build where nothing could
-    // be hooked is not fatal: the keyboard hook still intercepts.
+    // Installs the send detour when `sendhook>0` and the signature
+    // resolves. Never throws. A build where nothing could be hooked
+    // is not fatal: the keyboard hook still intercepts. (The chat
+    // text box heap scan was removed in v1.1.0.)
     bool init();
 
     // True when the send detour is installed.
@@ -87,57 +88,7 @@ namespace mc::chatinput {
     // Human-readable state for the log.
     [[nodiscard]] std::string status();
 
-    // ---- READING THE CHAT TEXT BOX (the send-side truth)
-    //
-    // The keyboard hook decides "is this a client command?" from the text it watched
-    // the player type, which fails when the chat was opened any other way (the
-    // on-screen button, a different key, an IME, a paste before the box was
-    // noticed). Reading the box removes that state machine from the decision: the
-    // box holds the text the game is actually about to send.
-    //
-    // Returns false when the box cannot be located or validated this call, so the
-    // caller can fall back to its own accumulation instead of guessing.
-    [[nodiscard]] bool readBoxText(std::string* out);
-
-    // Clears the box's text in place. Called after a command is intercepted so that
-    // a second Enter cannot send the same line: the hook swallows Enter, but the
-    // characters are already IN the box, and if the UI does not close (or the player
-    // presses Enter again) the game would send them.
-    bool clearBoxText();
-
-    // Locates the chat text box object, or returns false WITHOUT grabbing anything.
-    //
-    // Rules, in order:
-    //   * the object already held is re-validated and kept while it holds
-    //   * a search runs only when that validation FAILED
-    //   * the search must narrow to exactly ONE candidate that also matches
-    //     `typedHint` (the text the keyboard hook watched being typed); zero or
-    //     several candidates means REFUSAL
-    //
-    // BLOCKING: the walk is 2.3 GB / several seconds, and the worker loop is also
-    // the thread that PUMPS THE KEYBOARD HOOK. Running it there stalled the hook
-    // exactly long enough for Enter to be delivered straight to the game --
-    // observed live: `.nbt help` reached the server while a scan was in flight.
-    // Use `requestBoxScan` instead, which hands the work to its own thread.
-    bool ensureBoxObject(const std::string& typedHint = {});
-
-    // Asks the scanner thread to find the box, using `typedHint` to tell the live
-    // box from stale copies. Returns immediately; safe to call from the worker loop
-    // and from the keyboard callback.
-    //
-    // Repeated calls while a scan is already running are coalesced: the newest hint
-    // wins, and at most one walk is ever in flight.
-    void requestBoxScan(const std::string& typedHint);
-
-    // Stops the scanner thread. MUST be called before the module is unloaded: the
-    // thread runs this DLL's code. Idempotent.
+    // Releases captured state. Idempotent; call before unload.
     void shutdown();
-
-    // Whether the box object is ALREADY known, without ever scanning.
-    //
-    // The chat text box only exists once a world is loaded, so this doubles as a
-    // cheap "is the player in a world?" probe. It deliberately never scans: the
-    // caller may ask a few times a second, and the heap walk costs seconds.
-    [[nodiscard]] bool boxObjectKnown();
 
 } // namespace mc::chatinput

@@ -27,12 +27,18 @@
 // LocalPlayer. The render thread reads it every frame (observeClientInstancePlayer)
 // and publishes it here, so a verified build needs no search at all.
 //
-// FALLBACK: `getSelectedItem` sits at slot 77 of two known LocalPlayer vtables,
-// so on a build where the ClientInstance cannot be verified (1.26.63.01 has no
-// ciVtable pinned) the player is found by SCANNING the heap for an object whose
-// first qword is one of those vtables. The scan is rate-limited (a failed scan
-// is not retried for kScanRetryMs) and the candidate is validated before use
-// (its vtable must read back and calling slot 77 must return an ItemStack).
+// There is NO heap-scan fallback any more (removed 2026-12-22, v1.1.0): on a
+// build where the ClientInstance cannot be verified (1.26.63.01 has no
+// ciVtable pinned) the LocalPlayer is simply unavailable instead of walking
+// ~2.2 GB of heap for its vtable.
+//
+// AUTHORITATIVE (ServerPlayer) capture is likewise scan-free: the ctor hook
+// captures it when injecting before world entry, and after entry the
+// GameMode::useItemOn / attack / slot14 detours (suppress.cpp) plus the
+// ItemUseOnActor dispatch detour (TickFreeze) hand the server-side Player
+// to observeAuthoritativeCandidate() on the first block placement / entity
+// attack / interact. Candidates must carry the exact ServerPlayer vtable
+// and pass the same structural chain as a ctor capture.
 //
 #include <cstdint>
 #include <string>
@@ -84,9 +90,8 @@ namespace mc::player {
     // ----------------------------------------------------------- diagnostics
     //
     // Feeds the LocalPlayer cache from the ClientInstance slot (game thread).
-    // This is the PRIMARY resolution path now; the heap scan in selectedItem()
-    // is the fallback for builds where instance cannot publish a verified CI
-    // (1.26.63.01) or before the first world frame.
+    // This is the ONLY resolution path (no heap scan); builds where instance
+    // cannot publish a verified CI (1.26.63.01) get no LocalPlayer.
     //
     // MUST run on the game thread: the CI slot is a game virtual.
     void observeClientInstancePlayer();
@@ -100,6 +105,16 @@ namespace mc::player {
     // have this; elsewhere every accessor returns nullptr and the display path
     // is the only one.
     bool initializeAuthoritative();
+    // Scan-free post-entry capture: a detour that received a Player*
+    // (GameMode+0x08, ItemUseOnActor capture) offers it here. Published
+    // only when the vtable is exactly ServerPlayer's and the structural
+    // chain validates; client-side LocalPlayer candidates are ignored.
+    void observeAuthoritativeCandidate(void* candidate,
+                                       const char* source);
+    // Same, from a GameMode* (player at +0x08, per the GameMode::attack
+    // signature itself: mov rax,[rcx+8] / mov rcx,[rax+0x200]).
+    void observeAuthoritativeGameMode(void* gameMode,
+                                      const char* source);
     [[nodiscard]] bool authoritativeAvailable();
     [[nodiscard]] void* authoritativePlayer();
     // ItemStack in the authoritative inventory, same slot number as the display

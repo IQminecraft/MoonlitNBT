@@ -42,10 +42,9 @@ namespace mc::chat {
 
     // The validated `GuiData*`, or nullptr.
     //
-    // On builds where the profile pins the ClientInstance (Education), this is
-    // read from the CI's shared_ptr member; on older builds it is the incremental
-    // heap scan. Exposed because chatinput uses GuiData as an anchor to find a
-    // neighbour of ClientInstance.
+    // Read from the CI's shared_ptr member on pinned builds; on
+    // 1.26.63.01 only a validated cache hint remains (heap scan
+    // removed in v1.1.0).
     [[nodiscard]] void* guiDataAddress();
 
     // Appends one client-only line to the game's chat.
@@ -61,13 +60,9 @@ namespace mc::chat {
     // Human-readable state for the log.
     [[nodiscard]] std::string status();
 
-    // Incremental GuiData search (retail/Preview only).
-    //
-    // Education resolves GuiData through the ClientInstance instead; there
-    // `scanPending` only reports queued lines that can now be flushed, and
-    // `scanStep` flushes them without touching the heap. The worker loop calls
-    // both with a small budget, so a command issued right after injecting is not
-    // stuck behind a ~10 s walk.
+    // Queued-line flush (name kept from the removed incremental
+    // GuiData heap scan): `scanPending` reports lines that can now
+    // be flushed, `scanStep` flushes them. Neither touches the heap.
     [[nodiscard]] bool scanPending();
     bool               scanStep(std::uint64_t budgetUs);
 } // namespace mc::chat
