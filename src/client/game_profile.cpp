@@ -569,6 +569,8 @@ namespace mc::game {
             .circuitEvaluate            = 0x1420E9D80, // RVA 0x20e9d80
             .circuitUpdate              = 0x1420E9BF0, // RVA 0x20e9bf0
             .circuitFlush               = 0x1420EA5A0, // RVA 0x20ea5a0
+            .blockSourceSetBlock        = 0x143FE9E80, // RVA 0x3fe9e80 (partner protection)
+            .blockSourceGetBlock        = 0x143FE99C0, // RVA 0x3fe99c0
             .actorSave                  = 0x141BF1950, // RVA 0x1bf1950
             .actorLoad                  = 0x141BF8920, // RVA 0x1bf8920
             .actorSaveSig =
@@ -827,6 +829,8 @@ namespace mc::game {
             .circuitEvaluate            = 0x141B15FF0, // RVA 0x1b15ff0
             .circuitUpdate              = 0x141B15F30, // RVA 0x1b15f30
             .circuitFlush               = 0x141B16AE0, // RVA 0x1b16ae0
+            .blockSourceSetBlock        = 0x144A778B0, // RVA 0x4a778b0 (partner protection)
+            .blockSourceGetBlock        = 0x144A77230, // RVA 0x4a77230
             .tickFreeze = {
                 .emplaceArgIsRegistry = true,
                 .actorTickStorageGetter = 0x143A920C0, // RVA 0x3a920c0
@@ -869,6 +873,10 @@ namespace mc::game {
                 .sigCircuitFlush =
                     "55 56 48 83 EC 48 48 8D 6C 24 40 "
                     "48 C7 45 00 FE FF FF FF 48 89 CE 31 D2 E8 F3 F4 FF FF",
+                .sigBlockSourceGetBlock =
+                    "56 57 48 83 EC 58 48 89 D6 48 89 CF "
+                    "48 8B 05 ?? ?? ?? ?? 48 31 E0 48 89 44 24 50 "
+                    "31 D2 E8 ?? ?? ?? ?? 8B 46 04",
             },
             .actorSave                  = 0x141DFFC40, // RVA 0x1dffc40
             .actorLoad                  = 0x141E05400, // RVA 0x1e05400
@@ -1129,6 +1137,8 @@ namespace mc::game {
             .circuitEvaluate            = 0x140BEC650, // RVA 0xbec650
             .circuitUpdate              = 0x140BEC4C0, // RVA 0xbec4c0
             .circuitFlush               = 0x140BECE80, // RVA 0xbece80
+            .blockSourceSetBlock        = 0x140759770, // RVA 0x759770 (partner protection)
+            .blockSourceGetBlock        = 0x140759240, // RVA 0x759240
             .tickFreeze = {
                 .ciMinecraft = 0x1a8,
                 .mcSimTimer = 0xd0,

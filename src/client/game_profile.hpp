@@ -133,6 +133,13 @@ namespace mc::game {
         const char* sigCircuitEvaluate{nullptr};
         const char* sigCircuitUpdate{nullptr};
         const char* sigCircuitFlush{nullptr};
+        // Partner-block protection (2026-12-22): the
+        // BlockSource::setBlock wrapper signature is the
+        // same byte pattern on 71 / Preview / Education
+        // (only the cookie disp32 and the core call rel32
+        // move), so it lives in the module. getBlock
+        // differs on Preview, hence the override here.
+        const char* sigBlockSourceGetBlock{nullptr};
     };
 
     struct Profile {
@@ -510,6 +517,28 @@ namespace mc::game {
         std::uintptr_t circuitEvaluate{0};
         std::uintptr_t circuitUpdate{0};
         std::uintptr_t circuitFlush{0};
+        // Partner-block chain-break protection
+        // (2026-12-22, findings-tick-freeze-partner-
+        // block.md): door / bed / piston partner removal
+        // does not go through the neighbor queue; it runs
+        // synchronously inside the outer setBlock (legacy
+        // neighborChanged vtable slot +0x258 and/or the
+        // component permutation dispatch, both ending in a
+        // nested BlockSource::setBlock to air). The
+        // setBlock wrapper (BlockSource vtable slot +0x108
+        // on 71 / Preview, +0x100 on Education; 71 RVA
+        // 0x3fe9e80, Preview RVA 0x4a778b0, Education RVA
+        // 0x759770) is hooked optionally: while frozen, a
+        // nested air setBlock of a partner-family block
+        // adjacent to a same-family removal is deferred
+        // and replayed on step/resume. blockSourceGetBlock
+        // (vtable slot +0x10 on all three builds; 71 RVA
+        // 0x3fe99c0, Preview RVA 0x4a77230, Education RVA
+        // 0x759240) validates the source and reads the
+        // current block id. 0 = protection unavailable on
+        // the build; TickFreeze itself still runs.
+        std::uintptr_t blockSourceSetBlock{0};
+        std::uintptr_t blockSourceGetBlock{0};
         // Per-build offsets / signatures (71 defaults).
         TickFreezeOffsets tickFreeze;
         // Entity NBT (2026-12-21): Actor save/load common

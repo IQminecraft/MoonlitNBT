@@ -75,6 +75,31 @@
 // above) and replayed on step/resume with the currently
 // selected item, which must still be the same item id.
 //
+// Partner-block protection (2026-12-22, findings-tick-
+// freeze-partner-block.md): breaking one half of a door /
+// bed / extended piston chain-broke the partner even
+// while frozen, because that removal never waits for the
+// neighbor queue -- it runs synchronously inside the
+// outer setBlock (legacy neighborChanged, BlockLegacy
+// vtable slot +0x258 via dispatch RVA 0x4c9b680, and/or
+// the component permutation dispatch RVA 0x500f8b0, both
+// ending in a nested BlockSource::setBlock to air). The
+// setBlock wrapper (vtable slot +0x108, RVA 0x3fe9e80;
+// Preview RVA 0x4a778b0, Education RVA 0x759770 at slot
+// +0x100) is hooked optionally: while frozen, the detour
+// tracks the same-thread setBlock stack and defers a
+// nested air setBlock that removes a partner-family
+// block (door *_door except *_trapdoor, minecraft:bed,
+// piston / sticky_piston / *_piston_arm_collision)
+// adjacent to a same-family removal. Direct breaks are
+// the outer call and pass. Deferred removals replay on
+// step/resume on the recording thread after revalidation
+// (partner still present, other half not placed back),
+// so the partner breaks then -- deferred, not dropped.
+// Eject / world switch drops the queue. If the wrapper
+// or getBlock (slot +0x10) is not identified or fails
+// its byte signature, only this protection is disabled.
+//
 // Damage queue: the ItemUseOnActor dispatch lambda
 // (RVA 0x32f9040) is hooked; while frozen, attack actions
 // (transaction+0x70 == 1) are queued with player/target

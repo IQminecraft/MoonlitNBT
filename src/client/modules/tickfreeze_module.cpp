@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -71,6 +72,11 @@ namespace mc::modules {
         hook::FuncHook g_circuitEvaluateHook;
         hook::FuncHook g_circuitUpdateHook;
         hook::FuncHook g_circuitFlushHook;
+        // Optional: partner-block chain-break protection
+        // (door / bed / piston). Absent on builds where
+        // the setBlock wrapper was not identified; the
+        // rest of TickFreeze still runs then.
+        hook::FuncHook g_setBlockHook;
 
         // Shared with the detours, which run on the client
         // thread, the MC_SERVER thread and ECS job threads.
@@ -134,12 +140,46 @@ namespace mc::modules {
             std::uint8_t hand;
             const void* block;
         };
+        // One deferred partner-block removal: a nested
+        // setBlock to air that was suppressed while
+        // frozen because it chain-broke the partner of a
+        // door / bed / piston whose other half was being
+        // removed by an outer setBlock on the same
+        // thread. Replayed on step/resume on the
+        // recording thread only (client entries on the
+        // client thread, server entries on MC_SERVER),
+        // after revalidating that the partner block is
+        // still there and the other half was not placed
+        // back in the meantime.
+        enum class PartnerFamily { none, door, bed, piston };
+        struct QueuedPartnerRemoval {
+            void* source;
+            std::int32_t pos[3];
+            std::int32_t outerPos[3];
+            std::string oldId;
+            PartnerFamily family;
+            void* airBlock;
+            int flags;
+            std::uint32_t threadId;
+        };
         std::mutex g_stateMutex;
         std::vector<StorageRef> g_storages;
         std::vector<QueuedAttack> g_queuedAttacks;
         std::vector<QueuedUseItemOn> g_queuedUses;
+        std::vector<QueuedPartnerRemoval> g_queuedPartnerRemovals;
         constexpr std::size_t kMaxQueuedAttacks = 512;
         constexpr std::size_t kMaxQueuedUses = 512;
+        constexpr std::size_t kMaxQueuedPartnerRemovals = 512;
+        // Partner protection identity, published in
+        // verifyAndInstall before the setBlock hook is
+        // enabled. g_getBlockFn is the pinned
+        // BlockSource::getBlock (vtable slot +0x10); a
+        // source whose slot target differs is never
+        // touched. The legacy hashed-string offset comes
+        // from profile.entity (0xe8, Education 0xe0).
+        std::atomic<void*> g_getBlockFn{nullptr};
+        std::atomic<std::ptrdiff_t> g_legacyHashedStringOffset{0xe8};
+        std::atomic<bool> g_partnerProtect{false};
 
         [[nodiscard]] bool suppressUpdates() {
             return g_updatesFrozen.load(std::memory_order_relaxed) &&
@@ -211,6 +251,27 @@ namespace mc::modules {
             "4C 8B 01 41 8B 40 70 83 F8 02 74 66 83 F8 01 74 30 "
             "85 C0 75 53 48 8B 41 08 48 8B 51 18 48 8B 88 E0 0A 00 00 "
             "45 0F B6 48 78 49 81 C0 EC 00 00 00";
+        // Partner-block protection (2026-12-22, findings-
+        // tick-freeze-partner-block.md). BlockSource::
+        // setBlock wrapper: forwards (source, pos, block,
+        // flags, arg5, arg6, arg7) to the core with a
+        // zeroed context struct as the new arg5. The byte
+        // pattern is identical on 71 / Preview /
+        // Education except the cookie disp32 and the core
+        // call rel32, and unique in each image.
+        constexpr const char* kSetBlockSig =
+            "48 83 EC 58 0F 28 84 24 80 00 00 00 "
+            "48 8B 05 ?? ?? ?? ?? 48 31 E0 48 89 44 24 50 "
+            "0F 57 C9 0F 29 4C 24 40 0F 11 44 24 28 "
+            "48 8D 44 24 40 48 89 44 24 20 E8 ?? ?? ?? ??";
+        // BlockSource::getBlock (vtable slot +0x10).
+        // 71 / Education share this pattern (cookie
+        // disp32 wild); Preview pins its own in
+        // profile.tickFreeze.sigBlockSourceGetBlock.
+        constexpr const char* kGetBlockSig =
+            "56 57 48 83 EC 38 48 89 CF "
+            "48 8B 05 ?? ?? ?? ?? 48 31 E0 48 89 44 24 30 "
+            "8B 42 04 0F BF 49 3A 39 C8";
 
         [[nodiscard]] const std::uint8_t* at(const void* base,
                                              std::ptrdiff_t offset) {
@@ -529,6 +590,226 @@ namespace mc::modules {
                       replayed, dropped);
         }
 
+        // ---- partner-block chain-break protection ----
+        // Door / bed / piston partner removal does not
+        // wait for the neighbor queue: it runs
+        // synchronously inside the outer setBlock, via
+        // legacy neighborChanged (BlockLegacy vtable slot
+        // +0x258, dispatched by RVA 0x4c9b680 on 71) and/or
+        // the component permutation dispatch (RVA
+        // 0x500f8b0), both ending in a nested
+        // BlockSource::setBlock to air. The setBlock
+        // detour therefore tracks the same-thread call
+        // stack while frozen and defers a nested air
+        // setBlock when it removes a partner-family block
+        // adjacent to a same-family removal already on
+        // the stack. Direct player breaks are the outer
+        // call and always pass. Deferred removals replay
+        // on step/resume (see QueuedPartnerRemoval), so
+        // the partner breaks then -- deferred, not
+        // dropped, matching the rest of TickFreeze. If
+        // the other half was placed back while frozen,
+        // the replay revalidation keeps the partner.
+        [[nodiscard]] std::uint64_t fnv1_64(const std::string& s) {
+            std::uint64_t h = 0xcbf29ce484222325ull;
+            for (const unsigned char c : s) {
+                h *= 0x100000001b3ull; // FNV-1: multiply, then xor
+                h ^= c;
+            }
+            return h;
+        }
+
+        // Block id from Block+0x68 legacy + hashed string
+        // (same layout BlockNbtKeys reads, without the
+        // log lines: this runs inside setBlock). Empty
+        // on any inconsistency; callers then pass the
+        // call through untouched.
+        [[nodiscard]] std::string readBlockIdQuiet(void* block) {
+            void* legacy = nullptr;
+            if (!block || !readAt(block, 0x68, legacy) || !legacy)
+                return {};
+            const auto* hs =
+                static_cast<const std::uint8_t*>(legacy) +
+                g_legacyHashedStringOffset.load(
+                    std::memory_order_relaxed);
+            std::uint64_t hash = 0;
+            std::uint8_t kind = 0xff;
+            if (!readAt(hs, 0x00, hash) || !readAt(hs, 0x28, kind))
+                return {};
+            const std::uint8_t* data = nullptr;
+            std::uint64_t size = 0;
+            if (kind == 0) {
+                std::uint64_t cap = 0;
+                if (!readAt(hs, 0x18, size) || !readAt(hs, 0x20, cap))
+                    return {};
+                if (cap < 0x10) {
+                    data = hs + 0x08;
+                } else {
+                    void* ptr = nullptr;
+                    if (!readAt(hs, 0x08, ptr)) return {};
+                    data = static_cast<const std::uint8_t*>(ptr);
+                }
+            } else if (kind == 1) {
+                void* ptr = nullptr;
+                if (!readAt(hs, 0x10, size) || !readAt(hs, 0x08, ptr))
+                    return {};
+                data = static_cast<const std::uint8_t*>(ptr);
+            } else {
+                return {};
+            }
+            if (!data || size == 0 || size > 128 ||
+                !mem::isReadable(data, static_cast<std::size_t>(size))) {
+                return {};
+            }
+            std::string id(reinterpret_cast<const char*>(data),
+                           static_cast<std::size_t>(size));
+            for (const char c : id) {
+                const bool ok = (c >= 'a' && c <= 'z') ||
+                                (c >= '0' && c <= '9') || c == '_' ||
+                                c == ':' || c == '.' || c == '/' ||
+                                c == '-';
+                if (!ok) return {};
+            }
+            if (fnv1_64(id) != hash) return {};
+            return id;
+        }
+
+        [[nodiscard]] PartnerFamily partnerFamilyOf(
+            const std::string& id) {
+            if (id == "minecraft:bed") return PartnerFamily::bed;
+            if (id == "minecraft:piston" ||
+                id == "minecraft:sticky_piston" ||
+                id == "minecraft:piston_arm_collision" ||
+                id == "minecraft:sticky_piston_arm_collision") {
+                return PartnerFamily::piston;
+            }
+            // oak_door / iron_door / copper_door / ... but
+            // not *_trapdoor (single block, no partner).
+            const std::string suffix = "_door";
+            const std::string trapdoor = "_trapdoor";
+            if (id.rfind("minecraft:", 0) == 0 &&
+                id.size() > suffix.size() &&
+                id.compare(id.size() - suffix.size(),
+                           suffix.size(), suffix) == 0 &&
+                !(id.size() > trapdoor.size() &&
+                  id.compare(id.size() - trapdoor.size(),
+                             trapdoor.size(), trapdoor) == 0)) {
+                return PartnerFamily::door;
+            }
+            return PartnerFamily::none;
+        }
+
+        // Current block at pos via the pinned getBlock.
+        // The source vtable slot +0x10 must be exactly
+        // the pinned function, otherwise the source is
+        // not a BlockSource we understand and nothing is
+        // read or suppressed. Returns the Block* (may be
+        // the air singleton) and its id via outId.
+        [[nodiscard]] void* getBlockAt(void* source,
+                                       const std::int32_t pos[3],
+                                       std::string& outId) {
+            outId.clear();
+            void* getBlockFn =
+                g_getBlockFn.load(std::memory_order_relaxed);
+            void* vtable = nullptr;
+            void* slotFn = nullptr;
+            if (!source || !getBlockFn ||
+                !readAt(source, 0, vtable) || !vtable ||
+                !mem::inMainModule(vtable) ||
+                !readAt(vtable, 0x10, slotFn) ||
+                slotFn != getBlockFn) {
+                return nullptr;
+            }
+            using GetAtFn = void* (*)(void*, const std::int32_t*);
+            void* block =
+                reinterpret_cast<GetAtFn>(getBlockFn)(source, pos);
+            if (block) outId = readBlockIdQuiet(block);
+            return block;
+        }
+
+        void clearQueuedPartnerRemovals() {
+            std::scoped_lock lock(g_stateMutex);
+            g_queuedPartnerRemovals.clear();
+        }
+
+        // Set while replaying on this thread so the
+        // nested chain setBlocks of a replayed removal
+        // are not suppressed again (step replay from
+        // onTick runs while the gate is still on).
+        thread_local bool t_partnerReplay = false;
+
+        // Replays deferred partner removals recorded on
+        // this thread. Each entry is revalidated: source
+        // still a known BlockSource, partner block still
+        // the recorded id, other half not placed back
+        // (no same-family block at the outer pos), air
+        // block still air. Stale entries are dropped.
+        void replayQueuedPartnerRemovals() {
+            if (!g_partnerProtect.load(std::memory_order_relaxed))
+                return;
+            const std::uint32_t tid = GetCurrentThreadId();
+            std::vector<QueuedPartnerRemoval> entries;
+            {
+                std::scoped_lock lock(g_stateMutex);
+                auto& queue = g_queuedPartnerRemovals;
+                for (auto it = queue.begin(); it != queue.end();) {
+                    if (it->threadId == tid) {
+                        entries.push_back(std::move(*it));
+                        it = queue.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+            if (entries.empty()) return;
+            int replayed = 0;
+            int dropped = 0;
+            t_partnerReplay = true;
+            for (auto& entry : entries) {
+                std::string currentId;
+                std::string outerId;
+                void* current =
+                    getBlockAt(entry.source, entry.pos, currentId);
+                void* outer = getBlockAt(entry.source,
+                                         entry.outerPos, outerId);
+                const bool ok =
+                    current && currentId == entry.oldId &&
+                    partnerFamilyOf(outerId) != entry.family &&
+                    entry.airBlock &&
+                    readBlockIdQuiet(entry.airBlock) ==
+                        "minecraft:air";
+                (void)outer;
+                if (!ok) {
+                    ++dropped;
+                    continue;
+                }
+                // Mirror the game's own removeBlock call
+                // shape: actor arg null, zeroed context
+                // struct (the core only reads its first
+                // 16 bytes as a shared_ptr-like pair and
+                // tolerates nulls there, as removeBlock /
+                // component-dispatch callers pass zeroed
+                // contexts), remaining stack args null.
+                std::array<std::uint8_t, 0x40> context{};
+                std::int32_t pos[3] = {entry.pos[0], entry.pos[1],
+                                       entry.pos[2]};
+                const bool changed =
+                    g_setBlockHook.callOriginal<bool>(
+                        entry.source, pos, entry.airBlock,
+                        entry.flags, nullptr, context.data(),
+                        nullptr, nullptr);
+                if (changed) {
+                    ++replayed;
+                } else {
+                    ++dropped;
+                }
+            }
+            t_partnerReplay = false;
+            log::info("TickFreeze: 保留していた相方ブロック破壊を"
+                      "{}件反映しました (破棄{}件)",
+                      replayed, dropped);
+        }
+
         // Client Minecraft* from the published ClientInstance.
         [[nodiscard]] void* resolveClientMinecraft() {
             const instance::Snapshot s = instance::snapshot();
@@ -766,6 +1047,131 @@ namespace mc::modules {
             g_attackDispatchHook.callOriginal<void>(capture);
         }
 
+        // BlockSource::setBlock detour (partner-block
+        // protection). The wrapper ABI is forwarded
+        // verbatim as 8 qwords: (source, pos, block,
+        // flags) in registers plus four stack slots the
+        // callers fill with actor / context-struct
+        // pointer / further context (removeBlock and the
+        // component dispatch set arg5=0, arg6=&context;
+        // the wrapper itself only forwards arg6/arg7 to
+        // the core). Forwarding all four stack slots
+        // unchanged keeps whatever the core reads exactly
+        // as the unhooked call would see it.
+        //
+        // While frozen, same-thread nested calls are
+        // tracked; a nested air setBlock that would
+        // chain-break a door / bed / piston partner is
+        // deferred instead of executed (returns true so
+        // the caller believes the removal happened and
+        // does not retry through another path; the
+        // known callers ignore the result or treat it as
+        // "changed"). Everything else passes through,
+        // including direct player breaks (outer call),
+        // placements, and all calls while not frozen.
+        struct SetBlockFrame {
+            void* source;
+            std::int32_t pos[3];
+            PartnerFamily family;
+            bool removal; // new block is air
+        };
+        thread_local std::vector<SetBlockFrame> t_setBlockStack;
+
+        bool detourSetBlock(void* source, const std::int32_t* pos,
+                            void* block, int flags, void* arg5,
+                            void* arg6, void* arg7, void* arg8) {
+            if (!suppressUpdates() || t_partnerReplay || !source ||
+                !pos || !block ||
+                !g_partnerProtect.load(std::memory_order_relaxed)) {
+                return g_setBlockHook.callOriginal<bool>(
+                    source, pos, block, flags, arg5, arg6, arg7,
+                    arg8);
+            }
+            std::int32_t posCopy[3] = {0, 0, 0};
+            if (!mem::safeRead(pos, posCopy, sizeof(posCopy))) {
+                return g_setBlockHook.callOriginal<bool>(
+                    source, pos, block, flags, arg5, arg6, arg7,
+                    arg8);
+            }
+            const std::string newId = readBlockIdQuiet(block);
+            std::string oldId;
+            void* oldBlock = getBlockAt(source, posCopy, oldId);
+            const PartnerFamily family = partnerFamilyOf(oldId);
+            const bool removal = newId == "minecraft:air";
+            if (removal && family != PartnerFamily::none &&
+                oldBlock) {
+                for (const auto& frame : t_setBlockStack) {
+                    if (frame.source != source || !frame.removal ||
+                        frame.family != family) {
+                        continue;
+                    }
+                    const int dist =
+                        std::abs(frame.pos[0] - posCopy[0]) +
+                        std::abs(frame.pos[1] - posCopy[1]) +
+                        std::abs(frame.pos[2] - posCopy[2]);
+                    if (dist != 1) continue;
+                    // Nested partner chain-break: defer it.
+                    QueuedPartnerRemoval entry{};
+                    entry.source = source;
+                    entry.pos[0] = posCopy[0];
+                    entry.pos[1] = posCopy[1];
+                    entry.pos[2] = posCopy[2];
+                    entry.outerPos[0] = frame.pos[0];
+                    entry.outerPos[1] = frame.pos[1];
+                    entry.outerPos[2] = frame.pos[2];
+                    entry.oldId = oldId;
+                    entry.family = family;
+                    entry.airBlock = block;
+                    entry.flags = flags;
+                    entry.threadId = GetCurrentThreadId();
+                    std::size_t queued = 0;
+                    {
+                        std::scoped_lock lock(g_stateMutex);
+                        bool duplicate = false;
+                        for (const auto& queuedEntry :
+                             g_queuedPartnerRemovals) {
+                            if (queuedEntry.source == entry.source &&
+                                queuedEntry.threadId ==
+                                    entry.threadId &&
+                                queuedEntry.pos[0] == entry.pos[0] &&
+                                queuedEntry.pos[1] == entry.pos[1] &&
+                                queuedEntry.pos[2] == entry.pos[2]) {
+                                duplicate = true;
+                                break;
+                            }
+                        }
+                        if (!duplicate &&
+                            g_queuedPartnerRemovals.size() <
+                                kMaxQueuedPartnerRemovals) {
+                            g_queuedPartnerRemovals.push_back(
+                                std::move(entry));
+                        }
+                        queued = g_queuedPartnerRemovals.size();
+                    }
+                    if (queued == 1 || queued % 10 == 0) {
+                        log::info(
+                            "TickFreeze: freeze中の相方ブロック"
+                            "連鎖破壊を保留しています ({}件、"
+                            "再開/Stepで反映)",
+                            queued);
+                    }
+                    return true;
+                }
+            }
+            if (t_setBlockStack.size() >= 128) {
+                return g_setBlockHook.callOriginal<bool>(
+                    source, pos, block, flags, arg5, arg6, arg7,
+                    arg8);
+            }
+            t_setBlockStack.push_back(SetBlockFrame{
+                source, {posCopy[0], posCopy[1], posCopy[2]},
+                family, removal});
+            const bool result = g_setBlockHook.callOriginal<bool>(
+                source, pos, block, flags, arg5, arg6, arg7, arg8);
+            t_setBlockStack.pop_back();
+            return result;
+        }
+
         // Level::subtick detour: Step opens the gate for exactly
         // one SERVER subtick. The client Level has a different
         // vtable, so client subticks never consume a Step.
@@ -781,8 +1187,12 @@ namespace mc::modules {
                 !g_stepOpen.load(std::memory_order_relaxed)) {
                 g_stepOpen.store(true, std::memory_order_relaxed);
                 // Queued attacks land inside the stepped tick,
-                // before entity systems run.
+                // before entity systems run. Deferred
+                // partner-block removals recorded on this
+                // (server) thread land here too; client
+                // entries replay from onTick.
                 replayQueuedAttacks();
+                replayQueuedPartnerRemovals();
                 g_subtickHook.callOriginal<void>(level);
                 g_stepOpen.store(false, std::memory_order_relaxed);
                 g_pendingSteps.fetch_sub(1, std::memory_order_relaxed);
@@ -799,10 +1209,15 @@ namespace mc::modules {
                 // chunk/entity processing (thread-matched
                 // storages only; see stripActorTickNeeded).
                 stripActorTickNeeded();
-            } else if (isServerLevel) {
+            } else {
                 // Resume: queued attacks replay on the first
-                // unfrozen server subtick.
-                replayQueuedAttacks();
+                // unfrozen server subtick. Deferred
+                // partner-block removals replay on the
+                // first unfrozen subtick of the thread that
+                // recorded them (client subtick for client
+                // entries, server subtick for server ones).
+                if (isServerLevel) replayQueuedAttacks();
+                replayQueuedPartnerRemovals();
             }
             g_subtickHook.callOriginal<void>(level);
         }
@@ -888,7 +1303,10 @@ namespace mc::modules {
                   "投射物等が止まります。freeze中にエンティティを"
                   "殴ると攻撃が、骨粉などの右クリック効果も貯まり、"
                   "再開/Stepでまとめて反映されます (ブロック設置と"
-                  "素手操作はそのまま)。設定のStepでfreeze中に"
+                  "素手操作はそのまま)。ドア・ベッド・ピストンは"
+                  "片側を壊してもfreeze中は相方が残り、再開/Stepで"
+                  "相方も壊れます (壊した側を置き直した場合は"
+                  "相方も残ります)。設定のStepでfreeze中に"
                   "1tick分だけ"
                   "進めます。リモートマルチでは使えません。"
                   "通常版/Preview対応、Educationは一部のみ (neighbor/named/"
@@ -933,6 +1351,11 @@ namespace mc::modules {
         if (clearAttacks) {
             clearQueuedAttacks();
             clearQueuedUses();
+            // Deferred partner removals point into the old
+            // world; eject / world switch drops them
+            // (the partner then stays until its next
+            // neighbor update, as in vanilla).
+            clearQueuedPartnerRemovals();
         }
         {
             // Recorded storages belong to the old world /
@@ -1054,6 +1477,28 @@ namespace mc::modules {
                 return false;
             }
         }
+        // Partner-block protection is optional: without
+        // the setBlock wrapper / getBlock pair (or on a
+        // signature mismatch) TickFreeze still runs, the
+        // partner chain-break just is not deferred.
+        bool partnerProtect = profile.blockSourceSetBlock != 0 &&
+                              profile.blockSourceGetBlock != 0;
+        if (partnerProtect &&
+            (!verifyOne("BlockSource::setBlock",
+                        profile.blockSourceSetBlock, kSetBlockSig) ||
+             !verifyOne("BlockSource::getBlock",
+                        profile.blockSourceGetBlock,
+                        sig(layout.sigBlockSourceGetBlock,
+                            kGetBlockSig)))) {
+            partnerProtect = false;
+        }
+        if (!partnerProtect) {
+            log::warn("TickFreeze: 相方ブロック保護はこのビルドでは"
+                      "無効です (ドア/ベッド/ピストンの相方は"
+                      "freeze中も連鎖破壊されます)");
+            if (!missing.empty()) missing += ", ";
+            missing += "partner-block protection";
+        }
         // Server Level identity for Step: the pinned vtable must
         // really be the ServerLevel vtable (levelTickSlot ==
         // common Level tick, serverLevelTickSlot == ServerLevel
@@ -1102,6 +1547,15 @@ namespace mc::modules {
         g_storageGetter = layout.actorTickStorageGetter
                               ? game::va(layout.actorTickStorageGetter)
                               : nullptr;
+        g_getBlockFn.store(
+            partnerProtect ? game::va(profile.blockSourceGetBlock)
+                           : nullptr,
+            std::memory_order_relaxed);
+        g_legacyHashedStringOffset.store(
+            profile.entity.legacyHashedString,
+            std::memory_order_relaxed);
+        g_partnerProtect.store(partnerProtect,
+                               std::memory_order_relaxed);
 
         struct HookSpec {
             const char* name;
@@ -1109,7 +1563,7 @@ namespace mc::modules {
             void* detour;
             hook::FuncHook* hook;
         };
-        const std::array<HookSpec, 14> specs{{
+        const std::array<HookSpec, 15> specs{{
             {"Minecraft::update", profile.minecraftUpdate,
              reinterpret_cast<void*>(&detourMinecraftUpdate),
              &g_updateHook},
@@ -1158,6 +1612,12 @@ namespace mc::modules {
             {"Circuit flush", profile.circuitFlush,
              reinterpret_cast<void*>(&detourCircuitFlush),
              &g_circuitFlushHook},
+            // Optional partner-block protection; fileVa 0
+            // (skipped below) when unavailable.
+            {"BlockSource::setBlock",
+             partnerProtect ? profile.blockSourceSetBlock : 0,
+             reinterpret_cast<void*>(&detourSetBlock),
+             &g_setBlockHook},
         }};
         if (!hook::initialize()) {
             log::error("TickFreeze: MinHookを初期化できません");
@@ -1184,7 +1644,7 @@ namespace mc::modules {
             log::info("TickFreeze: フック{}本設置OK "
                       "(ブロック更新7種 + 回路評価3種 + "
                       "エンティティtick指定 + 攻撃dispatch + "
-                      "捕捉/Step用)",
+                      "相方ブロック保護 + 捕捉/Step用)",
                       hooks.size());
         } else {
             log::warn("TickFreeze: フック{}本設置OK (部分対応: {} "
@@ -1249,6 +1709,10 @@ namespace mc::modules {
         // strictly ordered; see findings.)
         if (g_pendingSteps.load(std::memory_order_relaxed) > 0) {
             replayQueuedUses();
+            // Client-side deferred partner removals land
+            // around the stepped tick; server entries
+            // replay inside the stepped server subtick.
+            replayQueuedPartnerRemovals();
         }
         // Keep the exempt player ids current (respawn /
         // dimension change may change them).
