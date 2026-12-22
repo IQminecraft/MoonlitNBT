@@ -16,6 +16,7 @@
 #include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM / GET_WHEEL_DELTA_WPARAM
 
 #include <atomic>
+#include <cstdint>
 #include <format>
 #include <mutex>
 #include <string>
@@ -75,36 +76,97 @@ namespace mc::inputhook {
             return vk == 'T' || vk == 't' || vk == VK_OEM_2 /* '/' and '?' */;
         }
 
-        // A key becomes a printable character. The CURRENT keyboard
-        // layout decides (ToUnicodeEx): the old hardcoded US map
-        // dropped JIS-only characters -- '_' is Shift+VK_OEM_102
-        // (the ro key) on a Japanese keyboard, so it never reached
-        // the NBT value/tag inputs or the chat accumulation
-        // (reported 2026-12-21). The US map below is only the
-        // fallback for when the layout yields nothing printable.
+        // A key becomes a printable character. The layout of the
+        // FOREGROUND (game) window thread decides, not this hook
+        // thread's: GetKeyboardLayout(0) here is the worker pump
+        // thread's layout, which inside the game can be an en-US
+        // HKL that was never loaded into the process -- ToUnicodeEx
+        // then yields nothing and the old US-only fallback turned
+        // the JIS colon key (VK_OEM_1, unshifted ':') into ';', so
+        // every "key:Type=value" tag-add was rejected for a missing
+        // colon (log 2026-12-22 18:48, twice), and Shift+\ never
+        // became '_'. Try the foreground layout first, then this
+        // thread's; if neither yields a character, fall back to a
+        // map matching the layout language (JIS vs US), because the
+        // OEM virtual keys mean different legends on each.
         char translate(DWORD vk, DWORD scanCode, bool shift) {
+            // Both JIS backslash keys give '_' with Shift in our
+            // inputs: the ro key (VK_OEM_102, legend \ _) and the
+            // yen key (VK_OEM_5, legend yen |, typed as \ in game).
+            // '|' stays available by paste; '_' is what NBT keys
+            // actually need (reported 2026-12-22).
+            if (shift && (vk == VK_OEM_102 || vk == VK_OEM_5))
+                return '_';
             BYTE state[256] = {};
-            if (shift) state[VK_SHIFT] = 0x80;
+            if (shift) {
+                state[VK_SHIFT] = 0x80;
+                state[VK_LSHIFT] = 0x80;
+                state[VK_RSHIFT] = 0x80;
+            }
             if (GetKeyState(VK_CAPITAL) & 1) state[VK_CAPITAL] = 1;
-            wchar_t buf[4] = {};
-            const int n = ToUnicodeEx(vk, scanCode, state, buf, 4, 0,
-                                      GetKeyboardLayout(0));
-            if (n == 1 && buf[0] >= 0x20 && buf[0] < 0x7F) {
-                return static_cast<char>(buf[0]);
+            HKL layouts[2] = {};
+            if (HWND fg = GetForegroundWindow()) {
+                const DWORD tid = GetWindowThreadProcessId(fg, nullptr);
+                if (tid) layouts[0] = GetKeyboardLayout(tid);
             }
-            if (n < 0) {
-                // Dead key: flush the pending dead-key state so the
-                // next key is not composed with it.
-                wchar_t flush[4] = {};
-                (void)ToUnicodeEx(VK_SPACE, 0, state, flush, 4, 0,
-                                  GetKeyboardLayout(0));
+            layouts[1] = GetKeyboardLayout(0);
+            bool japanese = false;
+            for (HKL hkl : layouts) {
+                if (!hkl) continue;
+                if ((reinterpret_cast<std::uintptr_t>(hkl) & 0xFFFF) ==
+                    0x0411)
+                    japanese = true;
+                wchar_t buf[4] = {};
+                const int n =
+                    ToUnicodeEx(vk, scanCode, state, buf, 4, 0, hkl);
+                if (n == 1 && buf[0] >= 0x20 && buf[0] < 0x7F) {
+                    return static_cast<char>(buf[0]);
+                }
+                if (n < 0) {
+                    // Dead key: flush so the next key is not
+                    // composed with it.
+                    wchar_t flush[4] = {};
+                    (void)ToUnicodeEx(VK_SPACE, 0, state, flush, 4, 0,
+                                      hkl);
+                }
             }
+            // A JIS-only key proves the physical layout even when
+            // both HKLs above were unusable.
+            if (vk == VK_OEM_102 || scanCode == 0x73 ||
+                scanCode == 0x7D)
+                japanese = true;
             if (vk >= 'A' && vk <= 'Z') {
                 return static_cast<char>(shift ? vk : (vk - 'A' + 'a'));
             }
             if (vk >= '0' && vk <= '9') {
-                static const char* shifted = ")!@#$%^&*(";
-                return shift ? shifted[vk - '0'] : static_cast<char>(vk);
+                if (!shift) return static_cast<char>(vk);
+                // JIS shifted digits: 1! 2" 3# 4$ 5% 6& 7' 8( 9)
+                // and Shift+0 yields nothing.
+                static const char* shiftedJis = "\0!\"#$%&'()";
+                static const char* shiftedUs = ")!@#$%^&*(";
+                return (japanese ? shiftedJis : shiftedUs)[vk - '0'];
+            }
+            if (japanese) {
+                switch (vk) {
+                case VK_SPACE:      return ' ';
+                case VK_OEM_PERIOD: return shift ? '>' : '.';
+                case VK_OEM_COMMA:  return shift ? '<' : ',';
+                case VK_OEM_1:      return shift ? '*' : ':';
+                case VK_OEM_2:      return shift ? '?' : '/';
+                case VK_OEM_3:      return shift ? '`' : '@';
+                case VK_OEM_4:      return shift ? '{' : '[';
+                case VK_OEM_5:      return shift ? '_' : '\\';
+                case VK_OEM_6:      return shift ? '}' : ']';
+                case VK_OEM_7:      return shift ? '~' : '^';
+                case VK_OEM_MINUS:  return shift ? '=' : '-';
+                case VK_OEM_PLUS:   return shift ? '+' : ';';
+                case VK_OEM_102:    return shift ? '_' : '\\';
+                case VK_ADD:        return '+';
+                case VK_SUBTRACT:   return '-';
+                case VK_MULTIPLY:   return '*';
+                case VK_DIVIDE:     return '/';
+                default:            return 0;
+                }
             }
             switch (vk) {
             case VK_SPACE:  return ' ';

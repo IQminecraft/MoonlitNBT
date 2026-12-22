@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <charconv>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <format>
@@ -308,12 +309,65 @@ namespace mc::modules::nbttree {
         return cur;
     }
 
-    // Parse a scalar field by type name ("Byte".."String"). Numbers
-    // are range-checked; String is taken verbatim.
-    [[nodiscard]] inline nbt::TagPtr parseScalar(const std::string& type,
-                                                 const std::string& text) {
-        if (type == "String") return std::make_unique<nbt::StringTag>(text);
+    // Spec text is typed by hand on a JIS keyboard, where ':' and
+    // '_' were the two characters that silently went missing
+    // (2026-12-22): accept the near-misses instead of rejecting
+    // every add -- ';' for the colon separator, lowercase / alias /
+    // TAG_-prefixed type names, surrounding spaces, SNBT numeric
+    // suffixes (100b, 1.0f), and a bare "key=value" (type inferred).
+    [[nodiscard]] inline std::string trimSpec(const std::string& t) {
+        std::size_t b = 0, e = t.size();
+        while (b < e && std::isspace(static_cast<unsigned char>(t[b])))
+            ++b;
+        while (e > b &&
+               std::isspace(static_cast<unsigned char>(t[e - 1])))
+            --e;
+        return t.substr(b, e - b);
+    }
+
+    [[nodiscard]] inline std::string canonType(std::string type) {
+        type = trimSpec(type);
+        for (char& c : type)
+            c = static_cast<char>(
+                std::tolower(static_cast<unsigned char>(c)));
+        if (type.rfind("tag_", 0) == 0) type = type.substr(4);
+        if (type == "byte" || type == "b") return "Byte";
+        if (type == "short" || type == "s") return "Short";
+        if (type == "int" || type == "i" || type == "integer")
+            return "Int";
+        if (type == "long" || type == "l") return "Long";
+        if (type == "float" || type == "f") return "Float";
+        if (type == "double" || type == "d") return "Double";
+        if (type == "string" || type == "str" || type == "t")
+            return "String";
+        if (type == "compound" || type == "comp") return "Compound";
+        if (type == "list") return "List";
+        return type;
+    }
+
+    // Parse a scalar field by type name ("Byte".."String", any
+    // case / alias). Numbers are range-checked; String is taken
+    // verbatim (only surrounding spaces are trimmed by callers
+    // that split a spec, never here).
+    [[nodiscard]] inline nbt::TagPtr parseScalar(const std::string& typeIn,
+                                                 const std::string& textIn) {
+        const std::string type = canonType(typeIn);
+        std::string text = trimSpec(textIn);
+        if (type == "String")
+            return std::make_unique<nbt::StringTag>(textIn);
         if (text.empty()) return nullptr;
+        // SNBT suffix: 100b / 3s / 5l / 1.0f / 2.0d.
+        if (text.size() > 1) {
+            const char last = static_cast<char>(
+                std::tolower(static_cast<unsigned char>(text.back())));
+            const bool suffix =
+                (type == "Byte" && last == 'b') ||
+                (type == "Short" && last == 's') ||
+                (type == "Long" && last == 'l') ||
+                (type == "Float" && last == 'f') ||
+                (type == "Double" && last == 'd');
+            if (suffix) text.pop_back();
+        }
         auto num = [&](auto& out) {
             const char* b = text.data();
             const char* e = b + text.size();
@@ -397,24 +451,49 @@ namespace mc::modules::nbttree {
     // Add a tag under the Compound/List at `parentSegs` from a spec
     // "key:Type=value" (Compound/List take no "=value"; in a List the
     // key is ignored, ":Int=3"). Types: Byte Short Int Long Float
-    // Double String Compound List.
+    // Double String Compound List (any case). Forgiving forms:
+    // "key;Type=value" (';' is what the JIS colon key produced
+    // before the layout fix), "key=value" (Int/Double/String
+    // inferred), spaces around the separators.
     inline bool addFromSpec(nbt::Tag* root,
                             const std::vector<std::string>& parentSegs,
-                            const std::string& spec, std::string* err) {
-        const std::size_t colon = spec.find(':');
-        if (colon == std::string::npos) {
-            if (err) *err = "use key:Type=value (e.g. foo:Int=3)";
-            return false;
-        }
-        const std::string key = spec.substr(0, colon);
-        std::string rest = spec.substr(colon + 1);
+                            const std::string& specIn, std::string* err) {
+        std::string spec = trimSpec(specIn);
+        // Full-width colon from an IME left on.
+        if (const std::size_t fw = spec.find("\xEF\xBC\x9A");
+            fw != std::string::npos)
+            spec.replace(fw, 3, ":");
+        std::size_t colon = spec.find(':');
+        if (colon == std::string::npos) colon = spec.find(';');
+        std::string key;
+        std::string rest;
         std::string valueText;
         bool hasValue = false;
-        if (const std::size_t eq = rest.find('=');
-            eq != std::string::npos) {
-            valueText = rest.substr(eq + 1);
-            rest = rest.substr(0, eq);
+        if (colon == std::string::npos) {
+            const std::size_t eq = spec.find('=');
+            if (eq == std::string::npos) {
+                if (err)
+                    *err = "use key:Type=value (e.g. foo:Int=3), got: " +
+                           spec;
+                return false;
+            }
+            key = trimSpec(spec.substr(0, eq));
+            valueText = spec.substr(eq + 1);
             hasValue = true;
+            // Infer: integer -> Int, decimal -> Double, else String.
+            rest = "String";
+            if (parseScalar("Int", valueText)) rest = "Int";
+            else if (parseScalar("Double", valueText)) rest = "Double";
+        } else {
+            key = trimSpec(spec.substr(0, colon));
+            rest = spec.substr(colon + 1);
+            if (const std::size_t eq = rest.find('=');
+                eq != std::string::npos) {
+                valueText = rest.substr(eq + 1);
+                rest = rest.substr(0, eq);
+                hasValue = true;
+            }
+            rest = canonType(rest);
         }
         nbt::TagPtr value;
         if (rest == "Compound") {
