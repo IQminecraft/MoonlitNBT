@@ -453,6 +453,13 @@ namespace mc::game {
         // auto-OFF. Findings: findings-tp-coordinate-limit.md
         // / findings-effect-level-limit.md.
         std::uintptr_t commandPositionGetPosition{0};
+        // /tp execute function (71 RVA 0xa694ab0). TpNoLimit
+        // also NOPs its outOfWorld je (+0x1667, test al,al;
+        // je) and far je (+0x16c1, cmp eax,2; je): with only
+        // the coordinate clamp lifted, destinations past
+        // +/-30M still failed at those gates (2026-12-22
+        // in-game report).
+        std::uintptr_t teleportCommandExec{0};
         std::uintptr_t effectAmplifierLimitImm{0};
         // Entity tick gate (2026-12-21, findings-tick-freeze-
         // entity-damage.md): ActorTickNeededComponent emplace

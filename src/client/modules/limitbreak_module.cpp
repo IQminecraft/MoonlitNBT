@@ -163,11 +163,34 @@ namespace mc::modules {
         static_assert(sizeof(kTpOrig1) == 41 && sizeof(kTpOrig2) == 30 &&
                       sizeof(kTpOrig3) == 39 && sizeof(kTpOrig4) == 30);
 
+        // /tp execute gates (71 RVA 0xa694ab0). Lifting the
+        // coordinate clamp alone was not enough: past
+        // +/-30M the destination ChunkArea fails the
+        // outOfWorld validity check (vtable+0xe8 on
+        // [Dimension+0x1d8], je at +0x1669), and the
+        // safe-teleport helper then reports the destination
+        // chunks as unloaded (return 2 -> commands.tp.far,
+        // je at +0x16c4). Both je instructions are NOPed;
+        // the preceding test/cmp bytes are part of the
+        // verified sequence. Return 1 (collision ->
+        // safeTeleportFail) is left alone.
+        constexpr std::uint8_t kTpGateOutOrig[] = {
+            0x84, 0xC0, 0x0F, 0x84, 0x90, 0x01, 0x00, 0x00};
+        constexpr std::uint8_t kTpGateOutPatched[] = {
+            0x84, 0xC0, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+        constexpr std::uint8_t kTpGateFarOrig[] = {
+            0x83, 0xF8, 0x02, 0x0F, 0x84, 0x0E, 0x01, 0x00,
+            0x00};
+        constexpr std::uint8_t kTpGateFarPatched[] = {
+            0x83, 0xF8, 0x02, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x90};
+
         bool g_tpPatched = false;
 
         bool setTpPatch(bool apply) {
             const auto& profile = game::profile();
-            if (!profile.commandPositionGetPosition) {
+            if (!profile.commandPositionGetPosition ||
+                !profile.teleportCommandExec) {
                 log::warn("TpNoLimit: このビルド ({}) では座標"
                           "クランプが未特定のため無効です "
                           "(1.26.71.01 のみ対応)",
@@ -188,8 +211,8 @@ namespace mc::modules {
             // Patched bytes: replacement movaps + NOP padding
             // to the original length.
             std::array<std::array<std::uint8_t, 41>, 4> patched{};
-            std::array<PatchSite, 4> sites{};
-            for (std::size_t i = 0; i < sites.size(); ++i) {
+            std::array<PatchSite, 6> sites{};
+            for (std::size_t i = 0; i < 4; ++i) {
                 const TpSiteDef& def = kTpSites[i];
                 std::memset(patched[i].data(), 0x90, def.len);
                 std::memcpy(patched[i].data(), def.head, def.headLen);
@@ -197,6 +220,16 @@ namespace mc::modules {
                                      patched[i].data(), def.len,
                                      def.label};
             }
+            auto* exec = static_cast<std::uint8_t*>(
+                game::va(profile.teleportCommandExec));
+            sites[4] = PatchSite{exec + 0x1667, kTpGateOutOrig,
+                                 kTpGateOutPatched,
+                                 sizeof(kTpGateOutOrig),
+                                 "tp outOfWorld gate"};
+            sites[5] = PatchSite{exec + 0x16c1, kTpGateFarOrig,
+                                 kTpGateFarPatched,
+                                 sizeof(kTpGateFarOrig),
+                                 "tp far gate"};
             if (!applySites("TpNoLimit", sites.data(), sites.size(),
                             apply))
                 return false;
@@ -265,8 +298,8 @@ namespace mc::modules {
                   "コマンド座標の±30,000,000クランプを解除します。"
                   "共有関数のため/tpだけでなくfill/setblock/"
                   "summon/execute positioned等、座標を使う全"
-                  "コマンドに効きます。outOfWorld/far判定や"
-                  "チャンク生成の限界は残る場合があります。"
+                  "コマンドに効きます。/tpのoutOfWorld/far判定も"
+                  "解除しますが、チャンク生成の限界は残る場合があります。"
                   "遠方座標はfloat精度低下・保存破損の恐れが"
                   "あるため捨てワールド推奨。リモートマルチでは"
                   "サーバー側に効きません。1.26.71.01のみ対応"
@@ -282,7 +315,7 @@ namespace mc::modules {
             setEnabled(false);
             return;
         }
-        log::info("TpNoLimit: ON (座標クランプ4箇所を解除しました)");
+        log::info("TpNoLimit: ON (座標クランプ4箇所+outOfWorld/farゲートを解除しました)");
     }
 
     void TpNoLimit::onDisable() {
