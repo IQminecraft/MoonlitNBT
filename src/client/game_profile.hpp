@@ -428,6 +428,18 @@ namespace mc::game {
         // FallingBlockNormalTickSystem ECS impl
         // (descriptor vtable slot +0x28).
         std::uintptr_t fallingBlockSystemExecute{0};
+        // FallingTimeKeep module: per-entity falling_block tick
+        //   void tick(FallingBlockActor* this, void* arg2)
+        // 71 RVA 0x51f3600 / 70 RVA 0x51ce150. The detour resets
+        // the Time dword at this+fallingBlockTime (0x3f4 on both;
+        // inc at entry+0x1fd, cmp 601 at +0x7ea, cmp 101 at
+        // +0xa5d, all byte-checked at install) before the
+        // original runs, so the timeout delete is never reached
+        // while falling/landing/placement stay vanilla. 0 on
+        // other builds, where the module auto-OFFs.
+        // Findings: findings-falling-block-time-keep.md.
+        std::uintptr_t fallingBlockTick{0};
+        std::ptrdiff_t fallingBlockTime{0x3f4};
         // Entity tick gate (2026-12-21, findings-tick-freeze-
         // entity-damage.md): ActorTickNeededComponent emplace
         // helper (RVA 0x37bbb90), called by chunk tick and

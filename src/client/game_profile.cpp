@@ -335,6 +335,8 @@ namespace mc::game {
             .inventoryVtable    = 0x1503EEE30,   // RVA 0x103EEE30, slot7 getItem
             .photoCheck         = 0x14315ACF0,   // RVA 0x315acf0
             .photoHas           = 0x1420CB5F0,   // RVA 0x20cb5f0
+            .fallingBlockTick   = 0x1451CE150,   // RVA 0x51ce150 (71: 0x51f3600)
+            .fallingBlockTime   = 0x3f4,
             .entitySpawn        = 0x1426DD7F0,   // RVA 0x26dd7f0 (71: 0x2702810)
             .agentGate1         = 0x1432B6162,   // RVA 0x32b6162 je (education level)
             .agentGate2         = 0x1432B6194,   // RVA 0x32b6194 je (code builder)
@@ -546,6 +548,8 @@ namespace mc::game {
             .circuitTick           = 0x1420EA110, // RVA 0x20ea110
             .commandBlockSystemExecute  = 0x147740190, // RVA 0x7740190
             .fallingBlockSystemExecute  = 0x1451218D0, // RVA 0x51218d0
+            .fallingBlockTick           = 0x1451F3600, // RVA 0x51f3600 (70: 0x51ce150)
+            .fallingBlockTime           = 0x3f4,
             .actorTickNeededEmplace     = 0x1437BBB90, // RVA 0x37bbb90
             .actorTickNeededStorageVtable = 0x1502AFF50, // RVA 0x102aff50 (inner storage)
             .actorTickNeededStorageErase  = 0x140C9AB70, // RVA 0xc9ab70
