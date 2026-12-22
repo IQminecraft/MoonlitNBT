@@ -440,26 +440,41 @@ namespace mc::game {
         // Findings: findings-falling-block-time-keep.md.
         std::uintptr_t fallingBlockTick{0};
         std::ptrdiff_t fallingBlockTime{0x3f4};
-        // TpNoLimit / EffectNoLimit modules (2026-12-22):
+        // TpNoLimit / EffectNoLimit modules (2026-12-22,
+        // extended to 70/Preview/Education the same day):
         // commandPositionGetPosition is the shared
-        // CommandPosition::getPosition equivalent whose four
-        // +/-30,000,000 clamp sequences the module NOPs out
-        // (71 RVA 0x2766990, clamps at +0x2c2/+0x2eb/+0x347/
-        // +0x3b2). effectAmplifierLimitImm is the imm32 of
-        // `cmp edx, 0x100` in the /effect wrapper
-        // (71 RVA 0xa718d09), rewritten to 0x10000 so
-        // amplifier 0..65535 passes. Both are pinned on
-        // 1.26.71.01 only; 0 elsewhere, where the modules
-        // auto-OFF. Findings: findings-tp-coordinate-limit.md
-        // / findings-effect-level-limit.md.
+        // CommandPosition::getPosition equivalent whose
+        // +/-30,000,000 clamp sequences the module NOPs out.
+        // tpClampKind selects the clamp codegen: 1 = packed
+        // form, four sequences at +0x2c2/+0x2eb/+0x347/+0x3b2
+        // (70 RVA 0x2741970, 71 RVA 0x2766990, Preview RVA
+        // 0x80ba0c0 -- identical code/offsets, only the disp32s
+        // to the .rdata constants move, and the module verifies
+        // those constants really are -/+30M); 2 = Education
+        // scalar form, six per-axis sequences (RVA 0x60662c0).
+        // effectAmplifierLimitImm is the imm32 of
+        // `cmp edx, 0x100` in the /effect wrapper, rewritten
+        // to 0x10000 so amplifier 0..65535 passes (70 RVA
+        // 0xa6f2b89, 71 RVA 0xa718d09, Preview RVA 0xa6117a9,
+        // Education RVA 0x757e50d). 0 elsewhere, where the
+        // modules auto-OFF. Findings:
+        // findings-tp-coordinate-limit.md /
+        // findings-effect-level-limit.md /
+        // findings-tp-effect-preview-education.md.
         std::uintptr_t commandPositionGetPosition{0};
-        // /tp execute function (71 RVA 0xa694ab0). TpNoLimit
-        // also NOPs its outOfWorld je (+0x1667, test al,al;
-        // je) and far je (+0x16c1, cmp eax,2; je): with only
-        // the coordinate clamp lifted, destinations past
-        // +/-30M still failed at those gates (2026-12-22
-        // in-game report).
+        int tpClampKind{0};
+        // /tp execute function. TpNoLimit also NOPs its
+        // outOfWorld je (test al,al; je) and far je
+        // (cmp eax,2; je) at tpGateOutOffset/tpGateFarOffset:
+        // with only the coordinate clamp lifted, destinations
+        // past +/-30M still failed at those gates (2026-12-22
+        // in-game report). Exec RVA / gate offsets: 70
+        // 0xa66e930 +0x1667/+0x16c1, 71 0xa694ab0 same,
+        // Preview 0xc7f60e0 +0x1657/+0x16ac, Education
+        // 0x753b0c0 +0x1493/+0x14ea.
         std::uintptr_t teleportCommandExec{0};
+        std::ptrdiff_t tpGateOutOffset{0};
+        std::ptrdiff_t tpGateFarOffset{0};
         std::uintptr_t effectAmplifierLimitImm{0};
         // Entity tick gate (2026-12-21, findings-tick-freeze-
         // entity-damage.md): ActorTickNeededComponent emplace
