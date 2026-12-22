@@ -20,6 +20,7 @@
 #include "module.hpp"
 #include "photo_module.hpp"
 #include "fallingtimekeep_module.hpp"
+#include "limitbreak_module.hpp"
 #include "flatlayers_module.hpp"
 #include "tickfreeze_module.hpp"
 
@@ -70,6 +71,12 @@ namespace mc::modules {
         // 1.26.70.03 / 1.26.71.01 only, auto-OFF elsewhere).
         // Falling/landing/placement stay vanilla.
         mgr.add<FallingTimeKeep>();
+        // World: lift the +/-30,000,000 command-position clamp
+        // (all position commands, not just /tp) and the
+        // /effect amplifier cap 255 -> 65535. Default OFF;
+        // 1.26.71.01 only, auto-OFF elsewhere.
+        mgr.add<TpNoLimit>();
+        mgr.add<EffectNoLimit>();
         // World: pass the Education/Code Builder gates in a normal
         // world (/agent, /codebuilder). Default OFF. On Education
         // itself Code Builder is built in, so the module row is not

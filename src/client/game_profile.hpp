@@ -440,6 +440,20 @@ namespace mc::game {
         // Findings: findings-falling-block-time-keep.md.
         std::uintptr_t fallingBlockTick{0};
         std::ptrdiff_t fallingBlockTime{0x3f4};
+        // TpNoLimit / EffectNoLimit modules (2026-12-22):
+        // commandPositionGetPosition is the shared
+        // CommandPosition::getPosition equivalent whose four
+        // +/-30,000,000 clamp sequences the module NOPs out
+        // (71 RVA 0x2766990, clamps at +0x2c2/+0x2eb/+0x347/
+        // +0x3b2). effectAmplifierLimitImm is the imm32 of
+        // `cmp edx, 0x100` in the /effect wrapper
+        // (71 RVA 0xa718d09), rewritten to 0x10000 so
+        // amplifier 0..65535 passes. Both are pinned on
+        // 1.26.71.01 only; 0 elsewhere, where the modules
+        // auto-OFF. Findings: findings-tp-coordinate-limit.md
+        // / findings-effect-level-limit.md.
+        std::uintptr_t commandPositionGetPosition{0};
+        std::uintptr_t effectAmplifierLimitImm{0};
         // Entity tick gate (2026-12-21, findings-tick-freeze-
         // entity-damage.md): ActorTickNeededComponent emplace
         // helper (RVA 0x37bbb90), called by chunk tick and

@@ -550,6 +550,8 @@ namespace mc::game {
             .fallingBlockSystemExecute  = 0x1451218D0, // RVA 0x51218d0
             .fallingBlockTick           = 0x1451F3600, // RVA 0x51f3600 (70: 0x51ce150)
             .fallingBlockTime           = 0x3f4,
+            .commandPositionGetPosition = 0x142766990, // RVA 0x2766990 (TpNoLimit)
+            .effectAmplifierLimitImm    = 0x14A718D09, // RVA 0xa718d09 (EffectNoLimit)
             .actorTickNeededEmplace     = 0x1437BBB90, // RVA 0x37bbb90
             .actorTickNeededStorageVtable = 0x1502AFF50, // RVA 0x102aff50 (inner storage)
             .actorTickNeededStorageErase  = 0x140C9AB70, // RVA 0xc9ab70

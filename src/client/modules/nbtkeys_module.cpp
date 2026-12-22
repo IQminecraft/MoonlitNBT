@@ -508,7 +508,10 @@ namespace mc::modules {
             int         conflictGroup;  // 0 = none
         };
         // Bedrock numeric enchant ids (ench list {id,lvl}); lvl is
-        // clamped 0..255 on read, so over-max levels are allowed.
+        // a ShortTag and the game applies no clamp on read, so
+        // levels up to 32767 are allowed (findings-enchant-level-
+        // limit.md). The editor clamps 0..32767: existing levels
+        // in that range survive opening the editor and APPLY.
         constexpr EnchantDef kEnchants[42] = {
             {"protection", 4, 1},       {"fire_protection", 4, 1},
             {"feather_falling", 4, 0},  {"blast_protection", 4, 1},
@@ -552,7 +555,7 @@ namespace mc::modules {
                         int lvl = e->getIntOr("lvl", 0);
                         if (const auto* t = e->getShort("lvl")) lvl = t->value;
                         if (idv >= 0 && idv < kEnchantCount)
-                            enchantLevels_[idv] = std::clamp(lvl, 0, 255);
+                            enchantLevels_[idv] = std::clamp(lvl, 0, 32767);
                     }
                 }
             }
@@ -606,13 +609,16 @@ namespace mc::modules {
                  std::format("{} ({})", def.name, idx),
                  lvl > 0 ? kAccent : kText, kTextSize, Align::Left,
                  false);
-            text(Rect{rect.right() - 190.0f, rect.y, 70.0f, rect.h},
+            text(Rect{rect.right() - 288.0f, rect.y, 92.0f, rect.h},
                  std::format("Lv {} / max {}", lvl, def.maxLevel),
                  lvl > def.maxLevel ? kWarn : kDim, kTextSize,
                  Align::Left, false);
-            const float bx = rect.right() - 112.0f;
-            const char* labels[4] = {"-10", "-", "+", "+10"};
-            for (int b = 0; b < 4; ++b) {
+            // Large steps + MAX so 32767 is reachable without
+            // thousands of clicks (see enchantClick).
+            const float bx = rect.right() - 193.0f;
+            const char* labels[7] = {"-1k", "-100", "-", "+",
+                                     "+100", "+1k", "MAX"};
+            for (int b = 0; b < 7; ++b) {
                 const Rect btn{bx + static_cast<float>(b) * 27.0f,
                                rect.y + 2.0f, 25.0f, rect.h - 4.0f};
                 fillRoundedRect(btn, btn.contains(mx, my) ? kHover : kTitle,
@@ -659,11 +665,17 @@ namespace mc::modules {
         if (idx < 0 || idx >= kEnchantCount) return false;
         const auto& def = kEnchants[idx];
         int& lvl = enchantLevels_[idx];
-        const float bx = L.list.right() - 112.0f;
+        const float bx = L.list.right() - 193.0f;
         if (mx >= bx) {
-            const int b = static_cast<int>((mx - bx) / 27.0f);
-            const int delta = b == 0 ? -10 : b == 1 ? -1 : b == 2 ? 1 : 10;
-            lvl = std::clamp(lvl + delta, 0, 255);
+            const int b = std::clamp(
+                static_cast<int>((mx - bx) / 27.0f), 0, 6);
+            if (b == 6) {
+                lvl = 32767;  // MAX (ShortTag lvl ceiling)
+            } else {
+                constexpr int kDeltas[6] = {-1000, -100, -1,
+                                            1,     100,  1000};
+                lvl = std::clamp(lvl + kDeltas[b], 0, 32767);
+            }
         } else {
             lvl = lvl > 0 ? 0 : def.maxLevel;
         }
