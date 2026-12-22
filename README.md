@@ -2,6 +2,8 @@
 
 <p align="center"><img src="icon.png" width="160" alt="MoonlitNBT icon"></p>
 
+![MoonlitNBT screenshot](assets/screenshot.png)
+
 Minecraft Bedrock 用の注入型 DLL クライアントです。ゲーム内 UI でモジュールを切り替えたり、アイテムの NBT を見て書き換えたりできます。
 
 現在のバージョンは **v1.1.0** です。

@@ -11,6 +11,7 @@
 *.bmp
 *.png
 !docs/**/*.png
+!assets/screenshot.png
 # NOTE: the `!assets/icons/**/*.png` exception is gone on purpose. Those 1,122
 # PNGs were a broken name->image mapping and are no longer part of the client:
 # the item list draws no icon files at all (the game-side item renderer is the
