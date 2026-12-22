@@ -17,27 +17,7 @@ MoonlitNBT は Windows 11 向けの注入型 DLL フッククライアントで�
 
 ## 起動から終了までの流れ
 
-```mermaid
-sequenceDiagram
-    participant U as 利用者
-    participant D as MoonlitNBT.dll
-    participant G as ゲーム本体
-    U->>G: DLL を注入
-    D->>D: exe バージョン検出 → プロファイル選択
-    alt プロファイル検証に失敗
-        D->>U: オーバーレイに1行表示して停止（フックなし）
-    else 検証 OK
-        D->>G: シグネチャスキャン → フック一括設置
-        D->>D: MoonlitConfig.txt から設定復元
-        D->>U: 右上トーストで注入完了を通知
-        loop プレイ中
-            G->>D: フック経由イベント（描画・入力・tick・チャット等）
-            D->>G: モジュール処理 / UI 描画コマンド
-        end
-        U->>D: F10 / .eject
-        D->>G: フック解除・状態復元して解放
-    end
-```
+![起動から終了までの流れ](assets/technical-lifecycle.webp)
 
 ポイント:
 
@@ -100,16 +80,7 @@ GitHub Release の添付ファイルとして配布しています。取得方�
 
 重いヒープ走査は全廃し、イベント捕捉に置き換えています。
 
-```mermaid
-flowchart TD
-    Inject["DLL 注入"] --> When{"ワールド入場前？"}
-    When -->|"入場前"| Ctor["ServerPlayer ctor フックで捕捉（即時）"]
-    When -->|"入場後"| Event["サーバ側 GameMode イベント待ち<br/>ブロック設置 / 攻撃 / 右クリックのいずれか1回"]
-    Event --> Verify{"vtable 完全一致<br/>＋構造チェーン<br/>＋Inventory vtable 一致？"}
-    Verify -->|"OK"| Captured["ServerPlayer 捕捉完了<br/>authoritative 書き戻し有効"]
-    Verify -->|"NG（クライアント側候補等）"| Event
-    Ctor --> Captured
-```
+![プレイヤー捕捉（ヒープスキャンなし）](assets/technical-player-capture.webp)
 
 - authoritative 書き戻し: 表示用（クライアント側）の書き込みに加え、
   統合サーバ側（ServerPlayer）へも書き込みます。未捕捉の間は表示のみになります。
@@ -170,7 +141,9 @@ MoonlitNBT/
 ├── LICENSE              MIT
 ├── icon.png
 ├── assets/              TECHNICAL.md 用の図
-│   └── technical-overview.webp
+│   ├── technical-overview.webp
+│   ├── technical-lifecycle.webp
+│   └── technical-player-capture.webp
 ├── build.ps1            ビルドスクリプト
 ├── native/              解析用 exe の取得案内（exe 本体は Release 添付）
 │   ├── README.md
