@@ -43,6 +43,7 @@ Preview / Education 向けの今回追加分は実機未確認です。
 - **TickFreeze**: 操作や保存は通したまま、ブロック更新・エンティティ・レッドストーンの伝播を止めます。攻撃や骨粉などの右クリックは貯められ、再開 / Step で反映されます。ドア・ベッド・ピストンの相方は凍結中は壊れません
 - **FallingTimeKeep**: 落下中のブロックが消えずに落ち続けます
 - **TpNoLimit / EffectNoLimit**: tp の座標制限（±30,000,000）と effect の強さ上限を解除します
+- **ItemLockBypass**: `minecraft:item_lock` 付きアイテムのドロップ・インベントリ／コンテナ内移動の制限を解除します。1.26.71.01 / Preview 1.27.0.22 / Education 1.26.34.0 対応（他版では自動OFF）。ローカルワールド（統合サーバー含む）で有効です。リモートではクライアント側の制限は外れますが、サーバー側が item_lock を検証する場合（BDS / Realms 等）は拒否される可能性があります
 - **Code Builder**（通常版・Preview）: MakeCode 画面を表示し、agent の作成・移動やブロック実行ができます。Education では標準機能があるため項目を表示しません
 - **NoPhotoTransfer**: photo アイテムの転送要求を止めます
 - **チャットコマンド**: `.help` / `.items` / `.give` / `.bind` / `.eject` など。クライアント専用コマンドはサーバーへ送信されません

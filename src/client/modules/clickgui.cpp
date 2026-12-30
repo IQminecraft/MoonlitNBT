@@ -9,6 +9,7 @@
 #include "clickgui.hpp"
 
 #include "../../core/log.hpp"
+#include "../draw/liquid/liquid_host.hpp"
 #include "../draw/render_bridge.hpp"
 #include "blocknbtkeys_module.hpp"
 #include "entitynbtkeys_module.hpp"
@@ -36,9 +37,10 @@ namespace mc::modules {
         setPersistEnabled(false);
         addBool("Show Tooltips", &showTooltips_,
                 "モジュール行にホバーしたとき説明を表示します");
-        addEnum("Insert UI", &uiStyle_, {"Settings UI", "ClickGui"},
-                "Insertで開くUI。設定UI=左カテゴリ+詳細、"
-                "ClickGui=カテゴリ列の旧形式");
+        addEnum("Insert UI", &uiStyle_,
+                {"Liquid"},
+                "Insertで開くUI。Liquid=ぼかし付きガラスUIのみ "
+                "(旧UIは廃盤)");
         g_instance = this;
     }
 
@@ -96,26 +98,10 @@ namespace mc::modules {
 
     bool ClickGui::handleKey(int vk) {
         if (!enabled()) return false;
-        if (uiStyle_ == 1 && expanded_ && expanded_->textEditing() &&
-            expanded_->handleKey(vk)) {
-            return true;
-        }
-        uikit::PanelHost host;
-        host.mode = uikit::PanelMode::World;
-        host.self = this;
-        host.ctx = this;
-        host.onClose = [](void* ctx) {
-            static_cast<ClickGui*>(ctx)->setEnabled(false);
-        };
-        host.logTag = "ClickGui";
-        // Classic mode: Esc collapses the expanded module first.
-        if (uiStyle_ == 1 && vk == VK_ESCAPE && expanded_ &&
-            !state_.listeningKey) {
-            if (expanded_->textEditing()) expanded_->commitTextEdit();
-            expanded_ = nullptr;
-            return true;
-        }
-        return uikit::handlePanelKey(state_, host, vk);
+        // Liquid panel keys: search typing, keybind capture,
+        // FlatLayers text edit, Esc detail->list / close. Insert
+        // falls through to the module keybind toggle.
+        return liquidhost::handleKey(vk, false);
     }
 
     draw::Rect ClickGui::windowRect(Category c) const {
@@ -335,64 +321,22 @@ namespace mc::modules {
     void ClickGui::onRenderPost() {
         if (!enabled()) return;
         const auto& in = gameinput::state();
-        state_.openFrames = std::min(state_.openFrames + 1.0f, 8.0f);
         cursorX_ = in.mouseX;
         cursorY_ = in.mouseY;
         cursorVisible_ = in.valid;
         hovered_ = nullptr;
-        layoutDefaults();
-        const float a = uikit::alphaOf(state_.openFrames);
-        if (uiStyle_ == 1) {
-            drawClassic(in, a);
-            return;
-        }
-
-        uikit::PanelHost host;
-        host.mode = uikit::PanelMode::World;
-        host.self = this;
-        host.ctx = this;
-        host.onClose = [](void* ctx) {
-            static_cast<ClickGui*>(ctx)->setEnabled(false);
-        };
-        host.openPressToOpen = [](void* ctx, IModule& module) {
-            static_cast<ClickGui*>(ctx)->openPressToOpen(module);
-        };
-        host.hoveredOut = &hovered_;
-        host.hoveredRowOut = &hoveredRow_;
-        host.minPanelH = 150.0f;
-        host.logTag = "ClickGui";
-        const auto buildStart = std::chrono::steady_clock::now();
-        panel_ = uikit::renderPanel(state_, host, true, a);
-        const double buildMs =
-            std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - buildStart)
-                .count();
-        // Always-on slow-build log (throttled): the menu panel logs
-        // its build on open, the in-world panel had no timing at
-        // all, which made "Insertが重い" undiagnosable from the log.
-        static std::uint64_t s_lastSlowLogMs = 0;
-        static bool s_loggedFirstBuild = false;
-        const std::uint64_t nowMs = GetTickCount64();
-        if (!s_loggedFirstBuild || (buildMs > 8.0 &&
-                                    nowMs - s_lastSlowLogMs >= 1000)) {
-            s_loggedFirstBuild = true;
-            s_lastSlowLogMs = nowMs;
-            log::info("ClickGui: パネル構築 {:.3f}ms commands={}",
-                      buildMs, draw::queuedCount());
-        }
-        if (!enabled()) return;  // a pill opened another UI / closed us
-
-        if (!state_.detail && hovered_ && showTooltips_)
-            drawTooltip(hoveredRow_, *hovered_);
-
-        // Fallback cursor only while the game still has the mouse
-        // captured (release failed); two cursors must never show.
+        // The Liquid panel draws in the Present hook; the render
+        // bridge feeds it input/open state after renderPost. The
+        // old settings panel / classic ClickGui below (drawClassic,
+        // ui_common) are retired and never called. Only the
+        // fallback cursor stays on the draw queue (replayed by the
+        // Liquid overlay).
         if (cursorVisible_ && !renderbridge::cursorReleased()) {
             constexpr float k = 5.0f;
             draw::fillRect(draw::Rect{cursorX_ - k, cursorY_, k * 2.0f, 1.0f},
-                           uikit::fade(kCursor, a));
+                           kCursor);
             draw::fillRect(draw::Rect{cursorX_, cursorY_ - k, 1.0f, k * 2.0f},
-                           uikit::fade(kCursor, a));
+                           kCursor);
         }
     }
 

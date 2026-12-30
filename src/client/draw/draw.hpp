@@ -32,6 +32,7 @@
 // by `uiScale()` itself: that would make drawing and hit-testing disagree.
 //
 #include <cstddef>
+#include <functional>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -95,6 +96,10 @@ namespace mc::draw {
         // fill (panels) first, then icons, then text, so a tooltip background
         // recorded as a normal fill would sit under the icons it covers.
         bool        overlay{false};
+        // Fill only: corner radius in GAME units (Liquid overlay
+        // SDF rendering; the game backend ignores it because rounded
+        // rects reach it pre-decomposed into strips).
+        float       radius{0.0f};
         std::string text;
         // Kind::Item only: the game's own Item* (`Entry::item` from the item
         // registry), the Damage/aux value, where the icon's TOP-LEFT goes, and
@@ -149,6 +154,20 @@ namespace mc::draw {
 
     // Drops everything (eject).
     void shutdown();
+
+    // Liquid overlay sink (2026-12-30, old UI retired): when set,
+    // flush() hands Fill/Text commands to the sink (drawn by the
+    // Liquid Present path: blur + SDF + DWrite) instead of the game
+    // renderer, and only Item commands (icons, which need the
+    // game's item renderer) still go through the backend. Rounded
+    // rects are then recorded as ONE command with `radius` instead
+    // of horizontal strips. `uiScale` converts command (game) units
+    // back to design units; `hasItems` tells the overlay icons sit
+    // under it. Clearing the sink restores the old game path (the
+    // code stays, it is just never selected any more).
+    using LiquidSink =
+        std::function<void(const std::vector<Command>&, float, bool)>;
+    void setLiquidSink(LiquidSink sink);
 
     // Drops queued commands without drawing them. The menu UI uses this
     // before re-queueing itself at flushText time (see render_bridge).

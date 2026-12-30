@@ -4,6 +4,7 @@
 #include "hud.hpp"
 
 #include "../draw/draw.hpp"
+#include "../draw/liquid/liquid_host.hpp"
 #include "../version.hpp"
 
 #include <algorithm>
@@ -68,16 +69,20 @@ namespace mc::modules {
     HudModule* HudModule::instance() { return g_instance; }
 
     void HudModule::onRenderPost() {
+        // Liquid only: watermark/ArrayList are drawn by the Present
+        // path (blur + SDF + DWrite); here only the editor rects are
+        // kept up to date. No old-HUD fallback (retired 2026-12-30).
+        const bool draw = false;
         // The watermark is OUTSIDE the ArrayList gate: turning the list off must
         // not remove the client's mark.
-        drawWatermark();
+        drawWatermark(draw);
         if (!showArrayList_) { arrayListRect_ = draw::Rect{}; return; }
-        drawArrayList();
+        drawArrayList(draw);
         // A -Wextra-clean reminder that the palette is shared by both halves.
         (void)kShadow;
     }
 
-    void HudModule::drawWatermark() {
+    void HudModule::drawWatermark(bool draw) {
         using namespace draw;
 
         // Design units: the draw layer converts once (draw::uiScale).
@@ -100,6 +105,7 @@ namespace mc::modules {
                          padX * 2.0f + nameW + 6.0f * scale + verW,
                          lineH + 2.0f * scale};
         watermarkRect_ = plate;
+        if (!draw) return;
         fillRoundedRect(plate, kBar, 6.0f * scale);
         fillRoundedRect(Rect{x, y, 1.5f * scale, plate.h}, kAccent,
                         0.75f * scale);
@@ -111,7 +117,7 @@ namespace mc::modules {
              version, kDim, kTextSize * scale, Align::Left, true);
     }
 
-    void HudModule::drawArrayList() {
+    void HudModule::drawArrayList(bool draw) {
         using namespace draw;
 
         struct Entry {
@@ -146,11 +152,13 @@ namespace mc::modules {
             maxW = std::max(maxW, w);
             const float x = arrayListX_ > 0.0f ? arrayListX_
                                                : screenSize.w - w - 3.0f;
-            fillRoundedRect(Rect{x, y, w, lineH}, kBar, 6.0f * scale);
-            fillRoundedRect(Rect{x, y, 1.5f * scale, lineH}, kAccent,
-                            0.75f * scale);
-            text(Rect{x + 5.0f * scale, y, w - 6.0f * scale, lineH}, e.name,
-                 kText, kTextSize * scale, Align::Left, true);
+            if (draw) fillRoundedRect(Rect{x, y, w, lineH}, kBar, 6.0f * scale);
+            if (draw) {
+                fillRoundedRect(Rect{x, y, 1.5f * scale, lineH}, kAccent,
+                                0.75f * scale);
+                text(Rect{x + 5.0f * scale, y, w - 6.0f * scale, lineH},
+                     e.name, kText, kTextSize * scale, Align::Left, true);
+            }
             y += lineH;
         }
         // Bounding box for the HUD editor (empty when nothing is listed).

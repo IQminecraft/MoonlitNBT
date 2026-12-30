@@ -34,6 +34,7 @@ namespace mc::draw {
         std::size_t           g_lastFlushed{0};
         std::vector<Command>  g_snapshot;
         bool                  g_snapshotValid{false};
+        LiquidSink            g_liquidSink;
         std::unordered_map<std::string, float> g_measureCache;
 
         // The ONE conversion between design units and game units.
@@ -121,6 +122,49 @@ namespace mc::draw {
             }
             copy.swap(g_commands);
         }
+        LiquidSink sink;
+        float sinkScale = 1.0f;
+        {
+            std::scoped_lock lock(g_mutex);
+            sink = g_liquidSink;
+            sinkScale = scaleLocked();
+        }
+        if (sink) {
+            // Liquid overlay: Fill/Text go to the sink, Item icons
+            // stay on the game backend. FillOnly keeps text/item/
+            // overlay queued for the text pass, as before.
+            std::vector<Command> batch;
+            std::vector<Command> items;
+            std::vector<Command> keep;
+            bool hasItems = false;
+            for (auto& cmd : copy) {
+                if (cmd.kind == Command::Kind::Item) {
+                    hasItems = true;
+                    if (phase == backend::Phase::FillOnly)
+                        keep.push_back(std::move(cmd));
+                    else
+                        items.push_back(std::move(cmd));
+                } else if (phase == backend::Phase::FillOnly &&
+                           (cmd.kind == Command::Kind::Text || cmd.overlay)) {
+                    keep.push_back(std::move(cmd));
+                } else {
+                    batch.push_back(std::move(cmd));
+                }
+            }
+            if (!batch.empty() || hasItems) sink(batch, sinkScale, hasItems);
+            const bool ok = backend::flush(uiContext, items, phase);
+            std::scoped_lock lock(g_mutex);
+            if (ok) {
+                g_ready = true;
+                for (auto& cmd : keep) g_commands.push_back(std::move(cmd));
+                if (phase != backend::Phase::FillOnly)
+                    g_lastFlushed = batch.size() + items.size();
+            } else {
+                for (auto& cmd : items) g_commands.push_back(std::move(cmd));
+                for (auto& cmd : keep) g_commands.push_back(std::move(cmd));
+            }
+            return ok;
+        }
         const bool ok = backend::flush(uiContext, copy, phase);
         {
             std::scoped_lock lock(g_mutex);
@@ -198,11 +242,17 @@ namespace mc::draw {
         return g_snapshotValid ? g_snapshot.size() : 0;
     }
 
+    void setLiquidSink(LiquidSink sink) {
+        std::scoped_lock lock(g_mutex);
+        g_liquidSink = std::move(sink);
+    }
+
     void shutdown() {
         // The process is unloading the client: drop the cached ItemStacks WITHOUT
         // calling game code (the items may already be gone).
         backend::releaseItems(false);
         std::scoped_lock lock(g_mutex);
+        g_liquidSink = nullptr;
         g_commands.clear();
         g_snapshot.clear();
         g_snapshotValid = false;
@@ -279,6 +329,24 @@ namespace mc::draw {
         void fillRoundedImpl(const Rect& r, Color color, float radius,
                              Corners corners, bool overlay, bool fringe) {
             if (r.w <= 0.0f || r.h <= 0.0f) return;
+            {
+                std::scoped_lock lock(g_mutex);
+                if (g_liquidSink) {
+                    // Liquid SDF draws the rounded rect natively:
+                    // one command, no strip decomposition. Corner
+                    // selection (Top/Bottom) is approximated as All.
+                    const float s = scaleLocked();
+                    Command c;
+                    c.kind = Command::Kind::Fill;
+                    c.rect = toGame(r, s);
+                    c.color = color;
+                    c.overlay = overlay;
+                    c.radius = std::clamp(radius, 0.0f,
+                                          std::min(r.w, r.h) * 0.5f) * s;
+                    push(std::move(c));
+                    return;
+                }
+            }
             const auto emit = [overlay](const Rect& strip, Color c) {
                 if (overlay) fillRectOverlay(strip, c);
                 else fillRect(strip, c);

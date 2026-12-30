@@ -116,6 +116,7 @@ GitHub Release の添付ファイルとして配布しています。取得方�
 | TickFreeze | sim 自体は止めず、凍結中だけブロック更新系をゲート（pending / random tick、neighbor queue、BlockEntity tick、CircuitSystem、エンティティ tick 付与制御など計14フック、バイト照合付き・不一致時自動 OFF）。攻撃・骨粉等の右クリックはキューに貯めて Step / resume で再生。ドア / ベッド / ピストンの相方除去は同期 setBlock 内のため、凍結中は入れ子の相方 air 化を保留して解除時に再生。Education は 11/14 の部分対応 |
 | FallingTimeKeep | falling_block の Time を毎 tick 0 に戻して落下を永続化 |
 | TpNoLimit / EffectNoLimit | tp の座標クランプに加え outOfWorld / far ゲートも解除。effect amplifier は実行中 65535 まで解放できるが、NBT 保存は Byte のため再読込で mod 256 に化ける |
+| ItemLockBypass | CompoundTag の汎用キー参照 2 本（keyExists = キー引き、getByte = Byte タグ限定引き）を MinHook でフックし、キーが `minecraft:item_lock`（長さ 0x13）のときだけ nullptr（＝キー不在）を返す。全判定（ドロップ、tryTransfer、Molang、スクリプト、通知、統合サーバーの ItemStackRequest 検証）がこの 2 本を通るため一斉に外れる。書込は putByte の別関数なので保存 NBT は無傷。71 / Preview / Education のみ（入口 26 バイト＋本体末尾の型チェックを照合、不一致で自動 OFF）。リモートはサーバー側検証があれば弾かれる |
 | Code Builder | 通常版 exe に残る Code Builder 一式を使い、プラットフォーム WebView 実装が無い分は自前 WebView2 ホスト（`codebuilder_webview.cpp`）＋bridge JS 注入＋IPC 応答再現（`codebuilder_companion.cpp`）で MakeCode と接続。`geteduclientinfo` の `header.version=17104896`（0x01050000）が V2 経路への切替キー |
 | EntityList | Level の定義マップを列挙して全種類表示。生成は生成本体の直接呼び出し |
 | Items UI | アイテムレジストリ列挙＋ゲーム内アイコン描画。初表示時のみ全取得 |

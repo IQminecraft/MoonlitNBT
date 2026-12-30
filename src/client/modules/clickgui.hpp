@@ -37,6 +37,15 @@ namespace mc::modules {
 
         [[nodiscard]] bool isOpen() const noexcept { return enabled(); }
         [[nodiscard]] bool tooltipsEnabled() const noexcept { return showTooltips_; }
+        // Liquid is the only UI (old styles retired 2026-12-30;
+        // their code stays but is never called). Kept returning 2
+        // so any saved style value is ignored.
+        [[nodiscard]] int uiStyle() const noexcept { return 2; }
+
+        // Press-to-open row action (open the module's own window).
+        // Public for the Liquid host, whose Action rows run on the
+        // game thread through the same path as the old panels.
+        void openPressToOpen(IModule& module);
 
         // The panel rectangle when `c` is the selected category
         // (empty otherwise), for panels that must not overlap.
@@ -49,8 +58,6 @@ namespace mc::modules {
 
     private:
         void layoutDefaults();
-        // Press-to-open row action (open the module's own window).
-        void openPressToOpen(IModule& module);
         void drawTooltip(const draw::Rect& hoveredRow, IModule& module);
         // Classic ClickGui (category columns), kept as an alternative
         // to the unified settings UI; "Insert UI" setting switches.
@@ -59,7 +66,7 @@ namespace mc::modules {
         uikit::PanelState state_;
         draw::Rect  panel_{};
         bool        showTooltips_{true};
-        int         uiStyle_{0};  // 0 = 設定UI, 1 = ClickGui (classic)
+        int         uiStyle_{2};  // Liquid only (old styles retired)
         IModule*    expanded_{};  // classic: settings-expanded module
         IModule*    hovered_{};
         draw::Rect  hoveredRow_{};

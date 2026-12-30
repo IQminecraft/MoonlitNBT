@@ -483,6 +483,27 @@ namespace mc::game {
         std::ptrdiff_t tpGateOutOffset{0};
         std::ptrdiff_t tpGateFarOffset{0};
         std::uintptr_t effectAmplifierLimitImm{0};
+        // ItemLockBypass module (2026-12-28,
+        // findings-item-lock.md): the two generic CompoundTag
+        // key-lookup primitives every minecraft:item_lock check
+        // in the process goes through (all 55 string xrefs on 71
+        // are inline expansions calling one of these):
+        //   itemLockKeyExists(self, key) -> Tag* / nullptr
+        //     (type 0xff child treated as missing)
+        //   itemLockGetByte(self, key)   -> ByteTag* or nullptr
+        //     (only when the child's type byte is 1)
+        // The module's detours return nullptr when the key is
+        // "minecraft:item_lock" (len 0x13) and forward to the
+        // trampoline otherwise, so the lock is invisible to every
+        // check (client, Molang, scripts, integrated server)
+        // while putByte / save keep writing the real key.
+        // 71 RVA 0x3c9f310 / 0x3c9f410; Preview RVA 0x4a9b280 /
+        // 0x4a9b380; Education RVA 0xb8d3d0 / 0xb8d4d0 (body
+        // byte-identical on 71 and Education except call rel32s;
+        // verified before hooking). 0 elsewhere (1.26.70.03 /
+        // 1.26.63.01 unpinned) -- the module auto-OFFs there.
+        std::uintptr_t itemLockKeyExists{0};
+        std::uintptr_t itemLockGetByte{0};
         // Entity tick gate (2026-12-21, findings-tick-freeze-
         // entity-damage.md): ActorTickNeededComponent emplace
         // helper (RVA 0x37bbb90), called by chunk tick and

@@ -562,6 +562,8 @@ namespace mc::game {
             .tpGateOutOffset            = 0x1667,
             .tpGateFarOffset            = 0x16c1,
             .effectAmplifierLimitImm    = 0x14A718D09, // RVA 0xa718d09 (EffectNoLimit)
+            .itemLockKeyExists          = 0x143C9F310, // RVA 0x3c9f310 (ItemLockBypass)
+            .itemLockGetByte            = 0x143C9F410, // RVA 0x3c9f410 (ItemLockBypass)
             .actorTickNeededEmplace     = 0x1437BBB90, // RVA 0x37bbb90
             .actorTickNeededStorageVtable = 0x1502AFF50, // RVA 0x102aff50 (inner storage)
             .actorTickNeededStorageErase  = 0x140C9AB70, // RVA 0xc9ab70
@@ -822,6 +824,8 @@ namespace mc::game {
             .tpGateOutOffset            = 0x1657,
             .tpGateFarOffset            = 0x16ac,
             .effectAmplifierLimitImm    = 0x14A6117A9, // RVA 0xa6117a9 (EffectNoLimit)
+            .itemLockKeyExists          = 0x144A9B280, // RVA 0x4a9b280 (ItemLockBypass)
+            .itemLockGetByte            = 0x144A9B380, // RVA 0x4a9b380 (ItemLockBypass)
             .actorTickNeededEmplace     = 0x143A91F60, // RVA 0x3a91f60 (registry arg)
             .actorTickNeededStorageVtable = 0x1526534A0, // RVA 0x126534a0
             .actorTickNeededStorageErase  = 0x141B33790, // RVA 0x1b33790
@@ -1130,6 +1134,8 @@ namespace mc::game {
             .tpGateOutOffset            = 0x1493,
             .tpGateFarOffset            = 0x14ea,
             .effectAmplifierLimitImm    = 0x14757E50D, // RVA 0x757e50d (EffectNoLimit)
+            .itemLockKeyExists          = 0x140B8D3D0, // RVA 0xb8d3d0 (ItemLockBypass)
+            .itemLockGetByte            = 0x140B8D4D0, // RVA 0xb8d4d0 (ItemLockBypass)
             .actorTickNeededEmplace     = 0x140971110, // RVA 0x971110 (storage arg)
             .actorTickNeededStorageVtable = 0x14CA11340, // RVA 0xca11340
             .actorTickNeededStorageErase  = 0x14094F100, // RVA 0x94f100

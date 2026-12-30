@@ -1,16 +1,19 @@
 //
 // Moonlit Client - main-menu settings window implementation
 //
-// Thin shell over the shared panel in ui_common.hpp (see header).
+// Liquid is the only UI (2026-12-30): this shell owns open/close
+// state only. The old panel (ui_common renderPanel) stays in the
+// tree but is never called; the Liquid panel is fed by
+// liquidhost::menuSettingsFrame from the render bridge, including
+// search, close button, and per-module setting editing.
 //
 #include "settings_window.hpp"
 
 #include "../../core/log.hpp"
+#include "../draw/liquid/liquid_host.hpp"
 #include "clickgui.hpp"
 
 #include <windows.h>
-
-#include <algorithm>
 
 namespace mc::modules {
 
@@ -25,48 +28,27 @@ namespace mc::modules {
         if (!open) gameinput::clearBlockedRect();
         state_.openFrames = 0.0f;
         state_.dragging = false;
+        legacyDetail_ = false;
         if (!open) state_.resetCapture();
         log::info("settings: 設定ウィンドウを{}ました", open ? "開き" : "閉じ");
     }
 
+    void SettingsWindow::openLegacyDetail(IModule* module) {
+        // Retired: setting editing lives in the Liquid detail view.
+        (void)module;
+    }
+
     bool SettingsWindow::handleKey(int vk) {
         if (!open_) return false;
-        uikit::PanelHost host;
-        host.mode = uikit::PanelMode::Menu;
-        host.self = ClickGui::instance();
-        host.ctx = this;
-        host.onClose = [](void* ctx) {
-            static_cast<SettingsWindow*>(ctx)->setOpen(false);
-        };
-        host.logTag = "settings";
-        if (uikit::handlePanelKey(state_, host, vk)) return true;
-        // Insert (the ClickGui keybind) closes this window on the menu
-        // instead of toggling the ClickGui open behind it.
-        if (auto* gui = ClickGui::instance();
-            gui && gui->keybind() != 0 && vk == gui->keybind()) {
-            setOpen(false);
-            return true;
-        }
-        return false;
+        // Search typing / keybind capture / FlatLayers text edit /
+        // Esc detail->list / Esc+Insert close (close request is
+        // consumed by the bridge, which owns this window).
+        return liquidhost::handleKey(vk, true);
     }
 
     void SettingsWindow::render(bool handleInput) {
-        if (!open_) return;
-        if (handleInput)
-            state_.openFrames = std::min(state_.openFrames + 1.0f, 8.0f);
-        uikit::PanelHost host;
-        host.mode = uikit::PanelMode::Menu;
-        host.self = ClickGui::instance();
-        host.ctx = this;
-        host.onClose = [](void* ctx) {
-            static_cast<SettingsWindow*>(ctx)->setOpen(false);
-        };
-        host.setBlockedRect = true;
-        host.minPanelH = 160.0f;
-        host.centerInitial = true;
-        host.logTag = "settings";
-        (void)uikit::renderPanel(state_, host, handleInput,
-                              uikit::alphaOf(state_.openFrames));
+        // Retired old panel: never drawn. Liquid draws in Present.
+        (void)handleInput;
     }
 
 } // namespace mc::modules

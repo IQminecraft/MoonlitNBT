@@ -31,6 +31,7 @@
 #include "../suppress.hpp"
 #include "../window.hpp"
 #include "draw.hpp"
+#include "liquid/liquid_host.hpp"
 #include "cursor_state.hpp"
 #include "input.hpp"
 
@@ -658,6 +659,7 @@ namespace mc::renderbridge {
                 flat && flat->textEditing()) {
                 return true;
             }
+            if (liquidhost::textInputActive()) return true;
             return false;
         }
 
@@ -775,6 +777,7 @@ namespace mc::renderbridge {
         void drainCharEvents() {
             std::uint32_t cp = 0;
             while (gameinput::popChar(cp)) {
+                if (liquidhost::handleChar(cp)) continue;
                 if (auto* list = modules::ItemList::instance(); list && list->enabled()) {
                     (void)list->handleChar(cp);
                 }
@@ -896,7 +899,8 @@ namespace mc::renderbridge {
             }
             auto& settings = modules::SettingsWindow::instance();
             if (settings.isOpen()) {
-                settings.render(false);
+                // Liquid draws the settings panel in Present; the
+                // old panel is retired and never rebuilt here.
             } else {
                 drawMenuButton(g_menuButtonHover.load(std::memory_order_relaxed));
             }
@@ -980,6 +984,9 @@ namespace mc::renderbridge {
             // before. (Inventory/chat keep the scene rendering; the
             // scene detour's cursor sample covers those.)
             if (instance::snapshot().inWorld && instance::localPlayer()) {
+                // Present keeps firing under the pause screen while
+                // the scene render does not: hide the Liquid panel.
+                liquidhost::menuFrame();
                 g_gameScreen.store(true, std::memory_order_relaxed);
                 gameinput::setGameScreenActive(true);
                 if (settings.isOpen()) settings.setOpen(false);
@@ -987,7 +994,11 @@ namespace mc::renderbridge {
                 g_menuSinceMs.store(0, std::memory_order_relaxed);
                 return;
             }
-            // Real menu: no game screen owns the mouse here.
+            // Real menu: no game screen owns the mouse here. The
+            // Liquid panel is fed below, once the mouse state for
+            // this frame is known (menuSettingsFrame); it draws the
+            // settings list when the style is Liquid, and hides
+            // itself / the HUD otherwise.
             g_gameScreen.store(false, std::memory_order_relaxed);
             gameinput::setGameScreenActive(false);
 
@@ -1117,6 +1128,8 @@ namespace mc::renderbridge {
                     // Hook-owned keys: keybind capture, Esc, Insert-to-close.
                     drainKeyEvents();
                     drainCharEvents();
+                    if (liquidhost::takeMenuCloseRequest())
+                        settings.setOpen(false);
                     settingsOpen = settings.isOpen();
                 } else if (gui && gui->keybind() != 0) {
                     static bool s_keybindDown = false;
@@ -1136,33 +1149,34 @@ namespace mc::renderbridge {
             const auto& in = gameinput::state();
 
             if (settingsOpen) {
-                // Build (input + draw) once here, then snapshot: the
-                // panel is NOT flushed from this queue (menuFrame runs
-                // before the game renders its menu screens, so anything
-                // flushed now lands under their buttons). detourFlushText
-                // replays the snapshot draw-only at every flushText of
-                // the pass (menuDrawOnly), which puts it on top without
-                // rebuilding it. The button is hidden while open.
+                // Liquid only: the Present hook draws the settings
+                // panel; feed it this frame's mouse and snapshot an
+                // EMPTY queue so flushText replays nothing old over
+                // it. No old-panel fallback (retired 2026-12-30).
                 const std::uint64_t buildStart = mc::perf::nowUs();
-                settings.render(true);
+                (void)liquidhost::menuSettingsFrame(true);
                 ++g_menuBuilds;
                 g_menuLastBuildUs = mc::perf::nowUs() - buildStart;
                 g_menuBuildUs += g_menuLastBuildUs;
-                if (!settings.isOpen()) {
-                    // Closed by this frame's click/Esc: snapshot the
-                    // button instead of the half-drawn panel.
+                if (liquidhost::takeMenuCloseRequest()) {
+                    // Close button: snapshot the menu button instead.
+                    settings.setOpen(false);
+                    (void)liquidhost::menuSettingsFrame(false);
                     draw::clearQueue();
                     drawMenuButton(false);
                     snapshotMenuUi(false);
                 } else {
                     snapshotMenuUi(true);
                 }
-                reconcilePanelRaw(foreground && in.valid &&
-                                  gameinput::pointInBlockedRect(in.mouseX,
-                                                                in.mouseY));
+                reconcilePanelRaw(
+                    foreground && in.valid &&
+                    gameinput::pointInBlockedRect(in.mouseX, in.mouseY));
                 return;
             }
             reconcilePanelRaw(false);
+            // Settings closed: Liquid panel/HUD stay hidden on the
+            // menu (its close animation still plays in Present).
+            (void)liquidhost::menuSettingsFrame(false);
 
             // Settings button: top-left, opposite the Social button (top
             // -right). Design units, like every other module rectangle;
@@ -1178,11 +1192,11 @@ namespace mc::renderbridge {
                 g_menuLogNextBuild = true;
                 log::info("menu: 設定ボタンで設定ウィンドウを開きました");
                 const std::uint64_t buildStart = mc::perf::nowUs();
-                settings.render(true);
+                (void)liquidhost::menuSettingsFrame(true);
                 ++g_menuBuilds;
                 g_menuLastBuildUs = mc::perf::nowUs() - buildStart;
                 g_menuBuildUs += g_menuLastBuildUs;
-                snapshotMenuUi(settings.isOpen());
+                snapshotMenuUi(true);
                 return;
             }
             // Build the button here and snapshot it; detourFlushText
@@ -1373,6 +1387,10 @@ namespace mc::renderbridge {
             const std::uint64_t renderDone = mc::perf::nowUs();
 
             mgr.renderPost();
+            // Liquid GUI: apply panel toggles/actions on this (game)
+            // thread and feed the Present-side panel input/open
+            // state. No-op until Liquid is selected in Insert UI.
+            liquidhost::frame();
             // No dedicated game-tick hook is pinned for this build. The scene
             // render is a stable 60 Hz game-thread callback, so it also drives
             // onTick; the distinction only matters for timer work, which is out

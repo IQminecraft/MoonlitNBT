@@ -117,9 +117,11 @@ if ($Config -eq 'Release') {
 $LinkCommon = @('-static', '-static-libgcc', '-static-libstdc++', '-Wl,--exclude-all-symbols')
 # gdi32 is required by the in-game feedback overlay (src/client/overlay.cpp):
 # it draws its banner with CreateFontW / TextOutW / BitBlt.
+# d3d11/dxgi/d2d1/dwrite/d3dcompiler are the Liquid GUI's Present-hook
+# panel (src/client/draw/liquid/); the old UI path uses none of them.
 # gdiplus is NOT linked any more: its only two users (the PNG corner logo and the
 # item-icon decoder) were removed with brand.cpp and itemicons.cpp.
-$SysLibs    = @('-luser32', '-lkernel32', '-lpsapi', '-lole32', '-loleaut32', '-ladvapi32', '-lgdi32', '-lversion')
+$SysLibs    = @('-luser32', '-lkernel32', '-lpsapi', '-lole32', '-loleaut32', '-ladvapi32', '-lgdi32', '-lversion', '-ld3d11', '-ld3d12', '-ldxgi', '-ld2d1', '-ldwrite', '-ld3dcompiler')
 
 # Compile flags per target kind. The DLL and the tests historically differ
 # (the tests never got $Defs), so their objects live in separate trees

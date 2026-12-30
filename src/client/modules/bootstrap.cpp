@@ -14,6 +14,7 @@
 #include "hud.hpp"
 #include "hud_editor.hpp"
 #include "itemlist_module.hpp"
+#include "itemlock_module.hpp"
 #include "blocknbtkeys_module.hpp"
 #include "entitynbtkeys_module.hpp"
 #include "nbtkeys_module.hpp"
@@ -77,6 +78,13 @@ namespace mc::modules {
         // 1.26.71.01 only, auto-OFF elsewhere.
         mgr.add<TpNoLimit>();
         mgr.add<EffectNoLimit>();
+        // World: ignore minecraft:item_lock (drop + inventory/container
+        // move). Hooks the two generic CompoundTag key-lookup primitives
+        // so every check (client + integrated server) sees the lock key
+        // as absent; putByte / save are untouched. Default OFF;
+        // 1.26.71.01 / Preview 1.27.0.22 / Education 1.26.34.0,
+        // auto-OFF on builds where the two functions are unpinned.
+        mgr.add<ItemLockBypass>();
         // World: pass the Education/Code Builder gates in a normal
         // world (/agent, /codebuilder). Default OFF. On Education
         // itself Code Builder is built in, so the module row is not

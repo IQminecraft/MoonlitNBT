@@ -12,6 +12,7 @@
 #include "commands.hpp"
 #include "modules/module.hpp"
 #include "diagout.hpp"
+#include "draw/liquid/liquid_host.hpp"
 #include "draw/render_bridge.hpp"
 #include "eject.hpp"
 #include "flags.hpp"
@@ -84,6 +85,10 @@ namespace mc::client {
         // Only WorkerMain exists at this point, hence thread count 1.
         detail::setSelfModule(self);
         detail::setPreUnload([] {
+            // Present hook first: it waits for in-flight Present
+            // calls, and its item table points at the modules that
+            // modules::shutdown() is about to destroy.
+            liquidhost::shutdown();
             renderbridge::shutdown();
             modules::shutdown();
         });
@@ -209,6 +214,11 @@ namespace mc::client {
         } else {
             log::info("renderbridge: {}", renderbridge::status());
         }
+        // Liquid GUI: arms the Present hook at startup only when the
+        // saved Insert UI style is already Liquid (config was loaded
+        // by modules::initialize above); otherwise it installs on
+        // first selection. Failure falls back to the old panel.
+        liquidhost::initialize();
 
         // ---- client-only chat output.
         //
@@ -401,7 +411,10 @@ namespace mc::client {
         // here (rather than counted in `setThreadCount`) because it also owns a heap
         // walk that has to be aborted, which is `shutdown`'s job.
         chatinput::shutdown();
-        // Remove OUR render hooks first: the detour lives in this DLL.
+        // Remove OUR render hooks first: the detours live in this
+        // DLL. Liquid's Present hook goes before the modules its
+        // item table points at are destroyed.
+        liquidhost::shutdown();
         renderbridge::shutdown();
         modules::shutdown();
         hook::HookManager::get().removeAll();

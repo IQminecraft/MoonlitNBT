@@ -54,6 +54,9 @@ namespace mc::modules {
         void setArrayListPos(float x, float y) noexcept {
             arrayListX_ = x; arrayListY_ = y;
         }
+        [[nodiscard]] bool showArrayList() const noexcept {
+            return showArrayList_;
+        }
         [[nodiscard]] float watermarkScale() const noexcept {
             return watermarkScale_;
         }
@@ -64,8 +67,9 @@ namespace mc::modules {
         void setArrayListScale(float s) noexcept { arrayListScale_ = s; }
 
     private:
-        void drawWatermark();
-        void drawArrayList();
+        // draw=false: layout/rect update only (Liquid path draws).
+        void drawWatermark(bool draw = true);
+        void drawArrayList(bool draw = true);
         bool  showArrayList_{true};
         float watermarkX_{4.0f};
         float watermarkY_{4.0f};
